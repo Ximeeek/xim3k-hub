@@ -13,7 +13,6 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    process::Stdio,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -311,6 +310,43 @@ impl Manager {
                 .clone(),
             last_checked: state.last_checked,
         })
+    }
+    pub fn mcp_usage(&self) -> Result<Vec<crate::mcp_usage::UsageView>, String> {
+        let state = self.read_state()?;
+        catalog::catalog()
+            .iter()
+            .map(|entry| {
+                let mut commits = std::collections::BTreeSet::new();
+                if let Some(installation) = state.installed.get(entry.id) {
+                    commits.insert(installation.current.commit.clone());
+                    if let Some(previous) = &installation.previous {
+                        commits.insert(previous.commit.clone());
+                    }
+                }
+                // Retained revisions can still have old clients attached.
+                let locks = self.root.join("locks").join(entry.id);
+                if locks.is_dir() {
+                    for file in
+                        fs::read_dir(locks).map_err(|_| "Cannot inspect MCP revision leases.")?
+                    {
+                        let file = file.map_err(|_| "Cannot inspect MCP revision lease.")?;
+                        if let Some(commit) = file
+                            .path()
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .filter(|s| catalog::valid_commit(s))
+                        {
+                            commits.insert(commit.into());
+                        }
+                    }
+                }
+                crate::mcp_usage::snapshot(
+                    &self.root,
+                    entry.id,
+                    &commits.into_iter().collect::<Vec<_>>(),
+                )
+            })
+            .collect()
     }
     fn remote(
         &self,
@@ -929,6 +965,10 @@ impl Manager {
         let entry = catalog::entry(id)?;
         {
             let _busy = self.busy_guard(id)?;
+            // This gate protects request lifetimes, unlike package leases, which
+            // intentionally outlive requests while an AI client stays open.
+            let _idle = io::locked_file(&crate::mcp_usage::gate_path(&self.root,id), true)
+                .map_err(|_| "This MCP has an unfinished request or is negotiating its connection. Wait for the request to finish, then retry. No files or client settings were changed.".to_string())?;
             let packages = self.root.join("packages").join(id);
             if fs::symlink_metadata(&packages)
                 .map(|metadata| metadata.file_type().is_symlink())
@@ -936,7 +976,11 @@ impl Manager {
             {
                 return Err("The package directory is redirected. It was left untouched.".into());
             }
+            // Only monitored, demonstrably idle launchers obey this token. They
+            // close their own child job; AI clients and other MCPs are untouched.
+            crate::mcp_usage::retire_idle(&self.root, id)?;
             let mut held = Vec::new();
+            let deadline = std::time::Instant::now() + Duration::from_secs(4);
             if packages.exists() {
                 for item in fs::read_dir(&packages).map_err(|e| e.to_string())? {
                     let path = item.map_err(|e| e.to_string())?.path();
@@ -947,8 +991,8 @@ impl Manager {
                             .filter(|c| catalog::valid_commit(c))
                         {
                             held.push(
-                                io::locked_file(&self.usage_path(id, commit), true)
-                                    .map_err(|_| "This MCP is still running. Close its active AI client sessions before uninstalling; no files have been removed.".to_string())?,
+                                io::locked_file_wait(&self.usage_path(id, commit), true, deadline.saturating_duration_since(std::time::Instant::now()))
+                                    .map_err(|_| "An older or unmonitored MCP session is still running. Removing a client configuration does not close its cached processes. Restart that AI client once to enable live activity tracking, then retry. No package files or client settings were removed.".to_string())?,
                             );
                         }
                     }
@@ -1248,6 +1292,7 @@ impl Manager {
     }
     pub fn launch(&self, id: &str) -> Result<i32, String> {
         let entry = catalog::entry(id)?;
+        let startup = io::locked_file(&crate::mcp_usage::gate_path(&self.root, id), false)?;
         let state = self.read_state()?;
         let revision = state
             .installed
@@ -1256,13 +1301,13 @@ impl Manager {
             .current
             .clone();
         let directory = self.revision_dir(id, &revision)?;
-        let _usage = io::locked_file(&self.usage_path(id, &revision.commit), false)?;
+        let _usage = crate::mcp_usage::revision_lease(&self.usage_path(id, &revision.commit))?;
         if !self.read_state()?.installed.contains_key(id) {
             return Err(
                 "This MCP has been uninstalled. Open xim3k hub to install it again.".into(),
             );
         }
-        let mut cmd = health::launch_command(
+        let cmd = health::launch_command(
             &self.root,
             &entry,
             &revision.manifest,
@@ -1270,17 +1315,7 @@ impl Manager {
             Path::new(&revision.node_path),
             &self.get_config(id)?,
         )?;
-        let mut child = cmd
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|e| format!("MCP could not start: {e}"))?;
-        let _job = io::ProcessJob::attach(&child)?;
-        let status = child
-            .wait()
-            .map_err(|e| format!("MCP process failed: {e}"))?;
-        Ok(status.code().unwrap_or(1))
+        crate::mcp_usage::relay(&self.root, id, &revision.commit, cmd, startup)
     }
 }
 
@@ -1716,7 +1751,7 @@ mod tests {
     }
 
     #[test]
-    fn active_session_blocks_uninstall_before_state_or_files_change() {
+    fn legacy_session_blocks_uninstall_without_claiming_observed_activity() {
         let directory = tempfile::tempdir().unwrap();
         let manager = fixture_manager(directory.path());
         let revision = fixture_revision("reddit", 'a');

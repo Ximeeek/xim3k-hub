@@ -1433,7 +1433,7 @@ fn disconnect_target(
     )?;
     fs::remove_file(dir.join("disconnect-pending.json")).map_err(|_| "Disconnection was saved, but its temporary receipt could not be cleared. Automatic additions remain paused.")?;
     let message = format!(
-        "Disconnected {} unchanged hub MCP entr{}. Automatic additions are paused. {}{}",
+        "Disconnected {} unchanged hub MCP entr{}. Automatic additions are paused. Existing MCP connections may stay open until this client restarts; configuration removal does not stop calls. {}{}",
         removal.removed.len(),
         if removal.removed.len() == 1 {
             "y"

@@ -6,6 +6,7 @@ mod clients;
 mod health;
 mod io;
 mod manager;
+mod mcp_usage;
 mod runtime;
 mod secrets;
 
@@ -29,6 +30,13 @@ async fn blocking<T: Send + 'static>(
 async fn get_dashboard(manager: tauri::State<'_, Manager>) -> Result<Dashboard, String> {
     let manager = manager.inner().clone();
     blocking(move || manager.dashboard()).await
+}
+#[tauri::command]
+async fn get_mcp_usage(
+    manager: tauri::State<'_, Manager>,
+) -> Result<Vec<mcp_usage::UsageView>, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.mcp_usage()).await
 }
 #[tauri::command]
 async fn prepare_app_update(manager: tauri::State<'_, Manager>) -> Result<(), String> {
@@ -185,6 +193,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_mcp_usage,
             prepare_app_update,
             cancel_app_update,
             get_dashboard,
@@ -237,6 +246,7 @@ pub fn run_cli() -> Option<i32> {
         };
         match action {
             "dashboard" => as_value(manager.dashboard()?),
+            "usage" => as_value(manager.mcp_usage()?),
             "refresh" => as_value(manager.refresh()?),
             "install" | "update" => as_value(manager.install(id()?)?),
             "rollback" => as_value(manager.rollback(id()?)?),
