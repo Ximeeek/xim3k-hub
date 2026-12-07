@@ -50,6 +50,9 @@ import {
 import type { Dashboard, Filter, McpView, Page, Progress } from "./model";
 import { Connections } from "./Clients";
 import { displayLocalPath } from "./privacy";
+import { Titlebar } from "./Titlebar";
+import { beginOperation, operationLabel, progressFraction } from "./operations";
+import type { McpAction } from "./operations";
 
 const native = isTauri();
 const accents: Record<string, string> = {
@@ -79,7 +82,7 @@ const sourceNotes: Record<string, { heading: string; items: string[] }> = {
   reddit: {
     heading: "The context behind the conversation.",
     items: [
-      "Research curated security and reverse engineering communities.",
+      "Research curated hacking and security communities.",
       "Search public archives and your own imported local archive.",
       "Read posts, comments, and author context with source references.",
     ],
@@ -270,7 +273,9 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(native);
   const [refreshing, setRefreshing] = useState(false);
-  const [localBusy, setLocalBusy] = useState<string[]>([]);
+  const [operations, setOperations] = useState<Record<string, McpAction>>({});
+  const activeOperations = useRef(new Set<string>());
+  const dashboardRequest = useRef(0);
   const [progress, setProgress] = useState<Record<string, Progress>>({});
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(
     null,
@@ -296,11 +301,14 @@ export default function App() {
   );
   const filtered = selectCatalog(ordered, page, filter, query);
   const selected = dashboard.catalog.find((m) => m.id === selectedId);
-  const notify = (text: string, error = false) => setToast({ text, error });
+  const notify = (text: string, error = false) =>
+    setToast({ text: displayLocalPath(text), error });
   const getDashboard = async () => {
     if (!native) return;
+    const request = ++dashboardRequest.current;
     try {
-      setDashboard(await invoke<Dashboard>("get_dashboard"));
+      const latest = await invoke<Dashboard>("get_dashboard");
+      if (request === dashboardRequest.current) setDashboard(latest);
     } catch (e) {
       notify(errorText(e), true);
     } finally {
@@ -337,26 +345,31 @@ export default function App() {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, []);
-  const busy = (id: string) => localBusy.includes(id) || isBusy(dashboard, id);
+  const busy = (id: string) => Boolean(operations[id]) || isBusy(dashboard, id);
+  const activeTools = ordered.filter((m) => busy(m.id));
+  const installable = filtered.filter((m) => !m.installed && !busy(m.id));
   const navigate = (next: Page) => {
     setPage(next);
     setFilter("all");
     setQuery("");
   };
-  const operate = async (action: string, id: string) => {
+  const operate = async (action: McpAction, id: string) => {
     if (!native) {
       notify(
         "Install and manage MCPs in the xim3k hub desktop app. This browser view is a preview.",
       );
       return;
     }
-    setLocalBusy((p) => [...p, id]);
+    if (isBusy(dashboard, id) || !beginOperation(activeOperations.current, id))
+      return;
+    setOperations((p) => ({ ...p, [id]: action }));
     setProgress((p) => ({
       ...p,
       [id]: { id, stage: "starting", message: "Preparing your MCP…" },
     }));
     try {
-      setDashboard(await invoke<Dashboard>(action, { id }));
+      await invoke<Dashboard>(action, { id });
+      await getDashboard();
       notify(
         action === "install_mcp"
           ? "MCP installed. Connect it to your AI client."
@@ -364,13 +377,18 @@ export default function App() {
             ? "Update verified and activated."
             : action === "rollback_mcp"
               ? "Previous version restored."
-              : "MCP uninstalled.",
+              : "MCP uninstalled. Your settings and research data are kept.",
       );
     } catch (e) {
       notify(errorText(e), true);
       await getDashboard();
     } finally {
-      setLocalBusy((p) => p.filter((x) => x !== id));
+      activeOperations.current.delete(id);
+      setOperations((p) => {
+        const next = { ...p };
+        delete next[id];
+        return next;
+      });
       setProgress((p) => {
         const next = { ...p };
         delete next[id];
@@ -385,7 +403,8 @@ export default function App() {
     }
     setRefreshing(true);
     try {
-      setDashboard(await invoke<Dashboard>("refresh_catalog"));
+      await invoke<Dashboard>("refresh_catalog");
+      await getDashboard();
       notify("Checked all five sources for updates.");
     } catch (e) {
       notify(errorText(e), true);
@@ -411,6 +430,7 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      <Titlebar />
       <aside className="sidebar">
         <button
           className="brand"
@@ -540,7 +560,7 @@ export default function App() {
             </button>
           </div>
         </header>
-        <main className={`main-content page-${page}`}>
+        <main key={page} className={`main-content page-${page}`}>
           {page === "catalog" && (
             <>
               <section className="hero" aria-label="Your research toolkit">
@@ -654,14 +674,34 @@ export default function App() {
                       </span>
                     )}
                   </div>
-                  <button
-                    className="text-button"
-                    onClick={() => void refresh()}
-                    disabled={refreshing}
-                  >
-                    <RefreshCw size={13} className={refreshing ? "spin" : ""} />
-                    {refreshing ? "Checking…" : "Check for updates"}
-                  </button>
+                  <div className="collection-actions">
+                    {page === "catalog" && installable.length > 1 && (
+                      <button
+                        className="batch-install-button"
+                        onClick={() =>
+                          void Promise.allSettled(
+                            installable.map((m) =>
+                              operate("install_mcp", m.id),
+                            ),
+                          )
+                        }
+                      >
+                        <Download size={13} />
+                        Install all <span>{installable.length}</span>
+                      </button>
+                    )}
+                    <button
+                      className="text-button"
+                      onClick={() => void refresh()}
+                      disabled={refreshing}
+                    >
+                      <RefreshCw
+                        size={13}
+                        className={refreshing ? "spin" : ""}
+                      />
+                      {refreshing ? "Checking…" : "Check for updates"}
+                    </button>
+                  </div>
                 </div>
                 <div className="catalog-toolbar">
                   <div className="filter-tabs" aria-label="Filter collection">
@@ -669,7 +709,7 @@ export default function App() {
                       [
                         ["all", "All MCPs"],
                         ["bounty", "Bug bounty"],
-                        ["reversing", "Reversing"],
+                        ["hacking", "Hacking"],
                       ] as [Filter, string][]
                     ).map(([value, label]) => (
                       <button
@@ -705,6 +745,42 @@ export default function App() {
                     )}
                   </div>
                 </div>
+                {activeTools.length > 0 && (
+                  <section
+                    className="transfer-panel"
+                    aria-label="Tool operations"
+                  >
+                    <div className="transfer-heading">
+                      <span className="busy-glyph" aria-hidden="true">
+                        <LoaderCircle size={15} />
+                      </span>
+                      <strong>
+                        {activeTools.length}{" "}
+                        {activeTools.length === 1 ? "tool" : "tools"} in
+                        progress
+                      </strong>
+                      <span>
+                        You can install another tool while these finish.
+                      </span>
+                    </div>
+                    <div className="transfer-list">
+                      {activeTools.map((m) => (
+                        <div className="transfer-item" key={m.id}>
+                          <span>{m.name}</span>
+                          <span
+                            role="status"
+                            aria-live="polite"
+                            title={displayLocalPath(
+                              progress[m.id]?.message || "",
+                            )}
+                          >
+                            {operationLabel(progress[m.id], operations[m.id])}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
                 {loading ? (
                   <div className="loading-state">
                     <LoaderCircle size={22} className="spin" />
@@ -721,9 +797,13 @@ export default function App() {
                         }
                         busy={busy(m.id)}
                         progress={progress[m.id]}
+                        action={operations[m.id]}
                         onDetail={() => setSelectedId(m.id)}
                         onInstall={() => primaryAction(m)}
                         onConnect={() => connect(m.id)}
+                        onUninstall={() =>
+                          setConfirm({ id: m.id, action: "uninstall_mcp" })
+                        }
                       />
                     ))}
                   </div>
@@ -857,7 +937,7 @@ export default function App() {
           {page === "settings" && (
             <Settings
               dashboard={dashboard}
-              onChange={setDashboard}
+              onChange={() => void getDashboard()}
               notify={notify}
             />
           )}
@@ -869,7 +949,7 @@ export default function App() {
                 : "Desktop features are available in the Tauri app."}
             </span>
             <span>
-              xim3k hub <span className="status-version">v0.2.2</span>
+              xim3k hub <span className="status-version">v0.3.0</span>
             </span>
           </footer>
         </main>
@@ -898,7 +978,7 @@ export default function App() {
           onConnect={() => connect(selected.id)}
           onExternal={external}
           onConfirm={(action) => setConfirm({ id: selected.id, action })}
-          onSaved={setDashboard}
+          onSaved={() => void getDashboard()}
           notify={notify}
         />
       )}
@@ -974,14 +1054,14 @@ export default function App() {
         <Modal
           title={
             confirm.action === "uninstall_mcp"
-              ? "Remove this MCP?"
+              ? "Uninstall this MCP?"
               : "Restore the previous version?"
           }
           onClose={() => setConfirm(null)}
         >
           <p className="modal-description">
             {confirm.action === "uninstall_mcp"
-              ? `Remove ${dashboard.catalog.find((m) => m.id === confirm.id)?.name || "this tool"} from your installed toolkit. You can install it again from the collection.`
+              ? `Uninstall ${dashboard.catalog.find((m) => m.id === confirm.id)?.name || "this tool"} and remove its downloaded versions. Your saved settings and research data stay on this device. Existing AI client entries are kept and work again after reinstalling. Close active MCP sessions in your AI client first.`
               : "The previous verified revision will become the version used for new MCP sessions."}
           </p>
           <div className="modal-actions">
@@ -1002,7 +1082,7 @@ export default function App() {
                 <Undo2 size={15} />
               )}{" "}
               {confirm.action === "uninstall_mcp"
-                ? "Remove MCP"
+                ? "Uninstall MCP"
                 : "Restore version"}
             </button>
           </div>
@@ -1048,20 +1128,28 @@ function McpCard({
   index,
   busy,
   progress,
+  action,
   onDetail,
   onInstall,
   onConnect,
+  onUninstall,
 }: {
   mcp: McpView;
   index: number;
   busy: boolean;
   progress?: Progress;
+  action?: McpAction;
   onDetail: () => void;
   onInstall: () => void;
   onConnect: () => void;
+  onUninstall: () => void;
 }) {
   return (
-    <article className={`mcp-card ${busy ? "card-busy" : ""}`}>
+    <article
+      className={`mcp-card ${busy ? "card-busy" : ""}`}
+      data-mcp-id={m.id}
+      aria-busy={busy}
+    >
       <div className="card-top">
         <SourceLogo id={m.id} />
         <span className="card-source-index">
@@ -1101,38 +1189,69 @@ function McpCard({
             <span className="card-version">v{m.installedVersion}</span>
           )}
         </span>
-        {busy ? (
-          <button className="install-button busy" disabled>
-            <LoaderCircle size={13} className="spin" />
-            {progress?.stage === "building" ? "Building…" : "Working…"}
-          </button>
-        ) : m.installed && !m.updateAvailable ? (
-          <button className="install-button connected" onClick={onConnect}>
-            <Plug size={13} />
-            Connect
-          </button>
-        ) : (
-          <button
-            className={`install-button ${m.updateAvailable ? "has-update" : ""}`}
-            onClick={onInstall}
-          >
-            {m.updateAvailable ? <RefreshCw size={13} /> : <Plus size={14} />}{" "}
-            {m.updateAvailable ? "Update" : "Install"}
-          </button>
-        )}
+        <div className="card-actions">
+          {m.installed && !busy && (
+            <button
+              className="card-uninstall"
+              aria-label={`Uninstall ${m.name}`}
+              title={`Uninstall ${m.name}`}
+              disabled={busy}
+              onClick={onUninstall}
+            >
+              <Trash2 size={14} />
+            </button>
+          )}
+          {busy ? (
+            <button className="install-button busy" disabled>
+              <span className="busy-glyph" aria-hidden="true">
+                <LoaderCircle size={13} />
+              </span>
+              <span className="operation-label">
+                {operationLabel(progress, action)}
+              </span>
+            </button>
+          ) : m.installed && !m.updateAvailable ? (
+            <button className="install-button connected" onClick={onConnect}>
+              <Plug size={13} />
+              Connect
+            </button>
+          ) : (
+            <button
+              className={`install-button ${m.updateAvailable ? "has-update" : ""}`}
+              onClick={onInstall}
+            >
+              {m.updateAvailable ? <RefreshCw size={13} /> : <Plus size={14} />}{" "}
+              {m.updateAvailable ? "Update" : "Install"}
+            </button>
+          )}
+        </div>
       </div>
       {busy && (
         <div
           className="card-progress"
           title={progress?.message || "Preparing installation"}
+          role="progressbar"
+          aria-label={`${m.name} installation`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={
+            progressFraction(progress?.percent) === undefined
+              ? undefined
+              : Math.round(progressFraction(progress?.percent)! * 100)
+          }
+          aria-valuetext={progress?.message || operationLabel(progress, action)}
         >
           <div
-            className={progress?.percent === undefined ? "indeterminate" : ""}
+            className={
+              progressFraction(progress?.percent) === undefined
+                ? "indeterminate"
+                : ""
+            }
             style={{
-              width:
-                progress?.percent !== undefined
-                  ? `${Math.max(3, Math.min(100, progress.percent))}%`
-                  : "40%",
+              transform:
+                progressFraction(progress?.percent) === undefined
+                  ? undefined
+                  : `scaleX(${progressFraction(progress?.percent)})`,
             }}
           />
         </div>
@@ -1639,7 +1758,9 @@ function Settings({
           </strong>
         </div>
         {dashboard.runtime.path && (
-          <div className="runtime-path">{displayLocalPath(dashboard.runtime.path)}</div>
+          <div className="runtime-path">
+            {displayLocalPath(dashboard.runtime.path)}
+          </div>
         )}
         <div className="setting-row compact">
           <span>Collection owner</span>
@@ -1647,7 +1768,7 @@ function Settings({
         </div>
         <div className="setting-row compact">
           <span>Hub version</span>
-          <strong>0.2.2</strong>
+          <strong>0.3.0</strong>
         </div>
         <button
           className="button light diagnostics-button"

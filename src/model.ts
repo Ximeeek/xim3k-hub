@@ -140,16 +140,16 @@ export function clientConfigVscode(json: string): string {
   );
   return JSON.stringify({ servers }, null, 2);
 }
-export type Filter = "all" | "bounty" | "reversing";
+export type Filter = "all" | "bounty" | "hacking";
 export const CATALOG: McpView[] = [
   {
     id: "unknowncheats",
     name: "UnknownCheats",
     repository: "https://github.com/Ximeeek/unknowcheats-mcp",
     description:
-      "Go deeper into reverse engineering. Structured forum research, persistent browser sessions, and an offline index.",
+      "Go deeper into hacking research. Structured forum sources, persistent browser sessions, and an offline index.",
     category: "hacking-mcp",
-    tags: ["Reverse engineering", "Game security", "Forums"],
+    tags: ["Hacking", "Game security", "Forums"],
     transport: "stdio",
     installed: false,
     updateAvailable: false,
@@ -231,7 +231,7 @@ export function selectCatalog(
       !["bugbounty-forum", "underc0de", "elhacker", "reddit"].includes(m.id)
     )
       return false;
-    if (filter === "reversing" && !["unknowncheats", "reddit"].includes(m.id))
+    if (filter === "hacking" && !["unknowncheats", "reddit"].includes(m.id))
       return false;
     return (
       !normalized ||

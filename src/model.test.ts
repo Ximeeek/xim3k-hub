@@ -48,7 +48,7 @@ describe("catalog navigation", () => {
       updateAvailable: m.id === "reddit",
     }));
     expect(
-      selectCatalog(catalog, "installed", "reversing", "  REDDIT  ").map(
+      selectCatalog(catalog, "installed", "hacking", "  REDDIT  ").map(
         (m) => m.id,
       ),
     ).toEqual(["reddit"]);

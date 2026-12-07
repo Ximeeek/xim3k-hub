@@ -54,7 +54,7 @@ try {
     assert.equal(await page.locator("article").count(), 5);
   });
   await check("research filters", async () => {
-    await page.getByRole("button", { name: "Reversing", exact: true }).click();
+    await page.getByRole("button", { name: "Hacking", exact: true }).click();
     assert.equal(await page.locator("article").count(), 2);
     await page.getByRole("button", { name: "Bug bounty", exact: true }).click();
     assert.equal(await page.locator("article").count(), 4);
