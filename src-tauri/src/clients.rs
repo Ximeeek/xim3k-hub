@@ -8,7 +8,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
@@ -60,6 +60,13 @@ pub struct ConnectionResult {
 pub struct UndoResult {
     client_id: String,
     message: String,
+}
+
+/// Outcomes contain safe presentation text, never configuration contents or paths.
+pub struct AutoSyncOutcome {
+    pub client_name: String,
+    pub restart_hint: String,
+    pub result: Result<ConnectionResult, String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -631,6 +638,113 @@ pub fn connect(
     connect_target_locked(root, &target, servers)
 }
 
+/// A successful, non-undone connection receipt is the persisted enrollment.
+/// Only the newly installed server is offered to these clients. In particular,
+/// this must not broaden a previous one-MCP selection to every installed MCP.
+pub fn sync_new_install(
+    root: &Path,
+    servers: &Map<String, Value>,
+    known_launchers: &Map<String, Value>,
+) -> Result<Vec<AutoSyncOutcome>, String> {
+    let targets = client_registry::discover_targets()?;
+    sync_connected_targets(root, &targets, servers, known_launchers)
+}
+
+fn sync_connected_targets(
+    root: &Path,
+    targets: &[TargetSpec],
+    servers: &Map<String, Value>,
+    known_launchers: &Map<String, Value>,
+) -> Result<Vec<AutoSyncOutcome>, String> {
+    // Concurrent installations queue behind a short config commit rather than
+    // losing the second package's registration. Connect and Undo use this lock
+    // too, so Undo cannot race with enrollment or an automatic addition.
+    let _lock = io::locked_file_wait(
+        &root.join("client-connections").join("operation.lock"),
+        true,
+        Duration::from_secs(15),
+    )?;
+    let mut outcomes = Vec::new();
+    for target in targets {
+        let result = match sync_connected_target(root, target, servers, known_launchers) {
+            Ok(Some(result)) => Ok(result),
+            Ok(None) => continue,
+            Err(error) => Err(error),
+        };
+        outcomes.push(AutoSyncOutcome {
+            client_name: target.name.clone(),
+            restart_hint: target.restart_hint.clone(),
+            result,
+        });
+    }
+    Ok(outcomes)
+}
+
+fn sync_connected_target(
+    root: &Path,
+    target: &TargetSpec,
+    servers: &Map<String, Value>,
+    known_launchers: &Map<String, Value>,
+) -> Result<Option<ConnectionResult>, String> {
+    let record = latest_record(root, target).map_err(|_| {
+        "The saved connection could not be verified. Reconnect this client to confirm its destination."
+            .to_string()
+    })?;
+    let Some(record) = record.filter(|record| !record.undone) else {
+        return Ok(None);
+    };
+    validate_connection(target, servers).map_err(|_| {
+        "The previously connected client is unavailable or its destination is unsupported. Review it in AI clients."
+            .to_string()
+    })?;
+    let original = snapshot(&target.config_path).map_err(|_| {
+        "The client configuration could not be safely read. Review it in AI clients before reconnecting."
+            .to_string()
+    })?;
+    if original.bytes.is_none() {
+        return Err("The previously connected configuration was removed. Automatic connection has not recreated it; reconnect explicitly to confirm.".into());
+    }
+    // The exact post-connect hash also verifies legacy enrollment if the hub
+    // executable has moved. It authorizes only this addition; existing launcher
+    // commands remain byte-for-byte untouched. No receipt migration is needed.
+    if record.added.is_empty() {
+        return Err("The saved connection has no verified launcher. Reconnect this client to enable automatic additions.".into());
+    }
+    if original.hash().as_deref() != Some(&record.after_hash) {
+        // Unrelated user edits need not revoke enrollment. Reconstruct every
+        // recorded addition from the allowlisted current launchers instead.
+        // Removed/edited launchers or an unprovable moved-executable case pause.
+        let anchors = record
+            .added
+            .iter()
+            .map(|name| {
+                known_launchers
+                    .get(name)
+                    .cloned()
+                    .map(|value| (name.clone(), value))
+                    .ok_or_else(|| "A saved launcher is no longer recognized. Reconnect this client to confirm its setup.".to_string())
+            })
+            .collect::<Result<Map<_, _>, _>>()?;
+        let verification = merge(target, &original, &anchors).map_err(|_| {
+            "The existing client settings could not be verified. Review them in AI clients before reconnecting."
+                .to_string()
+        })?;
+        if !verification.added.is_empty() || !verification.conflicts.is_empty() {
+            return Err("A previously connected launcher was edited or removed. Automatic additions are paused; reconnect explicitly to confirm your choices.".into());
+        }
+    }
+    // Use the exact snapshot whose enrollment anchors were checked. The normal
+    // optimistic commit then rejects any intervening external editor save.
+    let result = connect_snapshot(root, target, servers, original).map_err(|_| {
+        "The client configuration could not be safely updated. Open AI clients and retry Connect; existing settings and recovery files were retained."
+            .to_string()
+    })?;
+    if result.added.is_empty() && result.conflicts.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(result))
+}
+
 fn connect_target_locked(
     root: &Path,
     target: &TargetSpec,
@@ -648,6 +762,12 @@ fn connect_target(
     target: &TargetSpec,
     servers: &Map<String, Value>,
 ) -> Result<ConnectionResult, String> {
+    validate_connection(target, servers)?;
+    let original = snapshot(&target.config_path)?;
+    connect_snapshot(root, target, servers, original)
+}
+
+fn validate_connection(target: &TargetSpec, servers: &Map<String, Value>) -> Result<(), String> {
     if let Some(reason) = &target.unsupported {
         return Err(reason.clone());
     }
@@ -657,7 +777,15 @@ fn connect_target(
     if servers.is_empty() {
         return Err("Install an MCP in the hub before connecting a client.".into());
     }
-    let original = snapshot(&target.config_path)?;
+    Ok(())
+}
+
+fn connect_snapshot(
+    root: &Path,
+    target: &TargetSpec,
+    servers: &Map<String, Value>,
+    original: Snapshot,
+) -> Result<ConnectionResult, String> {
     let output = merge(target, &original, servers)?;
     if output.added.is_empty() {
         let message = if output.conflicts.is_empty() {
@@ -877,6 +1005,338 @@ mod tests {
     }
     fn servers() -> Map<String, Value> {
         serde_json::from_value(serde_json::json!({"xim3k-reddit":{"command":"C:\\Program Files\\xim3k hub\\xim3k-hub.exe","args":["--mcp","reddit"]}})).unwrap()
+    }
+    fn launcher(id: &str) -> Map<String, Value> {
+        let mut value = servers()["xim3k-reddit"].clone();
+        value["args"] = serde_json::json!(["--mcp", id]);
+        Map::from_iter([(format!("xim3k-{id}"), value)])
+    }
+
+    #[test]
+    fn automatic_additions_preserve_prior_selection_external_edits_and_legacy_receipts() {
+        let formats = [
+            (ConfigFormat::Json { server_key: "mcpServers".into(), vscode: false }, "{\"theme\":\"custom\",\"mcpServers\":{\"personal\":{\"command\":\"keep-original\"}}}\n"),
+            (ConfigFormat::Jsonc { server_key: "servers".into(), vscode: true }, "{\r\n // personal preferences\r\n \"theme\":\"custom\",\r\n \"servers\":{\"personal\":{\"command\":\"keep-original\"},},\r\n}\r\n"),
+            (ConfigFormat::JsonComments { server_key: "mcpServers".into(), vscode: false }, "{\n // personal preferences\n \"theme\":\"custom\",\n \"mcpServers\":{\"personal\":{\"command\":\"keep-original\"}}\n}\n"),
+            (ConfigFormat::Toml, "# personal preferences\r\nmodel = 'custom'\r\n[mcp_servers.personal]\r\ncommand = 'keep-original'\r\n"),
+        ];
+        for (format, original) in formats {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("client-config");
+            fs::write(&path, original).unwrap();
+            let mut spec = target(path.clone());
+            spec.format = format;
+            connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+            let receipt: Value = serde_json::from_slice(
+                &fs::read(connection_dir(dir.path(), &spec.id).join("latest.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(receipt["schema"], 1);
+            // Existing v0.3.0 receipts remain sufficient and readable; no new
+            // receipt fields or configuration rewrite migration are introduced.
+            assert_eq!(receipt.as_object().unwrap().len(), 10);
+            let changed = String::from_utf8(fs::read(&path).unwrap())
+                .unwrap()
+                .replace("custom", "external-edit");
+            fs::write(&path, changed).unwrap();
+            let before = fs::read(&path).unwrap();
+            let mut known = servers();
+            known.extend(launcher("elhacker"));
+            known.extend(launcher("underc0de")); // Already installed, never selected.
+            let outcomes = sync_connected_targets(
+                dir.path(),
+                std::slice::from_ref(&spec),
+                &launcher("elhacker"),
+                &known,
+            )
+            .unwrap();
+            assert_eq!(outcomes.len(), 1);
+            assert_eq!(
+                outcomes[0].result.as_ref().unwrap().added,
+                ["xim3k-elhacker"]
+            );
+            // The updated file's exact pre-auto-add bytes are its Undo backup.
+            let stored = outcomes[0]
+                .result
+                .as_ref()
+                .unwrap()
+                .backup_path
+                .as_ref()
+                .unwrap();
+            assert_eq!(decode_backup(&fs::read(stored).unwrap()).unwrap(), before);
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("external-edit"));
+            assert!(text.contains("keep-original"));
+            assert!(text.contains("xim3k-reddit"));
+            assert!(text.contains("xim3k-elhacker"));
+            assert!(!text.contains("xim3k-underc0de"));
+            let after = fs::read(&path).unwrap();
+            let receipt =
+                fs::read(connection_dir(dir.path(), &spec.id).join("latest.json")).unwrap();
+            assert!(sync_connected_targets(
+                dir.path(),
+                std::slice::from_ref(&spec),
+                &launcher("elhacker"),
+                &known
+            )
+            .unwrap()
+            .is_empty());
+            assert_eq!(fs::read(&path).unwrap(), after);
+            assert_eq!(
+                fs::read(connection_dir(dir.path(), &spec.id).join("latest.json")).unwrap(),
+                receipt
+            );
+            undo_target(dir.path(), &spec).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), before);
+            assert!(
+                sync_connected_targets(dir.path(), &[spec], &launcher("underc0de"), &known)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn automatic_additions_never_enroll_an_unconnected_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let enrolled_path = dir.path().join("enrolled.json");
+        let other_path = dir.path().join("never-connected.json");
+        fs::write(&enrolled_path, b"{}").unwrap();
+        fs::write(&other_path, b"{\"personal\":true}").unwrap();
+        let enrolled = target(enrolled_path.clone());
+        let mut other = target(other_path.clone());
+        other.id = "unconnected-client".into();
+        connect_target_locked(dir.path(), &enrolled, &servers()).unwrap();
+        let mut known = servers();
+        known.extend(launcher("elhacker"));
+        let outcomes = sync_connected_targets(
+            dir.path(),
+            &[enrolled, other],
+            &launcher("elhacker"),
+            &known,
+        )
+        .unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(fs::read(&other_path).unwrap(), b"{\"personal\":true}");
+        assert!(!connection_dir(dir.path(), "unconnected-client").exists());
+    }
+
+    #[test]
+    fn removed_moved_or_edited_connections_are_never_implicitly_recreated() {
+        for change in [
+            "missing",
+            "moved",
+            "removed-anchor",
+            "changed-anchor",
+            "new-executable",
+            "corrupt-receipt",
+            "malformed-config",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("client.json");
+            fs::write(&path, b"{}").unwrap();
+            let mut spec = target(path.clone());
+            connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+            let mut known = servers();
+            known.extend(launcher("elhacker"));
+            match change {
+                "missing" => fs::remove_file(&path).unwrap(),
+                "moved" => {
+                    spec.config_path = dir.path().join("moved.json");
+                    fs::write(&spec.config_path, b"{\"personal\":true}").unwrap();
+                }
+                "removed-anchor" => fs::write(&path, b"{\"personal\":true}").unwrap(),
+                "changed-anchor" => fs::write(
+                    &path,
+                    b"{\"mcpServers\":{\"xim3k-reddit\":{\"command\":\"personal-launcher\"}}}",
+                )
+                .unwrap(),
+                "new-executable" => {
+                    known.get_mut("xim3k-reddit").unwrap()["command"] =
+                        Value::String("different-hub-location".into());
+                    let changed = fs::read_to_string(&path).unwrap().replacen(
+                        '{',
+                        "{\"new-personal-setting\":true,",
+                        1,
+                    );
+                    fs::write(&path, changed).unwrap();
+                }
+                "corrupt-receipt" => fs::write(
+                    connection_dir(dir.path(), &spec.id).join("latest.json"),
+                    b"not-json",
+                )
+                .unwrap(),
+                "malformed-config" => fs::write(&path, b"{invalid json: private-fixture}").unwrap(),
+                _ => unreachable!(),
+            }
+            let original = fs::read(&path).ok();
+            let destination = fs::read(&spec.config_path).ok();
+            let receipt =
+                fs::read(connection_dir(dir.path(), &spec.id).join("latest.json")).unwrap();
+            let outcomes = sync_connected_targets(
+                dir.path(),
+                std::slice::from_ref(&spec),
+                &launcher("elhacker"),
+                &known,
+            )
+            .unwrap();
+            assert_eq!(outcomes.len(), 1, "{change}");
+            assert!(outcomes[0].result.is_err(), "{change}");
+            let message = outcomes[0].result.as_ref().err().unwrap();
+            assert!(!message.contains("private-fixture"));
+            assert!(!message.contains(&dir.path().to_string_lossy().to_string()));
+            assert_eq!(fs::read(&path).ok(), original, "{change}");
+            assert_eq!(fs::read(&spec.config_path).ok(), destination, "{change}");
+            assert_eq!(
+                fs::read(connection_dir(dir.path(), &spec.id).join("latest.json")).unwrap(),
+                receipt,
+                "{change}"
+            );
+        }
+    }
+
+    #[test]
+    fn automatic_addition_keeps_a_conflicting_new_name_and_its_receipt_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(
+            &path,
+            b"{\"mcpServers\":{\"xim3k-elhacker\":{\"command\":\"personal-launcher\"}}}",
+        )
+        .unwrap();
+        let spec = target(path.clone());
+        connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        let before = fs::read(&path).unwrap();
+        let receipt = fs::read(connection_dir(dir.path(), &spec.id).join("latest.json")).unwrap();
+        let mut known = servers();
+        known.extend(launcher("elhacker"));
+        let outcomes = sync_connected_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &launcher("elhacker"),
+            &known,
+        )
+        .unwrap();
+        assert_eq!(outcomes.len(), 1);
+        let result = outcomes[0].result.as_ref().unwrap();
+        assert!(result.added.is_empty());
+        assert_eq!(result.conflicts, ["xim3k-elhacker"]);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            fs::read(connection_dir(dir.path(), &spec.id).join("latest.json")).unwrap(),
+            receipt
+        );
+    }
+
+    #[test]
+    fn unchanged_legacy_receipt_allows_moved_hub_without_rewriting_old_launchers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{\"personal\":true}").unwrap();
+        let spec = target(path.clone());
+        connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        let original: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut known = servers();
+        known.extend(launcher("elhacker"));
+        for server in known.values_mut() {
+            server["command"] = Value::String("new-hub-executable".into());
+        }
+        let addition = Map::from_iter([("xim3k-elhacker".into(), known["xim3k-elhacker"].clone())]);
+        let outcomes = sync_connected_targets(dir.path(), &[spec], &addition, &known).unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(
+            outcomes[0].result.as_ref().unwrap().added,
+            ["xim3k-elhacker"]
+        );
+        let updated: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            updated["mcpServers"]["xim3k-reddit"],
+            original["mcpServers"]["xim3k-reddit"]
+        );
+        assert_eq!(
+            updated["mcpServers"]["xim3k-elhacker"]["command"],
+            "new-hub-executable"
+        );
+        assert_eq!(updated["personal"], true);
+    }
+
+    #[test]
+    fn concurrent_installs_queue_config_commits_without_losing_either_addition() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{\"personal\":\"kept\"}").unwrap();
+        connect_target_locked(dir.path(), &target(path.clone()), &servers()).unwrap();
+        let mut known = servers();
+        known.extend(launcher("elhacker"));
+        known.extend(launcher("underc0de"));
+        let ready = std::sync::Arc::new(std::sync::Barrier::new(3));
+        let mut workers = Vec::new();
+        for id in ["elhacker", "underc0de"] {
+            let root = dir.path().to_path_buf();
+            let path = path.clone();
+            let known = known.clone();
+            let ready = ready.clone();
+            workers.push(std::thread::spawn(move || {
+                ready.wait();
+                sync_connected_targets(&root, &[target(path)], &launcher(id), &known)
+            }));
+        }
+        ready.wait();
+        for worker in workers {
+            let outcomes = worker.join().unwrap().unwrap();
+            assert_eq!(outcomes.len(), 1);
+            assert_eq!(outcomes[0].result.as_ref().unwrap().added.len(), 1);
+        }
+        let spec = target(path.clone());
+        let verified = merge(&spec, &snapshot(&path).unwrap(), &known).unwrap();
+        assert_eq!(verified.unchanged.len(), 3);
+        assert!(verified.added.is_empty());
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("\"personal\":\"kept\""));
+        undo_target(dir.path(), &spec).unwrap();
+        assert!(
+            sync_connected_targets(dir.path(), &[spec], &launcher("elhacker"), &known)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn automatic_additions_leave_undetected_clients_and_failed_peers_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut targets = Vec::new();
+        let mut known = servers();
+        known.extend(launcher("elhacker"));
+        for id in ["undetected", "malformed", "working"] {
+            let path = dir.path().join(format!("{id}.json"));
+            fs::write(&path, b"{}").unwrap();
+            let mut spec = target(path.clone());
+            spec.id = id.into();
+            connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+            match id {
+                "undetected" => spec.evidence.clear(),
+                "malformed" => fs::write(&path, b"{invalid: personal-fixture}").unwrap(),
+                _ => (),
+            }
+            targets.push(spec);
+        }
+        let before = fs::read(&targets[0].config_path).unwrap();
+        let outcomes =
+            sync_connected_targets(dir.path(), &targets, &launcher("elhacker"), &known).unwrap();
+        assert_eq!(outcomes.len(), 3);
+        assert!(outcomes[0].result.is_err());
+        assert!(outcomes[1].result.is_err());
+        assert_eq!(
+            outcomes[2].result.as_ref().unwrap().added,
+            ["xim3k-elhacker"]
+        );
+        assert_eq!(fs::read(&targets[0].config_path).unwrap(), before);
+        assert_eq!(
+            fs::read(&targets[1].config_path).unwrap(),
+            b"{invalid: personal-fixture}"
+        );
     }
     #[test]
     fn encrypted_backup_undo_and_idempotent_connect_preserve_every_original_byte() {

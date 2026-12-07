@@ -529,6 +529,15 @@ impl Manager {
             match outcome {
                 Ok(Some((remote, revision))) => {
                     let activated = self.activate_prepared(&entry, remote, revision, mode)?;
+                    if activated && !snapshot.installed.contains_key(id) {
+                        self.progress(
+                            id,
+                            "connecting",
+                            "Adding this MCP to previously connected AI clients…",
+                            96,
+                        );
+                        self.synchronize_new_install(id, entry.name);
+                    }
                     self.progress(
                         id,
                         "complete",
@@ -977,19 +986,99 @@ impl Manager {
             catalog::entry(id)?;
         }
         let state = self.read_state()?;
+        let mut servers = self.known_ai_client_launchers()?;
+        servers.retain(|name, _| {
+            let Some(server_id) = name.strip_prefix("xim3k-") else {
+                return false;
+            };
+            !id.map(|id| id != server_id).unwrap_or(false)
+                && state.installed.contains_key(server_id)
+        });
+        serde_json::to_string_pretty(&json!({"mcpServers":servers})).map_err(|e| e.to_string())
+    }
+    fn known_ai_client_launchers(&self) -> Result<serde_json::Map<String, Value>, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut servers = serde_json::Map::new();
         for e in catalog::catalog() {
-            if id.map(|i| i != e.id).unwrap_or(false) || !state.installed.contains_key(e.id) {
-                continue;
-            }
             let mut server = json!({"command":exe.to_string_lossy(),"args":["--mcp",e.id]});
             if std::env::var_os("XIM3K_HUB_DATA_DIR").is_some() {
                 server["env"] = json!({"XIM3K_HUB_DATA_DIR":self.root.to_string_lossy()});
             }
             servers.insert(format!("xim3k-{}", e.id), server);
         }
-        serde_json::to_string_pretty(&json!({"mcpServers":servers})).map_err(|e| e.to_string())
+        Ok(servers)
+    }
+    fn synchronize_new_install(&self, id: &str, mcp_name: &str) {
+        self.synchronize_new_install_with(id, mcp_name, || {
+            crate::clients::sync_new_install(
+                &self.root,
+                &self.ai_client_servers(Some(id))?,
+                &self.known_ai_client_launchers()?,
+            )
+        });
+    }
+    fn synchronize_new_install_with(
+        &self,
+        id: &str,
+        mcp_name: &str,
+        synchronize: impl FnOnce() -> Result<Vec<crate::clients::AutoSyncOutcome>, String>,
+    ) {
+        // Client registration is a follow-up to successful package activation.
+        // A locked/malformed/external client config must not turn that verified
+        // installation into an error or roll back another completed install.
+        let messages = match synchronize() {
+            Ok(outcomes) => outcomes
+                .into_iter()
+                .map(|outcome| match outcome.result {
+                    Ok(result) if result.conflicts.is_empty() => (
+                        "client-sync",
+                        format!(
+                            "{mcp_name} was automatically connected to {}. {}",
+                            outcome.client_name, outcome.restart_hint
+                        ),
+                    ),
+                    Ok(_) => (
+                        "client-sync-error",
+                        format!(
+                            "{mcp_name} is installed, but an existing server name in {} conflicts with the hub launcher and was kept unchanged. Open AI clients to review.",
+                            outcome.client_name
+                        ),
+                    ),
+                    Err(reason) => (
+                        "client-sync-error",
+                        format!(
+                            "{mcp_name} is installed; automatic connection to {} needs attention. {reason}",
+                            outcome.client_name
+                        ),
+                    ),
+                })
+                .collect::<Vec<_>>(),
+            Err(_) => vec![(
+                "client-sync-error",
+                format!("{mcp_name} is installed. Automatic client synchronization could not finish; open AI clients and retry Connect. Existing settings were kept."),
+            )],
+        };
+        if messages.is_empty() {
+            return;
+        }
+        // Merge activity into fresh state after releasing the config lock. The
+        // package/config/state lock ordering must not depend on another install.
+        let recorded = (|| {
+            let _lock = self.write_lock()?;
+            let mut state = self.read_state()?;
+            for (kind, message) in messages {
+                state.add_activity(Some(id), kind, message);
+            }
+            self.save(&state)
+        })();
+        if recorded.is_err() {
+            self.progress(
+                id,
+                "client-sync-warning",
+                "MCP installed. Client connection activity could not be saved; review AI clients.",
+                99,
+            );
+        }
     }
     fn ai_client_servers(
         &self,
@@ -1150,6 +1239,92 @@ mod tests {
             source_sha256: "0".repeat(64),
             manifest: catalog::legacy_manifest(&catalog::entry(id).unwrap()),
         }
+    }
+
+    #[test]
+    fn automatic_connection_failure_is_reported_without_failing_the_installation() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let mut state = State::default();
+        state.installed.insert(
+            "reddit".into(),
+            Installation {
+                current: fixture_revision("reddit", 'a'),
+                previous: None,
+                blocked_commit: None,
+            },
+        );
+        manager.save(&state).unwrap();
+        manager.synchronize_new_install_with("reddit", "Reddit MCP", || {
+            Err("private-path-and-credential".into())
+        });
+        let updated = manager.read_state().unwrap();
+        assert!(updated.installed.contains_key("reddit"));
+        assert!(updated.errors.is_empty());
+        assert_eq!(updated.activity.len(), 1);
+        assert_eq!(updated.activity[0].kind, "client-sync-error");
+        assert_eq!(updated.activity[0].mcp_id.as_deref(), Some("reddit"));
+        assert!(!updated.activity[0]
+            .message
+            .contains("private-path-and-credential"));
+    }
+
+    #[test]
+    fn connection_activity_reports_success_and_preserves_peer_installation_state() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let ready = Arc::new(std::sync::Barrier::new(3));
+        let mut workers = Vec::new();
+        for id in ["reddit", "elhacker"] {
+            let manager = manager.clone();
+            let ready = ready.clone();
+            workers.push(std::thread::spawn(move || {
+                let revision = fixture_revision(id, 'a');
+                manager
+                    .activate_prepared(
+                        &catalog::entry(id).unwrap(),
+                        RemoteRevision {
+                            commit: revision.commit.clone(),
+                            etag: None,
+                        },
+                        Some(revision),
+                        InstallMode::Explicit,
+                    )
+                    .unwrap();
+                ready.wait();
+                manager.synchronize_new_install_with(id, id, || {
+                    Ok(vec![crate::clients::AutoSyncOutcome {
+                        client_name: "Fixture client".into(),
+                        restart_hint: "Start a new session.".into(),
+                        result: Ok(crate::clients::ConnectionResult {
+                            client_id: "fixture".into(),
+                            added: vec![format!("xim3k-{id}")],
+                            unchanged: vec![],
+                            conflicts: vec![],
+                            backup_path: None,
+                            operation_id: None,
+                            message: String::new(),
+                        }),
+                    }])
+                });
+            }));
+        }
+        ready.wait();
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        let state = manager.read_state().unwrap();
+        assert_eq!(state.installed.len(), 2);
+        let outcomes = state
+            .activity
+            .iter()
+            .filter(|item| item.kind == "client-sync")
+            .collect::<Vec<_>>();
+        assert_eq!(outcomes.len(), 2);
+        assert!(outcomes
+            .iter()
+            .all(|item| item.message.contains("Start a new session.")));
+        assert!(state.errors.is_empty());
     }
 
     #[test]
