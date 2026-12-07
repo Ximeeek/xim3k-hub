@@ -1,0 +1,35 @@
+const accents: Record<string, string> = {
+  "bugbounty-forum": "#d9d3eb",
+  underc0de: "#d8dfae",
+  elhacker: "#c6d9df",
+};
+
+/** Local source artwork, with the source's actual mark kept intact. */
+export function SourceLogo({ id, size = "normal" }: {
+  id: string;
+  size?: "normal" | "large";
+}) {
+  const original = id === "unknowncheats" || id === "reddit";
+  return (
+    <span className={`source-logo ${size}`} data-source={id}
+      style={original ? undefined : { background: accents[id] || "#ddd" }}
+      aria-hidden="true">
+      {original ? (
+        <img src={`/source-logos/${id}.png`} alt="" draggable={false}
+          width={id === "unknowncheats" ? 16 : 192}
+          height={id === "unknowncheats" ? 16 : 192} />
+      ) : id === "bugbounty-forum" ? (
+        <svg viewBox="0 0 40 40" fill="none">
+          <path d="M20 5l13 6v10c0 8-13 14-13 14S7 29 7 21V11z"
+            stroke="currentColor" strokeWidth="2.5" />
+          <path d="M15 17h10v10H15zM17 13l3 4 3-4M11 20h4m10 0h4m-18 5h4m10 0h4m-9-8v10"
+            stroke="currentColor" strokeWidth="2" />
+        </svg>
+      ) : id === "underc0de" ? (
+        <span className="mono-logo">u<span>0</span></span>
+      ) : (
+        <span className="code-logo">e<span>_</span></span>
+      )}
+    </span>
+  );
+}
