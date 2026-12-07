@@ -67,5 +67,6 @@ The hub application itself is updated through a new desktop build. This release 
 - [Compatibility contract](docs/COMPATIBILITY.md)
 - [Design references](docs/DESIGN.md)
 - [Validation evidence](docs/VALIDATION.md)
+- [GitHub publication and compatibility PRs](docs/PUBLICATION.md)
 
 The application has no hosted account service or analytics. Downloads go directly to GitHub, the Node.js distribution service and the dependency registries used by the five projects. The MCPs continue to use the source transports documented in their own repositories.

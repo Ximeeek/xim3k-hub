@@ -62,10 +62,10 @@ Each of the five existing MCP projects receives only these additive compatibilit
 - `scripts/check-hub-compatibility.mjs`
 - `.github/workflows/hub-compatibility.yml`
 
-No existing MCP source, transport behavior or dependency lockfile was modified. Existing unrelated Reddit documents remain untouched. Repository changes are local and were not pushed: several projects already had unrelated unpublished commits. Current GitHub revisions without a manifest work through the hub's explicit legacy recipes. Publishing the new metadata with a future source update enables the manifest contract and its CI checks on GitHub.
+No existing MCP source, transport behavior or dependency lockfile was modified. Existing unrelated Reddit documents remain untouched. The four compatibility files have been committed on isolated branches based on each repository's GitHub `main` and published as five pull requests. Earlier local commits and working branches were preserved. See [the publication record](PUBLICATION.md) for the exact commits and PRs. Current GitHub revisions without a manifest work through the hub's explicit legacy recipes; merging the compatibility PRs enables the manifest contract and CI checks on `main`.
 
 ## Boundaries
 
-This is the initial Windows desktop release. The workflow files were prepared locally; remote GitHub Actions jobs were not run. The generated NSIS installer was built successfully; validation exercised the packaged release executable rather than installing over a user's existing application. No automatic hub-binary self-update service is configured.
+This is the initial Windows desktop release. The workflows are published and GitHub Actions runs have started; the publication record links to the remote checks. The generated NSIS installer was built successfully; validation exercised the packaged release executable rather than installing over a user's existing application. No automatic hub-binary self-update service is configured.
 
 The checks establish installability, discovery and the exercised lifecycle behavior. They do not establish a 99% reliability statistic or guarantee arbitrary future changes. Forum transport availability, browser/session admission, credentials, optional solver services and each tool's research results remain responsibilities of the individual MCPs. A breaking runtime, protocol or manifest change requires a coordinated hub update, as documented in `COMPATIBILITY.md` and the per-project maintenance guides.
