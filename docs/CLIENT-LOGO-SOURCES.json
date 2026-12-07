@@ -1,0 +1,96 @@
+{
+  "retrievedAt": "2026-12-07",
+  "assets": [
+    {
+      "id": "claude",
+      "asset": "src/assets/clients/claude.svg",
+      "source": "https://claude.com/favicon.svg",
+      "sourceSha256": "b150888bc7257af83e3b85d3c2be4294f88986026f8168f6c12fc1fde6697350",
+      "adaptation": "Original vector geometry; monochrome alpha mask; viewBox/padding normalized."
+    },
+    {
+      "id": "codex",
+      "asset": "src/assets/clients/codex.svg",
+      "source": "https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/codex.svg",
+      "sourceSha256": "d08b4e824cd6727e89617f59e4737273ff53e44c1da849d016dd64dfd08b33e1",
+      "adaptation": "Original vector geometry; monochrome alpha mask; viewBox/padding normalized."
+    },
+    {
+      "id": "antigravity",
+      "asset": "src/assets/clients/antigravity.svg",
+      "source": "https://antigravity.google/favicon.svg",
+      "sourceSha256": "de7911c3d206a3d2fe3d5b4e76e84b185c581d7a259406f64db247b5b824f02e",
+      "adaptation": "Original vector geometry; monochrome alpha mask; viewBox/padding normalized."
+    },
+    {
+      "id": "cursor",
+      "asset": "src/assets/clients/cursor.svg",
+      "source": "https://cursor.com/marketing-static/favicon-light.svg",
+      "sourceSha256": "78f169abca311d70e18ada789ccf1a55b4ca0306822f21a9ab0c2658ed88dbe0",
+      "adaptation": "Original vector geometry; monochrome alpha mask; viewBox/padding normalized."
+    },
+    {
+      "id": "copilot",
+      "asset": "src/assets/clients/copilot.svg",
+      "source": "https://raw.githubusercontent.com/primer/octicons/main/icons/copilot-24.svg",
+      "sourceSha256": "eeafb3c2f333e04ccf7d031ae215f7adafaed4c6352556b0bf79496e048bcdd7",
+      "adaptation": "Original vector geometry; monochrome alpha mask; viewBox/padding normalized."
+    },
+    {
+      "id": "cline",
+      "asset": "src/assets/clients/cline.svg",
+      "source": "https://cline.bot/assets/branding/logos/cline-icon-dark.svg",
+      "sourceSha256": "a34dcb49437c420e107c986e1e63b721d64843e82238ba0c43786447c92e0589",
+      "adaptation": "Original vector geometry; monochrome alpha mask; viewBox/padding normalized."
+    },
+    {
+      "id": "windsurf",
+      "asset": "src/assets/clients/windsurf.svg",
+      "source": "https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/windsurf.svg",
+      "sourceSha256": "e3c836aae05a3741e33d5c5a38d4167aacfbb69e480d098b8b94cad8c90e0d08",
+      "adaptation": "Original vector geometry; monochrome alpha mask; viewBox/padding normalized."
+    },
+    {
+      "id": "gemini",
+      "asset": "src/assets/clients/gemini.svg",
+      "source": "https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/gemini.svg",
+      "sourceSha256": "87d5b3c4be75a66f54c1936482a263df68185545b741129badd1b7c2449c18d3",
+      "adaptation": "Original vector geometry; monochrome alpha mask; viewBox/padding normalized."
+    },
+    {
+      "id": "roo",
+      "asset": "src/assets/clients/roo.svg",
+      "source": "https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/roocode.svg",
+      "sourceSha256": "34904d40bfd976b5c1c7495d2fdfdca1c137cb416bff2000184e0ee27bfb5161",
+      "adaptation": "Original vector geometry; monochrome alpha mask; viewBox/padding normalized."
+    },
+    {
+      "id": "devin",
+      "asset": "src/assets/clients/devin.svg",
+      "source": "https://raw.githubusercontent.com/lobehub/lobe-icons/master/packages/static-svg/icons/devin.svg",
+      "sourceSha256": "8d197b0c31522517ffa896cd4a1ee65719eb73bff9eb9bbf7edf64db6b1a573d",
+      "adaptation": "Original vector geometry; monochrome alpha mask; viewBox/padding normalized."
+    },
+    {
+      "id": "continue",
+      "asset": "src/assets/clients/continue.svg",
+      "source": "https://continue.dev/continue-logo-black.svg",
+      "sourceSha256": "95632c149763183762b6d2117d4d7b9839744260d01968a6286a8e2082c7c1bd",
+      "adaptation": "Original vector geometry; monochrome alpha mask; viewBox/padding normalized."
+    },
+    {
+      "id": "vscode",
+      "asset": "src/assets/clients/vscode.png",
+      "source": "https://code.visualstudio.com/assets/branding/code-stable.png",
+      "sourceSha256": "7ac29e00cd66e549acc2ea6a99a813f92cb23a6d165293be6959845670f0c5a4",
+      "adaptation": "Original PNG, unchanged. Presentation only: scale, tile and spacing."
+    },
+    {
+      "id": "zed",
+      "asset": "src/assets/clients/zed.png",
+      "source": "https://zed.dev/favicon_black_64.png",
+      "sourceSha256": "e6d703fa4b26308665ef48a2a75029703f7efbafa4727095514a47f1838cace0",
+      "adaptation": "Original PNG, unchanged. Presentation only: scale, tile and spacing."
+    }
+  ]
+}

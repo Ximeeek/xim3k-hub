@@ -1,5 +1,11 @@
 # GitHub publication
 
+## v0.2.1 — recognizable client artwork
+
+[Release v0.2.1](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.2.1) replaces placeholder client symbols with 13 locally bundled product marks styled for the hub. Cline and Roo use their own marks in editor hosts, and VS Code is visually distinct from Copilot. Source URLs, attribution notices and the scope of validation are recorded in [CLIENT-LOGOS.md](CLIENT-LOGOS.md).
+
+The release contains the Windows x64 installer, SHA-256 checksums, a build manifest, new screenshots and WebView logo-loading evidence. The v0.2.0 release and earlier commits remain available.
+
 ## v0.2.0 — AI client connections
 
 [Release v0.2.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.2.0) adds detected local AI-client destinations, additive one-click MCP connection and guarded Undo. Native configuration handling and the interface are separate commits, followed by documentation and repeatable integration checks. No existing commits were rewritten.

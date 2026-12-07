@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { ClientMark } from "./ClientMark";
 import {
   AlertCircle,
   ArrowDownToLine,
@@ -44,40 +45,6 @@ type Props = {
   onExplore: () => void;
   compact?: boolean;
 };
-
-function ClientMark({ client }: { client: AiClient }) {
-  const family = /claude/i.test(client.id)
-    ? "claude"
-    : /codex/i.test(client.id)
-      ? "codex"
-      : /antigravity/i.test(client.id)
-        ? "antigravity"
-        : /cursor/i.test(client.id)
-          ? "cursor"
-          : /copilot|vscode|vs-code/i.test(client.id)
-            ? "copilot"
-            : "other";
-  return (
-    <span className={`ai-client-mark mark-${family}`} aria-hidden="true">
-      {family === "claude" ? (
-        <span>✳</span>
-      ) : family === "codex" ? (
-        <Terminal size={22} strokeWidth={1.7} />
-      ) : family === "antigravity" ? (
-        <span className="antigravity-glyph">A</span>
-      ) : family === "cursor" ? (
-        <svg viewBox="0 0 24 24" fill="none">
-          <path d="m5 3 15 9-7 2-3 7z" fill="currentColor" />
-          <path d="m5 3 8 11 7-2" stroke="#f4f4ee" strokeWidth="1" />
-        </svg>
-      ) : family === "copilot" ? (
-        <Code2 size={23} strokeWidth={1.7} />
-      ) : (
-        <Plug size={22} strokeWidth={1.7} />
-      )}
-    </span>
-  );
-}
 
 function Surface({ name }: { name: string }) {
   const Icon = /CLI|terminal/i.test(name)
@@ -126,7 +93,7 @@ function ClientCard({
       className={`ai-client-card ${expanded ? "is-expanded" : ""} ${client.detected ? "is-detected" : ""}`}
     >
       <div className="ai-client-main">
-        <ClientMark client={client} />
+        <ClientMark id={client.id} />
         <div className="ai-client-copy">
           <div className="ai-client-name">
             <h3>{client.name}</h3>

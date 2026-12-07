@@ -868,7 +868,7 @@ export default function App() {
                 : "Desktop features are available in the Tauri app."}
             </span>
             <span>
-              xim3k hub <span className="status-version">v0.2.0</span>
+              xim3k hub <span className="status-version">v0.2.1</span>
             </span>
           </footer>
         </main>
@@ -1646,7 +1646,7 @@ function Settings({
         </div>
         <div className="setting-row compact">
           <span>Hub version</span>
-          <strong>0.2.0</strong>
+          <strong>0.2.1</strong>
         </div>
         <button
           className="button light diagnostics-button"

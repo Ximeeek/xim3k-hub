@@ -2819,13 +2819,28 @@ svg {
   width: 24px;
   height: 24px;
 }
+.ai-client-logo-mask,
+.ai-client-logo-image {
+  display: block;
+  width: 62%;
+  height: 62%;
+}
+.ai-client-logo-mask {
+  background: currentColor;
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+}
+.ai-client-logo-image {
+  object-fit: contain;
+  mix-blend-mode: multiply;
+}
 .ai-client-mark.mark-claude {
   background: #f2ded0;
   color: #b66d4f;
-}
-.ai-client-mark.mark-claude > span {
-  font-size: 34px;
-  line-height: 1;
 }
 .ai-client-mark.mark-codex {
   background: #30382e;
@@ -2835,20 +2850,43 @@ svg {
   background: #e0e6f3;
   color: #657dad;
 }
-.antigravity-glyph {
-  font-size: 25px;
-  font-weight: 420;
-  letter-spacing: -3px;
-  padding-right: 3px;
-  transform: skewX(-9deg);
-}
 .ai-client-mark.mark-cursor {
   background: #e7e8df;
   color: #333d2e;
 }
 .ai-client-mark.mark-copilot {
-  background: #dee6d0;
-  color: #698249;
+  background: #e9e2f0;
+  color: #75618a;
+}
+.ai-client-mark.mark-vscode {
+  background: #e0eaf1;
+}
+.ai-client-mark.mark-windsurf,
+.ai-client-mark.mark-cline {
+  background: #dfeade;
+  color: #577961;
+}
+.ai-client-mark.mark-gemini {
+  background: #e6e7f3;
+  color: #747cad;
+}
+.mark-gemini .ai-client-logo-mask {
+  background: linear-gradient(135deg, #6f9eb5 15%, #7a82bc 55%, #ad7d9b);
+}
+.ai-client-mark.mark-roo {
+  background: #eee2d1;
+  color: #927653;
+}
+.ai-client-mark.mark-zed {
+  background: #e5e7de;
+}
+.ai-client-mark.mark-continue {
+  background: #f0dfd2;
+  color: #b57b56;
+}
+.ai-client-mark.mark-devin {
+  background: #e5e3f1;
+  color: #716f9c;
 }
 .ai-client-copy {
   flex: 1;
