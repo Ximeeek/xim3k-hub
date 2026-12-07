@@ -63,6 +63,8 @@ import { SourceLogo } from "./SourceLogo";
 import { AppUpdateScheduler, AppUpdateSettings, useAppUpdates } from "./AppUpdates";
 import type { AppUpdates } from "./AppUpdates";
 import { APP_VERSION } from "./version";
+import { McpUsage, useMcpUsage } from "./McpUsage";
+import type { McpUsageSnapshot } from "./mcpUsageModel";
 
 const native = isTauri();
 const pageTitles: Record<Page, string> = {
@@ -200,6 +202,7 @@ function Modal({
 export default function App() {
   const { appearance, setAppearance } = useAppearance();
   const appUpdates = useAppUpdates();
+  const mcpUsage = useMcpUsage();
   const [dashboard, setDashboard] = useState<Dashboard>(PREVIEW);
   const [page, setPage] = useState<Page>("catalog");
   const [filter, setFilter] = useState<Filter>("all");
@@ -752,6 +755,7 @@ export default function App() {
                       <McpCard
                         key={m.id}
                         mcp={m}
+                        usage={mcpUsage}
                         index={
                           CATALOG.findIndex((c) => c.id === m.id) + 1 || i + 1
                         }
@@ -936,6 +940,7 @@ export default function App() {
       {selected && (
         <Details
           mcp={selected}
+          usage={mcpUsage}
           busy={busy(selected.id)}
           onClose={() => setSelectedId(null)}
           onAction={() => primaryAction(selected)}
@@ -1025,7 +1030,7 @@ export default function App() {
         >
           <p className="modal-description">
             {confirm.action === "uninstall_mcp"
-              ? `Uninstall ${dashboard.catalog.find((m) => m.id === confirm.id)?.name || "this tool"} and remove its downloaded versions. Your saved settings and research data stay on this device. Existing AI client entries are kept and work again after reinstalling. Close active MCP sessions in your AI client first.`
+              ? `Uninstall ${dashboard.catalog.find((m) => m.id === confirm.id)?.name || "this tool"} and remove its downloaded versions. Idle MCP connections will close automatically; unfinished calls block removal. Your saved settings, research data, and AI client entries are kept. Those entries work again after reinstalling.`
               : "The previous verified revision will become the version used for new MCP sessions."}
           </p>
           <div className="modal-actions">
@@ -1089,6 +1094,7 @@ function Nav({
 
 function McpCard({
   mcp: m,
+  usage,
   index,
   busy,
   progress,
@@ -1099,6 +1105,7 @@ function McpCard({
   onUninstall,
 }: {
   mcp: McpView;
+  usage: McpUsageSnapshot;
   index: number;
   busy: boolean;
   progress?: Progress;
@@ -1146,6 +1153,7 @@ function McpCard({
             <span key={tag}>{tag}</span>
           ))}
       </div>
+      {m.installed && <McpUsage id={m.id} snapshot={usage} />}
       <div className="card-bottom">
         <span className="card-byline">
           <span className="maker-mark">x</span>Ximeeek
@@ -1204,6 +1212,7 @@ function McpCard({
 
 function Details({
   mcp: m,
+  usage,
   busy,
   onClose,
   onAction,
@@ -1214,6 +1223,7 @@ function Details({
   notify,
 }: {
   mcp: McpView;
+  usage: McpUsageSnapshot;
   busy: boolean;
   onClose: () => void;
   onAction: () => void;
@@ -1308,6 +1318,7 @@ function Details({
           </span>
         </div>
       </div>
+      {m.installed && <McpUsage id={m.id} snapshot={usage} expanded />}
       <div className="detail-tabs">
         <button
           className={tab === "overview" ? "active" : ""}
