@@ -529,6 +529,7 @@ fn ownership_history(
                     | "disconnect-state.json"
                     | "disconnect-pending.json"
                     | "enrollment.json"
+                    | "restart.json"
             )
         {
             continue;
@@ -1777,6 +1778,31 @@ mod tests {
                 consent
             );
         }
+    }
+
+    #[test]
+    fn runtime_restart_receipt_is_not_misread_as_connection_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        let spec = target(path.clone());
+        fs::write(&path, b"{\"personal\":true}").unwrap();
+        connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        // The runtime module stores restart generations beside connection
+        // receipts; this synthetic receipt exercises an active session.
+        let mut known = servers();
+        known.extend(launcher("elhacker"));
+        connect_target_locked(dir.path(), &spec, &launcher("elhacker")).unwrap();
+        fs::write(
+            connection_dir(dir.path(), &spec.id).join("restart.json"),
+            b"{\"schema\":1,\"processes\":[{\"pid\":7,\"birth\":1,\"imageHash\":\"fixture\"}],\"unknown\":false}",
+        )
+        .unwrap();
+        let result = disconnect_target_locked(dir.path(), &spec, &known).unwrap();
+        assert_eq!(result.removed, ["xim3k-elhacker", "xim3k-reddit"]);
+        assert!(path.exists());
+        assert!(connection_dir(dir.path(), &spec.id)
+            .join("restart.json")
+            .exists());
     }
 
     #[test]
