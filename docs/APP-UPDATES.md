@@ -55,6 +55,14 @@ Updater signatures authenticate update artifacts. They are **not Windows
 Authenticode code signing**; Windows can still display an unknown-publisher
 warning. No commercial signing certificate is included.
 
+Use the **NSIS installer** for the production auto-update test. It registers the
+stable installation directory that future NSIS updates use. A loose executable
+is useful for diagnostics, but is not a portable-update distribution: starting it
+from an arbitrary folder does not register that folder as the update destination.
+The release folder therefore contains the installer, not a misleading portable
+launcher. Keep connecting clients through the installed application so their
+launcher paths remain stable across upgrades.
+
 ## Publish the next repair
 
 1. Make the repair and keep the normal focused commits.

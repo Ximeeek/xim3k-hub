@@ -18,11 +18,11 @@ const listener = createServer();
 await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
 const port = listener.address().port;
 await new Promise((resolve) => listener.close(resolve));
-const server = spawn(process.execPath, ["node_modules/vite/bin/vite.js", "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
+const server = spawn(process.execPath, ["node_modules/vite/bin/vite.js", "preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
   windowsHide: true, stdio: "ignore",
 });
 let browser;
-const report = { testedAt: new Date().toISOString(), boundary: "Chromium frontend with mocked Tauri IPC; no real client configs", checks: [], pageErrors: [] };
+const report = { testedAt: new Date().toISOString(), boundary: "Built production frontend in Chromium with mocked Tauri IPC; no real client configs", checks: [], pageErrors: [] };
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const names = ["UnknownCheats", "Reddit", "bugbounty.forum", "Underc0de", "elhacker.net"];
 const ids = ["unknowncheats", "reddit", "bugbounty-forum", "underc0de", "elhacker"];
@@ -79,7 +79,7 @@ try {
       },
     };
   }, { ids, names });
-  await page.goto(`http://127.0.0.1:${port}`);
+  await page.goto(`http://127.0.0.1:${port}`, { waitUntil: "domcontentloaded" });
   await page.locator(".mcp-card").first().waitFor();
   async function check(name, run) { await run(); report.checks.push(name); console.log(`PASS ${name}`); }
 

@@ -1,7 +1,7 @@
 /** Packaged WebView + real native IPC. Only disposable hub/client homes are used. */
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import { chromium } from "playwright-core";
@@ -18,8 +18,10 @@ await mkdir(".test-data", { recursive: true });
 const root = await mkdtemp(path.resolve(".test-data/release-native-"));
 const hub = path.join(root, "hub");
 const clients = path.join(root, "clients");
-await cp(seed, hub, { recursive: true,
-  filter: (file) => path.relative(seed, file).split(path.sep)[0] !== "client-connections" });
+// These checks exercise config/update IPC, not MCP execution. Reuse only verified
+// installation metadata, avoiding needless copies of full browser runtimes.
+await mkdir(hub, { recursive: true });
+await writeFile(path.join(hub, "state.json"), await readFile(path.join(seed, "state.json")));
 const config = path.join(clients, "Home/.codex/config.toml");
 const peer = path.join(clients, "Home/.claude.json");
 await mkdir(path.dirname(config), { recursive: true });
@@ -50,6 +52,7 @@ const child = spawn(executable, [], { env: { ...env, WEBVIEW2_USER_DATA_FOLDER: 
   windowsHide: false, stdio: "ignore" });
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const report = { version, testedAt: new Date().toISOString(), isolated: true, mockedIpc: false,
+  reusedInstallationMetadata: true, mcpPackagesLaunched: false,
   productionUpdaterEndpoint: true, expectUpdate, skipUpdate, updaterOnly, installationApplied: false, checks: [], pageErrors: [] };
 const screenshots = path.resolve(`artifacts/screenshots-v${version}`);
 await mkdir(screenshots, { recursive: true });
@@ -80,10 +83,24 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 public static class HubMinProbe {
   [StructLayout(LayoutKind.Sequential)] public struct Point { public int X; public int Y; }
+  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct MinMax { public Point Reserved; public Point MaxSize; public Point MaxPosition; public Point MinTrack; public Point MaxTrack; }
   [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, ref MinMax l);
   [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
-  public static double[] Read(int processId) { var h=Process.GetProcessById(processId).MainWindowHandle; var info=new MinMax(); SendMessage(h,0x24,IntPtr.Zero,ref info); var scale=GetDpiForWindow(h)/96.0; return new double[]{info.MinTrack.X/scale,info.MinTrack.Y/scale}; }
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect rect);
+  [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out Rect rect);
+  public static double[] Read(int processId) {
+    var previous=SetThreadDpiAwarenessContext(new IntPtr(-4));
+    try {
+      var h=Process.GetProcessById(processId).MainWindowHandle; var info=new MinMax();
+      SendMessage(h,0x24,IntPtr.Zero,ref info); var scale=GetDpiForWindow(h)/96.0;
+      Rect outer,inner; GetWindowRect(h,out outer); GetClientRect(h,out inner);
+      var frameWidth=(outer.Right-outer.Left)-(inner.Right-inner.Left);
+      var frameHeight=(outer.Bottom-outer.Top)-(inner.Bottom-inner.Top);
+      return new double[]{(info.MinTrack.X-frameWidth)/scale,(info.MinTrack.Y-frameHeight)/scale};
+    } finally { SetThreadDpiAwarenessContext(previous); }
+  }
 }
 '@
 [HubMinProbe]::Read(${child.pid}) | ConvertTo-Json -Compress`;
@@ -101,7 +118,10 @@ public static class HubMinProbe {
       leftWorkspace: document.querySelector(".workspace-switch").textContent }));
     assert.equal(layout.overflow, false); assert.equal(layout.horizontal, false); assert.equal(layout.main, "auto"); assert.equal(layout.bars, true);
     assert.doesNotMatch(layout.label, /Local workspace/); assert.match(layout.leftWorkspace, /workspace/i);
-    if (!expectUpdate) await privateScreenshot(page, { path: path.join(screenshots, "01-black-production.png"), fullPage: false });
+    if (!expectUpdate) {
+      await pause(300);
+      await privateScreenshot(page, { path: path.join(screenshots, "01-black-production.png"), fullPage: false });
+    }
   });
   await page.getByRole("button", { name: "AI clients", exact: true }).click();
   const codex = page.locator('[data-client-id="codex"]');
@@ -116,7 +136,10 @@ public static class HubMinProbe {
     await page.getByRole("tab", { name: /Automatic setup/ }).click();
     const after = await page.locator(".ai-setup-panels").boundingBox();
     assert.ok(Math.abs(before.height - after.height) < 1);
-    if (!expectUpdate) await privateScreenshot(page, { path: path.join(screenshots, "02-client-disconnect.png"), fullPage: false });
+    if (!expectUpdate) {
+      await pause(300);
+      await privateScreenshot(page, { path: path.join(screenshots, "02-client-disconnect.png"), fullPage: false });
+    }
   });
   await check("real UI Disconnect removes all native-owned MCPs and preserves other configuration", async () => {
     await codex.getByRole("button", { name: "Disconnect hub MCPs from Codex", exact: true }).click();

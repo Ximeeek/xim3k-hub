@@ -33,7 +33,7 @@ export async function privateScreenshot(page, options) {
     ...options,
     mask: [
       ...(options.mask || []),
-      page.locator(".config-code, .runtime-path, .ai-config-location code, .ai-detection-evidence, .ai-inline-problem"),
+      page.locator(".config-code:visible, .runtime-path:visible, .ai-config-location code:visible, .ai-detection-evidence:visible, .ai-inline-problem:visible"),
     ],
     maskColor: "#d9d8d2",
   });
