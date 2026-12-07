@@ -163,12 +163,23 @@ describe("AI client connection state", () => {
     expect(aiClientStatus({ ...clientFixture, detected: false }, 1).label).toBe(
       "Not detected",
     );
-    expect(aiClientStatus(clientFixture, 0).label).toBe("Detected");
+    expect(aiClientStatus(clientFixture, 0).label).toBe("Ready to connect");
     expect(aiClientStatus(clientFixture, 1).label).toBe("Ready to connect");
     expect(
       aiClientStatus({ ...clientFixture, connected: ["xim3k-elhacker"] }, 2)
         .label,
     ).toBe("Partly configured");
+  });
+  it("represents empty enrollment without claiming a running MCP or restart requirement", () => {
+    const empty = { ...clientFixture, added: [], connected: [], autoSyncEnabled: true,
+      runtime: { running: true, restartRequired: false, canRestart: false, message: "", hosts: ["Codex"] } };
+    expect(aiClientStatus(empty, 0)).toEqual({ label: "Auto-connect on", tone: "success" });
+    expect(aiClientStatus({ ...empty, autoSyncEnabled: false }, 0).label).toBe("Ready to connect");
+    expect(aiClientStatus({ ...empty, detected: false }, 0).label).toBe("Not detected");
+    expect(aiClientStatus({ ...empty, problem: "Invalid config" }, 0).label).toBe("Needs attention");
+    const firstInstall = { ...empty, connected: ["xim3k-reddit"], runtime: { ...empty.runtime, restartRequired: true } };
+    expect(aiClientStatus(firstInstall, 1).label).toBe("Restart required");
+    expect(aiClientStatus({ ...firstInstall, runtime: { ...firstInstall.runtime, restartRequired: false } }, 1).label).toBe("Configured");
   });
   it("shows detected clients first without mutating the discovery result", () => {
     const input = [

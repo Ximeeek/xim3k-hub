@@ -90,6 +90,7 @@ export interface AiClient {
   conflicts: string[];
   problem: string | null;
   canConnect: boolean;
+  autoSyncEnabled?: boolean;
   undoAvailable: boolean;
   undoProblem?: string | null;
   disconnectAvailable?: boolean;
@@ -118,7 +119,10 @@ export function aiClientStatus(client: AiClient, installedCount: number) {
   if (client.connected.length && client.runtime?.restartRequired)
     return { label: "Restart required", tone: "warning" };
   if (!client.detected) return { label: "Not detected", tone: "muted" };
-  if (!installedCount) return { label: "Detected", tone: "neutral" };
+  if (!installedCount)
+    return client.autoSyncEnabled
+      ? { label: "Auto-connect on", tone: "success" }
+      : { label: "Ready to connect", tone: "neutral" };
   if (client.connected.length && !client.added.length)
     return { label: "Configured", tone: "success" };
   if (client.connected.length)

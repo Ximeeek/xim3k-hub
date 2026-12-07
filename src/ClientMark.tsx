@@ -18,13 +18,17 @@ const logos: Record<string, ClientLogo> = {
   devin: { src: new URL("./assets/clients/devin.svg", import.meta.url).href, format: "mask" },
 };
 
-export function ClientMark({ id }: { id: string }) {
+export function ClientMark({ id, running = false, name }: { id: string; running?: boolean; name?: string }) {
   // The product owns the mark: cline-cursor is Cline, not Cursor.
   const product = id.toLowerCase().split("-")[0];
   const logo = Object.hasOwn(logos, product) ? logos[product] : undefined;
   const brand = logo ? product : "other";
   return (
-    <span className={`ai-client-mark mark-${brand}`} data-brand={brand} aria-hidden="true">
+    <span className={`ai-client-mark mark-${brand}`} data-brand={brand}
+      aria-hidden={running ? undefined : true}
+      role={running ? "img" : undefined}
+      aria-label={running ? `${name || id} is running` : undefined}
+      title={running ? "Client is running. This does not indicate an active MCP call." : undefined}>
       {logo?.format === "mask" ? (
         <span
           className="ai-client-logo-mask"
@@ -35,6 +39,7 @@ export function ClientMark({ id }: { id: string }) {
       ) : (
         <Plug size={22} strokeWidth={1.7} />
       )}
+      {running && <span className="ai-client-running-dot" aria-hidden="true" />}
     </span>
   );
 }

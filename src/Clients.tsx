@@ -5,6 +5,7 @@ import { ClientRestartDialog } from "./ClientRestartDialog";
 import type { RestartPrompt } from "./ClientRestartDialog";
 import { displayLocalPath } from "./privacy";
 import { connectionScopeKey, reconcileClientScan } from "./connectionView";
+import "./client-connections.css";
 import {
   AlertCircle,
   ArrowDownToLine,
@@ -114,12 +115,12 @@ function ClientCard({
   }, [client.disconnectAvailable]);
   const status = aiClientStatus(client, installedCount);
   const writing = busy === client.id;
-  const ready =
-    client.canConnect && installedCount > 0 && client.added.length > 0;
+  const ready = client.canConnect;
   const configured =
-    client.connected.length > 0 &&
+    (client.connected.length > 0 || Boolean(client.autoSyncEnabled)) &&
     client.added.length === 0 &&
-    !client.conflicts.length;
+    !client.conflicts.length && !client.problem;
+  const enrolledWithoutServers = configured && installedCount === 0;
   const restartRequired = configured && Boolean(client.runtime?.restartRequired);
   const detailsId = `${cardId}-details`;
   const disconnectId = `${cardId}-disconnect`;
@@ -130,7 +131,7 @@ function ClientCard({
       data-client-id={client.id}
     >
       <div className="ai-client-main">
-        <ClientMark id={client.id} />
+        <ClientMark id={client.id} running={client.runtime?.running} name={client.name} />
         <div className="ai-client-copy">
           <div className="ai-client-name">
             <h3>{client.name}</h3>
@@ -162,7 +163,7 @@ function ClientCard({
                 : restartRequired
                   ? `${client.name} restart required`
                 : configured
-                  ? `${client.name} configured`
+                  ? `${client.name} ${enrolledWithoutServers ? "connected" : "configured"}`
                   : `Connect to ${client.name}`
             }
           >
@@ -182,7 +183,7 @@ function ClientCard({
               : restartRequired
                 ? "Restart required"
               : configured
-                ? "Configured"
+                ? enrolledWithoutServers ? "Connected" : "Configured"
                 : "Connect"}
             {!writing && !configured && <ArrowRight size={13} />}
           </button>
@@ -222,7 +223,7 @@ function ClientCard({
             disconnectButton.current?.focus();
           }}>
           <div>
-            <strong>Disconnect all hub MCPs from {client.name}?</strong>
+            <strong>Disconnect the hub from {client.name}?</strong>
             <p>Only unchanged entries added by this hub are removed. Entries you edited and other settings stay in place. Automatic additions stop for this client.</p>
           </div>
           <div className="ai-disconnect-confirm-actions">
@@ -292,6 +293,12 @@ function ClientCard({
               )}
             </div>
           )}
+          {client.autoSyncEnabled && (
+            <p className="ai-enrollment-hint">
+              <Check size={13} aria-hidden="true" />
+              New MCP installations are added automatically. A running client may need a restart to load them.
+            </p>
+          )}
           <p className="ai-restart-hint">
             <Info size={13} />
             {client.runtime?.restartRequired ? client.runtime.message : client.restartHint}
@@ -358,13 +365,14 @@ export function Connections({
   const [restarting, setRestarting] = useState(false);
   const [restartError, setRestartError] = useState("");
   const sequence = useRef(0);
+  const activeScans = useRef(0);
   const writing = useRef(false);
   const listedClients = useRef(new Set<string>());
   const scopeKey = connectionScopeKey(installed.map((server) => server.id));
   const scope = id ? installed.filter((server) => server.id === id) : installed;
   const scopeName = id
     ? scope[0]?.name || "Selected MCP"
-    : "All installed MCPs";
+    : installed.length ? "All installed MCPs" : "Future MCP installations";
   const selectTab = (next: "automatic" | "manual") => {
     // Move focus before the old panel becomes inert, including its inline links.
     if (panelsRef.current?.contains(document.activeElement)) {
@@ -374,7 +382,8 @@ export function Connections({
     setTab(next);
   };
   const refresh = async (background = false) => {
-    if (!native) return;
+    if (!native || (background && (activeScans.current > 0 || writing.current))) return;
+    ++activeScans.current;
     const request = ++sequence.current;
     if (!background) {
       setLoading(true);
@@ -391,23 +400,25 @@ export function Connections({
     } catch (e) {
       if (request === sequence.current && !background) setError(errorText(e));
     } finally {
+      --activeScans.current;
       if (request === sequence.current) setLoading(false);
     }
   };
   const refreshLatest = useRef(refresh);
   refreshLatest.current = refresh;
-  const pendingRestart = Boolean(scan?.clients.some((client) => client.runtime?.restartRequired));
   useEffect(() => {
     const check = () => {
       if (!writing.current && !document.hidden) void refreshLatest.current(true);
     };
     window.addEventListener("focus", check);
-    const timer = pendingRestart ? window.setInterval(check, 5000) : undefined;
+    document.addEventListener("visibilitychange", check);
+    const timer = window.setInterval(check, 5000);
     return () => {
       window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
       window.clearInterval(timer);
     };
-  }, [pendingRestart]);
+  }, []);
   const reviewRestart = (client: AiClient) => {
     if (!client.runtime?.restartRequired) return;
     setRestartError("");
@@ -424,6 +435,7 @@ export function Connections({
   const connect = async (client: AiClient) => {
     if (!native || writing.current || loading) return;
     writing.current = true;
+    ++sequence.current;
     setOperation("connect");
     setBusy(client.id);
     setError("");
@@ -457,6 +469,7 @@ export function Connections({
   const restartClient = async () => {
     if (!restartPrompt || restarting || writing.current) return;
     writing.current = true;
+    ++sequence.current;
     setRestarting(true);
     setRestartError("");
     try {
@@ -480,6 +493,7 @@ export function Connections({
   const undo = async (client: AiClient) => {
     if (!native || writing.current || loading) return;
     writing.current = true;
+    ++sequence.current;
     setOperation("undo");
     setBusy(client.id);
     setError("");
@@ -507,6 +521,7 @@ export function Connections({
   const disconnect = async (client: AiClient) => {
     if (!native || writing.current || loading) return;
     writing.current = true;
+    ++sequence.current;
     setOperation("disconnect");
     setBusy(client.id);
     setError("");
@@ -664,7 +679,7 @@ export function Connections({
                 {scope.length} {scope.length === 1 ? "server" : "servers"}
               </span>
             </span>
-            <span>Only missing entries are added</span>
+            <span>{count ? "Only missing entries are added" : "Connect now, install MCPs later"}</span>
           </div>
           <div className="ai-safety-strip">
             <ShieldCheck size={17} />
@@ -738,7 +753,7 @@ export function Connections({
               )}
               {!count && (
                 <div className="ai-first-tool">
-                  <span>First, add a tool to your workspace.</span>
+                  <span>Connect your AI now. MCPs you install later are added automatically.</span>
                   <button className="ai-text-button" onClick={onExplore}>
                     Discover MCPs
                     <ArrowRight size={13} />
@@ -796,7 +811,7 @@ export function Connections({
                           ? "Some entries need attention."
                           : result.added.length
                             ? "Connection saved."
-                            : "Configuration is up to date."}
+                            : !count ? "Automatic connection enabled." : "Configuration is up to date."}
                       </strong>
                       <p>{result.message}</p>
                       {result.backupPath && (
@@ -819,6 +834,7 @@ export function Connections({
                 can use manual setup. Connecting enables automatic additions for future installs;
                 Undo pauses them; Disconnect removes unchanged hub entries and pauses future additions.
                 Restart your AI client to load configuration changes when required.
+                Green dots indicate running clients, not MCP calls.
               </p>
             </>
           )}
