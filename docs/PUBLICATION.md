@@ -2,7 +2,8 @@
 
 ## v0.5.1 — live MCP activity and discoverable application updates
 
-v0.5.1 bundles request-level client activity, safe removal of idle cached MCP
+[Release v0.5.1](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.5.1)
+bundles request-level client activity, safe removal of idle cached MCP
 sessions, and a visible application updater in Updates. Top-bar notices and
 navigation badges keep a pending update accessible across pages; Settings and
 Updates share one verified candidate. MCP update checks are named explicitly.
