@@ -111,19 +111,39 @@ try {
     },
   );
   await check(
-    "one click connects all five real installed MCP launchers and exposes Undo",
+    "one click connects all installed MCPs without moving or expanding cards",
     async () => {
+      const codex = card("Codex");
+      await codex.scrollIntoViewIfNeeded();
+      const cardElement = await codex.elementHandle();
+      const before = await codex.boundingBox();
       await page
         .getByRole("button", { name: "Connect to Codex", exact: true })
         .click();
       await page
         .getByRole("button", { name: "Codex configured", exact: true })
         .waitFor();
+      await page.waitForFunction(() =>
+        document.querySelector('[data-client-id="codex"]')?.getAttribute("aria-busy") === "false",
+      );
+      assert.equal(await cardElement.evaluate((element) => element.isConnected), true);
+      const after = await codex.boundingBox();
+      assert.ok(Math.abs(after.y - before.y) <= 1, "Connect must not move its card");
+      assert.ok(Math.abs(after.height - before.height) <= 1, "Connect must not expand its card");
+      assert.equal(
+        await codex.getByRole("button", { name: "Details", exact: true }).getAttribute("aria-expanded"),
+        "false",
+      );
+      assert.equal(
+        await codex.getByRole("button", { name: "Codex configured", exact: true }).evaluate((element) => element === document.activeElement),
+        true,
+        "The action retains keyboard focus after its state changes",
+      );
       assert.match(
         await readFile(path.join(root, "Home/.codex/config.toml"), "utf8"),
         /my-custom-model/,
       );
-      const codex = card("Codex");
+      await codex.getByRole("button", { name: "Details", exact: true }).click();
       await codex
         .getByRole("button", { name: "Undo last connection" })
         .waitFor();
@@ -222,6 +242,8 @@ try {
       await dialog
         .getByRole("button", { name: "Claude Code configured", exact: true })
         .waitFor();
+      await dialog.locator('[data-client-id="claude-code"]')
+        .getByRole("button", { name: "Details", exact: true }).click();
       const config = JSON.parse(
         await readFile(path.join(root, "Home/.claude.json"), "utf8"),
       );

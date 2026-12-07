@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ClientMark } from "./ClientMark";
 import { displayLocalPath } from "./privacy";
+import { connectionScopeKey, reconcileClientScan } from "./connectionView";
 import {
   AlertCircle,
   ArrowDownToLine,
@@ -30,7 +31,6 @@ import {
   clientConfigToml,
   clientConfigVscode,
   errorText,
-  sortAiClients,
 } from "./model";
 import type {
   AiClient,
@@ -67,6 +67,8 @@ function ClientCard({
   client,
   installedCount,
   busy,
+  restoring,
+  refreshing,
   expanded,
   onToggle,
   onConnect,
@@ -76,6 +78,8 @@ function ClientCard({
   client: AiClient;
   installedCount: number;
   busy: string | null;
+  restoring: boolean;
+  refreshing: boolean;
   expanded: boolean;
   onToggle: () => void;
   onConnect: () => void;
@@ -94,6 +98,8 @@ function ClientCard({
   return (
     <div
       className={`ai-client-card ${expanded ? "is-expanded" : ""} ${client.detected ? "is-detected" : ""}`}
+      aria-busy={writing}
+      data-client-id={client.id}
     >
       <div className="ai-client-main">
         <ClientMark id={client.id} />
@@ -115,12 +121,17 @@ function ClientCard({
         <div className="ai-client-actions">
           <button
             className={`button ${configured ? "ai-configured-button" : "dark"}`}
-            disabled={Boolean(busy) || !ready}
-            onClick={onConnect}
+            disabled={!ready && !configured && !writing}
+            aria-disabled={Boolean(busy) || refreshing || !ready}
+            onClick={() => {
+              if (!busy && !refreshing && ready) onConnect();
+            }}
             aria-label={
-              configured
-                ? `${client.name} configured`
-                : `Connect to ${client.name}`
+              writing
+                ? `${restoring ? "Restoring" : "Connecting"} ${client.name}`
+                : configured
+                  ? `${client.name} configured`
+                  : `Connect to ${client.name}`
             }
           >
             {writing ? (
@@ -130,7 +141,13 @@ function ClientCard({
             ) : (
               <Plug size={14} />
             )}
-            {writing ? "Saving…" : configured ? "Configured" : "Connect"}
+            {writing
+              ? restoring
+                ? "Restoring…"
+                : "Saving…"
+              : configured
+                ? "Configured"
+                : "Connect"}
             {!writing && !configured && <ArrowRight size={13} />}
           </button>
           <button
@@ -236,11 +253,15 @@ export function Connections({
   const [loading, setLoading] = useState(native);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [showOther, setShowOther] = useState(false);
   const [result, setResult] = useState<ClientConnectionResult | null>(null);
   const [notice, setNotice] = useState("");
   const sequence = useRef(0);
+  const writing = useRef(false);
+  const listedClients = useRef(new Set<string>());
+  const scopeKey = connectionScopeKey(installed.map((server) => server.id));
   const scope = id ? installed.filter((server) => server.id === id) : installed;
   const scopeName = id
     ? scope[0]?.name || "Selected MCP"
@@ -252,7 +273,12 @@ export function Connections({
     setError("");
     try {
       const found = await invoke<ClientScan>("detect_ai_clients", { id });
-      if (request === sequence.current) setScan(found);
+      if (request === sequence.current) {
+        for (const client of found.clients) {
+          if (client.detected) listedClients.current.add(client.id);
+        }
+        setScan((current) => reconcileClientScan(current, found));
+      }
     } catch (e) {
       if (request === sequence.current) setError(errorText(e));
     } finally {
@@ -260,16 +286,17 @@ export function Connections({
     }
   };
   useEffect(() => {
-    setScan(null);
     setResult(null);
     setNotice("");
     void refresh();
     return () => {
       ++sequence.current;
     };
-  }, [id, installed.map((server) => server.id).join(",")]);
+  }, [id, scopeKey]);
   const connect = async (client: AiClient) => {
-    if (!native || busy) return;
+    if (!native || writing.current || loading) return;
+    writing.current = true;
+    setRestoring(false);
     setBusy(client.id);
     setError("");
     setResult(null);
@@ -280,23 +307,24 @@ export function Connections({
         { clientId: client.id, id },
       );
       setResult(connected);
-      setExpanded(client.id);
-      notify(connected.message);
+      notify(connected.message, connected.conflicts.length > 0);
       await refresh();
     } catch (e) {
       const message = errorText(e);
       setError(message);
-      setExpanded(client.id);
       notify(message, true);
       await refresh();
       // Keep a failed write visible after a successful rescan.
       setError(message);
     } finally {
+      writing.current = false;
       setBusy(null);
     }
   };
   const undo = async (client: AiClient) => {
-    if (!native || busy) return;
+    if (!native || writing.current || loading) return;
+    writing.current = true;
+    setRestoring(true);
     setBusy(client.id);
     setError("");
     setResult(null);
@@ -315,6 +343,7 @@ export function Connections({
       setError(message);
       notify(message, true);
     } finally {
+      writing.current = false;
       setBusy(null);
     }
   };
@@ -325,16 +354,23 @@ export function Connections({
       notify(errorText(e), true);
     }
   };
-  const clients = sortAiClients(scan?.clients || []);
-  const detected = clients.filter((client) => client.detected);
-  const others = clients.filter((client) => !client.detected);
-  const count = scan?.installedCount ?? scope.length;
+  const clients = scan?.clients || [];
+  const detected = clients.filter((client) =>
+    listedClients.current.has(client.id),
+  );
+  const others = clients.filter(
+    (client) => !listedClients.current.has(client.id),
+  );
+  const detectedCount = clients.filter((client) => client.detected).length;
+  const count = scope.length;
   const renderClient = (client: AiClient) => (
     <ClientCard
       key={client.id}
       client={client}
       installedCount={count}
       busy={busy}
+      restoring={restoring}
+      refreshing={loading}
       expanded={expanded === client.id}
       onToggle={() =>
         setExpanded((current) => (current === client.id ? null : client.id))
@@ -399,7 +435,7 @@ export function Connections({
           onClick={() => setTab("automatic")}
         >
           <ScanLine size={14} />
-          Automatic setup{detected.length > 0 && <span>{detected.length}</span>}
+          Automatic setup{detectedCount > 0 && <span>{detectedCount}</span>}
         </button>
         <button
           role="tab"
@@ -450,11 +486,11 @@ export function Connections({
             <>
               <div className="ai-list-heading">
                 <div>
-                  <h3>Detected clients</h3>
-                  <span>
+                  <h3>Your clients</h3>
+                  <span aria-live="polite">
                     {loading
                       ? "Checking this computer…"
-                      : `${detected.length} ${detected.length === 1 ? "configuration" : "configurations"} found`}
+                      : `${detectedCount} ${detectedCount === 1 ? "configuration" : "configurations"} found`}
                   </span>
                 </div>
                 <button
@@ -466,39 +502,6 @@ export function Connections({
                   {loading ? "Scanning" : "Scan again"}
                 </button>
               </div>
-              {error && (
-                <div className="ai-feedback error" role="alert">
-                  <AlertCircle size={17} />
-                  <div>
-                    <strong>Connection needs attention</strong>
-                    <p>{error}</p>
-                  </div>
-                </div>
-              )}
-              {result && (
-                <div className="ai-feedback success" role="status">
-                  <CheckCheck size={18} />
-                  <div>
-                    <strong>
-                      {result.added.length
-                        ? "Connection saved."
-                        : "Configuration is up to date."}
-                    </strong>
-                    <p>{result.message}</p>
-                    {result.backupPath && (
-                      <small>
-                        Backup saved · Undo is available in the client details.
-                      </small>
-                    )}
-                  </div>
-                </div>
-              )}
-              {notice && (
-                <div className="ai-feedback success" role="status">
-                  <Undo2 size={17} />
-                  <p>{notice}</p>
-                </div>
-              )}
               {loading && !scan ? (
                 <div className="ai-scan-loading">
                   <LoaderCircle size={23} className="spin" />
@@ -563,6 +566,52 @@ export function Connections({
                   )}
                 </div>
               )}
+              <div
+                className="ai-feedback-slot"
+                aria-live="polite"
+                aria-atomic="true"
+              >
+                {error ? (
+                  <div className="ai-feedback error" role="alert">
+                    <AlertCircle size={17} />
+                    <div>
+                      <strong>Connection needs attention</strong>
+                      <p>{error}</p>
+                    </div>
+                  </div>
+                ) : result ? (
+                  <div
+                    className={`ai-feedback ${result.conflicts.length ? "error" : "success"}`}
+                    role="status"
+                  >
+                    {result.conflicts.length ? (
+                      <AlertCircle size={18} />
+                    ) : (
+                      <CheckCheck size={18} />
+                    )}
+                    <div>
+                      <strong>
+                        {result.conflicts.length
+                          ? "Some entries need attention."
+                          : result.added.length
+                            ? "Connection saved."
+                            : "Configuration is up to date."}
+                      </strong>
+                      <p>{result.message}</p>
+                      {result.backupPath && (
+                        <small>
+                          Backup saved · Open Details to undo this connection.
+                        </small>
+                      )}
+                    </div>
+                  </div>
+                ) : notice ? (
+                  <div className="ai-feedback success" role="status">
+                    <Undo2 size={17} />
+                    <p>{notice}</p>
+                  </div>
+                ) : null}
+              </div>
               <p className="ai-detection-footnote">
                 <Info size={12} />
                 Local user configurations only. Remote, WSL and custom profiles
@@ -602,6 +651,7 @@ function ManualSetup({
   const [showLocalPaths, setShowLocalPaths] = useState(false);
   const [error, setError] = useState("");
   const [format, setFormat] = useState<"json" | "toml" | "vscode">("json");
+  const scopeKey = connectionScopeKey(installed.map((server) => server.id));
   useEffect(() => {
     let active = true;
     if (!native || !installed.length) return;
@@ -620,7 +670,7 @@ function ManualSetup({
     return () => {
       active = false;
     };
-  }, [id, installed.length]);
+  }, [id, scopeKey]);
   let displayValue = value;
   let displayError = "";
   try {

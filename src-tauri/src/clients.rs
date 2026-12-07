@@ -627,12 +627,20 @@ pub fn connect(
     client_id: &str,
     servers: &Map<String, Value>,
 ) -> Result<ConnectionResult, String> {
+    let target = select_target(client_id)?;
+    connect_target_locked(root, &target, servers)
+}
+
+fn connect_target_locked(
+    root: &Path,
+    target: &TargetSpec,
+    servers: &Map<String, Value>,
+) -> Result<ConnectionResult, String> {
     let _lock = io::locked_file(
         &root.join("client-connections").join("operation.lock"),
         true,
     )?;
-    let target = select_target(client_id)?;
-    connect_target(root, &target, servers)
+    connect_target(root, target, servers)
 }
 
 fn connect_target(
@@ -652,6 +660,16 @@ fn connect_target(
     let original = snapshot(&target.config_path)?;
     let output = merge(target, &original, servers)?;
     if output.added.is_empty() {
+        let message = if output.conflicts.is_empty() {
+            "No configuration changes were needed. Existing server entries were kept.".into()
+        } else {
+            format!(
+                "No entries were added. {} existing server name{} conflict with the hub launchers and {} kept unchanged. Open Details to review them.",
+                output.conflicts.len(),
+                if output.conflicts.len() == 1 { "" } else { "s" },
+                if output.conflicts.len() == 1 { "was" } else { "were" },
+            )
+        };
         return Ok(ConnectionResult {
             client_id: target.id.clone(),
             added: vec![],
@@ -659,8 +677,7 @@ fn connect_target(
             conflicts: output.conflicts,
             backup_path: None,
             operation_id: None,
-            message: "No configuration changes were needed. Existing server entries were kept."
-                .into(),
+            message,
         });
     }
     let dir = connection_dir(root, &target.id);
@@ -722,12 +739,23 @@ fn connect_target(
         }
         return Err(error);
     }
-    let message = format!(
+    let mut message = format!(
         "Connected {} MCP{}. {}",
         output.added.len(),
         if output.added.len() == 1 { "" } else { "s" },
         target.restart_hint
     );
+    if !output.conflicts.is_empty() {
+        message.push_str(&format!(
+            " {} conflicting server name{} kept unchanged; open Details to review.",
+            output.conflicts.len(),
+            if output.conflicts.len() == 1 {
+                " was"
+            } else {
+                "s were"
+            },
+        ));
+    }
     Ok(ConnectionResult {
         client_id: target.id.clone(),
         added: output.added,
@@ -1058,11 +1086,117 @@ mod tests {
         let result = connect_target(dir.path(), &target(path.clone()), &requested).unwrap();
         assert_eq!(result.conflicts, ["xim3k-reddit"]);
         assert_eq!(result.added, ["xim3k-elhacker"]);
+        assert!(result
+            .message
+            .contains("conflicting server name was kept unchanged"));
         let value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(
             value["mcpServers"]["xim3k-reddit"]["command"],
             "my-own-launcher"
         );
+    }
+    #[test]
+    fn incremental_installs_connect_additively_and_undo_only_the_latest_addition() {
+        let formats = [
+            (
+                ConfigFormat::Json { server_key: "mcpServers".into(), vscode: false },
+                "{\"theme\":\"custom\",\"mcpServers\":{\"personal\":{\"command\":\"keep-original\"}}}\n",
+            ),
+            (
+                ConfigFormat::Jsonc { server_key: "servers".into(), vscode: true },
+                "{\r\n // personal preferences\r\n \"theme\":\"custom\",\r\n \"servers\":{\"personal\":{\"command\":\"keep-original\"},},\r\n}\r\n",
+            ),
+            (
+                ConfigFormat::Toml,
+                "# personal preferences\r\nmodel = 'custom'\r\n[mcp_servers.personal]\r\ncommand = 'keep-original'\r\n",
+            ),
+        ];
+        for (format, original) in formats {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("client-config");
+            fs::write(&path, original).unwrap();
+            let mut spec = target(path.clone());
+            spec.format = format;
+            let first = servers();
+            let first_result = connect_target_locked(dir.path(), &spec, &first).unwrap();
+            assert_eq!(first_result.added, ["xim3k-reddit"]);
+            // The user edits an unrelated preference between installations.
+            let changed = String::from_utf8(fs::read(&path).unwrap())
+                .unwrap()
+                .replace("custom", "external-edit");
+            fs::write(&path, changed.as_bytes()).unwrap();
+            let before_second = fs::read(&path).unwrap();
+            let mut second_only = Map::new();
+            second_only.insert(
+                "xim3k-elhacker".into(),
+                serde_json::json!({"command":"hub-launcher","args":["--mcp","elhacker"]}),
+            );
+            let second = connect_target_locked(dir.path(), &spec, &second_only).unwrap();
+            assert_eq!(second.added, ["xim3k-elhacker"]);
+            let mut combined = first.clone();
+            combined.extend(second_only);
+            let after_second = fs::read(&path).unwrap();
+            let parsed = merge(&spec, &snapshot(&path).unwrap(), &combined).unwrap();
+            assert_eq!(parsed.unchanged.len(), 2);
+            assert!(parsed.conflicts.is_empty());
+            let text = String::from_utf8(after_second.clone()).unwrap();
+            assert!(text.contains("external-edit"));
+            assert!(text.contains("keep-original"));
+            assert_eq!(parsed.bytes, after_second);
+            let receipt_before_repeat =
+                fs::read(connection_dir(dir.path(), &spec.id).join("latest.json")).unwrap();
+            let repeated = connect_target_locked(dir.path(), &spec, &combined).unwrap();
+            assert!(repeated.added.is_empty());
+            assert!(repeated.operation_id.is_none());
+            assert_eq!(repeated.unchanged.len(), 2);
+            assert_eq!(fs::read(&path).unwrap(), after_second);
+            assert_eq!(
+                fs::read(connection_dir(dir.path(), &spec.id).join("latest.json")).unwrap(),
+                receipt_before_repeat
+            );
+            undo_target(dir.path(), &spec).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), before_second);
+            let remaining = merge(&spec, &snapshot(&path).unwrap(), &combined).unwrap();
+            assert_eq!(remaining.unchanged, ["xim3k-reddit"]);
+            assert_eq!(remaining.added, ["xim3k-elhacker"]);
+        }
+    }
+    #[test]
+    fn competing_client_write_is_refused_without_changing_config_or_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{}").unwrap();
+        let spec = target(path.clone());
+        let lock = io::locked_file(
+            &dir.path().join("client-connections").join("operation.lock"),
+            true,
+        )
+        .unwrap();
+        let error = connect_target_locked(dir.path(), &spec, &servers())
+            .err()
+            .unwrap();
+        assert!(error.contains("Another operation"));
+        assert_eq!(fs::read(&path).unwrap(), b"{}");
+        assert!(!connection_dir(dir.path(), &spec.id)
+            .join("latest.json")
+            .exists());
+        drop(lock);
+        assert!(connect_target_locked(dir.path(), &spec, &servers()).is_ok());
+    }
+    #[test]
+    fn conflict_only_result_reports_attention_without_claiming_configuration_is_current() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        let original = b"{\"mcpServers\":{\"xim3k-reddit\":{\"command\":\"personal-launcher\"}}}";
+        fs::write(&path, original).unwrap();
+        let result = connect_target(dir.path(), &target(path.clone()), &servers()).unwrap();
+        assert!(result.added.is_empty());
+        assert_eq!(result.conflicts, ["xim3k-reddit"]);
+        assert!(result.message.contains("conflict"));
+        assert!(!result
+            .message
+            .contains("No configuration changes were needed"));
+        assert_eq!(fs::read(&path).unwrap(), original);
     }
     #[test]
     fn concurrent_change_aborts_before_atomic_replace() {
