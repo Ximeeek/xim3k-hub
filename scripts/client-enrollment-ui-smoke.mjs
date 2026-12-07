@@ -69,6 +69,9 @@ try {
       async invoke(command, args = {}) {
         if (command === "get_dashboard") return dashboard();
         if (command === "get_mcp_usage") return [];
+        if (command === "get_client_config") return JSON.stringify({ mcpServers: Object.fromEntries(
+          state.installed.map((id) => [`xim3k-${id}`, { command: "fixture-hub", args: ["--mcp", id] }]),
+        ) });
         if (command === "plugin:event|listen") { const id = ++sequence; listeners.set(id, args); return id; }
         if (command === "plugin:event|unlisten") { listeners.delete(args.eventId); return; }
         if (command === "plugin:window|is_maximized") return false;

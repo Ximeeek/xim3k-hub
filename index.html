@@ -10,9 +10,23 @@
       content="Your MCP toolkit, in one place. Install and keep Ximeeek's security research servers up to date."
     />
     <title>xim3k hub — your research toolkit</title>
+    <link rel="stylesheet" href="/startup.css" />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <section class="startup-screen" data-bootstrap aria-label="Opening xim3k hub" role="status">
+        <div class="startup-content">
+          <div class="startup-emblem" aria-hidden="true">
+            <svg viewBox="0 0 40 40" fill="none"><rect width="40" height="40" rx="12" fill="currentColor" /><path d="M9 10h8l3 7 3-7h8l-8 10 8 10h-8l-3-7-3 7H9l8-10z" fill="var(--startup-mark-ink)" /></svg>
+            <span class="startup-orbit"></span>
+          </div>
+          <h1>xim3k<span> hub</span></h1>
+          <p class="startup-stage">Opening your workspace</p>
+          <p class="startup-caption">Loading your MCP library and preferences</p>
+          <div class="startup-track" aria-hidden="true"><span></span></div>
+        </div>
+      </section>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

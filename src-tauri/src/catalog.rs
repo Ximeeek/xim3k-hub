@@ -73,7 +73,7 @@ pub fn catalog() -> Vec<CatalogEntry> {
 }
 pub fn entry(id: &str) -> Result<CatalogEntry, String> {
     catalog().into_iter().find(|e| e.id == id).ok_or_else(|| {
-        "Unknown MCP. This hub only installs the five verified Ximeeek repositories.".into()
+        "Unknown MCP. This hub only installs verified Ximeeek repositories in its catalog.".into()
     })
 }
 pub fn safe_relative(path: &str) -> bool {

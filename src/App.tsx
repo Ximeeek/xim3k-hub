@@ -65,6 +65,7 @@ import { APP_VERSION } from "./version";
 import { McpUsage, useMcpUsage } from "./McpUsage";
 import type { McpUsageSnapshot } from "./mcpUsageModel";
 import { searchShortcut } from "./selectNavigation";
+import { StartupScreen } from "./StartupScreen";
 import "./transfer-controls.css";
 
 const native = isTauri();
@@ -210,6 +211,8 @@ export default function App() {
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(native);
+  const [startupError, setStartupError] = useState("");
+  const workspaceReady = useRef(!native);
   const [refreshing, setRefreshing] = useState(false);
   const [operations, setOperations] = useState<Record<string, McpAction>>({});
   const activeOperations = useRef(new Set<string>());
@@ -249,11 +252,16 @@ export default function App() {
     const request = ++dashboardRequest.current;
     try {
       const latest = await invoke<Dashboard>("get_dashboard");
-      if (request === dashboardRequest.current) setDashboard(latest);
+      if (request === dashboardRequest.current) {
+        setDashboard(latest);
+        workspaceReady.current = true;
+        setStartupError("");
+        setLoading(false);
+      }
     } catch (e) {
-      notify(errorText(e), true);
-    } finally {
-      setLoading(false);
+      if (request !== dashboardRequest.current) return;
+      if (workspaceReady.current) notify(errorText(e), true);
+      else setStartupError(errorText(e));
     }
   };
   useEffect(() => {
@@ -406,7 +414,7 @@ export default function App() {
     try {
       await invoke<Dashboard>("refresh_catalog");
       await getDashboard();
-      notify("Checked all five sources for updates.");
+      notify("Checked all sources in the collection for updates.");
     } catch (e) {
       notify(errorText(e), true);
     } finally {
@@ -433,7 +441,11 @@ export default function App() {
     <div className="app-shell">
       <AppUpdateScheduler />
       <Titlebar />
-      <aside className="sidebar">
+      {loading && <StartupScreen error={startupError} onRetry={() => {
+        setStartupError("");
+        void getDashboard();
+      }} />}
+      <aside className="sidebar" inert={loading}>
         <button
           className="brand"
           onClick={() => navigate("catalog")}
@@ -452,7 +464,6 @@ export default function App() {
           <span>
             Personal workspace<small>Local to this computer</small>
           </span>
-          <ChevronDown size={13} />
         </div>
         <div className="nav-section-label">WORKSPACE</div>
         <nav aria-label="Main navigation">
@@ -539,7 +550,7 @@ export default function App() {
           </button>
         </div>
       </aside>
-      <div className="main-shell">
+      <div className="main-shell" inert={loading}>
         <header className="topbar">
           <div className="breadcrumb">
             Workspace
@@ -1034,7 +1045,7 @@ export default function App() {
               <section>
                 <h3>Pick your sources</h3>
                 <p>
-                  Install any of the five MCPs in the collection. The hub sets
+                  Install MCPs from the collection. The hub sets
                   up the runtime and checks the server before activating it.
                 </p>
               </section>

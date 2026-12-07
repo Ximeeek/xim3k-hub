@@ -39,7 +39,7 @@
       "nsis"
     ],
     "shortDescription": "Your research tools, in one place.",
-    "longDescription": "Install, configure, and keep Ximeeek's five hacking research MCP servers up to date.",
+    "longDescription": "Install, configure, and keep Ximeeek's hacking research MCP servers up to date.",
     "category": "DeveloperTool",
     "windows": {
       "nsis": {

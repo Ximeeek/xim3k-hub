@@ -25,7 +25,9 @@
     "test:appearance": "node scripts/appearance-motion-smoke.mjs",
     "test:select-ui": "node scripts/select-ui-smoke.mjs",
     "test:client-restart-ui": "node scripts/client-restart-ui-smoke.mjs",
-    "test:install-cancel-ui": "node scripts/install-cancellation-ui-smoke.mjs"
+    "test:install-cancel-ui": "node scripts/install-cancellation-ui-smoke.mjs",
+    "test:startup-ui": "node scripts/startup-ui-smoke.mjs",
+    "test:client-enrollment-ui": "node scripts/client-enrollment-ui-smoke.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.8",

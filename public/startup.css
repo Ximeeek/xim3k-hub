@@ -1,0 +1,84 @@
+/* Also styles the first HTML paint, before React and the local fonts load. */
+:root {
+  --startup-paper: #090a0b;
+  --startup-ink: #eeefeb;
+  --startup-muted: #a4a9a6;
+  --startup-line: #292b2d;
+  --startup-accent: #f29368;
+  --startup-mark: #d8dfae;
+  --startup-mark-ink: #1d1e1b;
+}
+html[data-theme="light"] {
+  --startup-paper: #f7f8f2;
+  --startup-ink: #25281f;
+  --startup-muted: #68715f;
+  --startup-line: #dde2d3;
+  --startup-accent: #c66b41;
+  --startup-mark: #424936;
+  --startup-mark-ink: #f7f8f2;
+}
+.startup-screen {
+  position: fixed;
+  inset: var(--titlebar-height, 40px) 0 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  padding: 36px;
+  background: var(--startup-paper);
+  color: var(--startup-ink);
+  font-family: "Inter Variable", Inter, Arial, sans-serif;
+  text-align: center;
+}
+.startup-screen[data-bootstrap] { inset: 0; }
+.startup-content { width: min(100%, 380px); }
+.startup-emblem {
+  width: 82px;
+  height: 82px;
+  margin: 0 auto 27px;
+  position: relative;
+  display: grid;
+  place-items: center;
+  color: var(--startup-mark);
+}
+.startup-emblem > svg { width: 44px; height: 44px; }
+.startup-orbit {
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--startup-line);
+  border-radius: 50%;
+}
+.startup-orbit::after {
+  content: "";
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  top: -3px;
+  left: calc(50% - 2.5px);
+  background: var(--startup-accent);
+  border-radius: 50%;
+  box-shadow: 0 0 12px #f2936833;
+}
+.startup-content h1 { margin: 0 0 25px; font-size: 23px; font-weight: 650; letter-spacing: -.8px; }
+.startup-content h1 > span { font-weight: 400; color: var(--startup-muted); }
+.startup-stage { margin: 0; font-size: 12px; font-weight: 550; }
+.startup-caption { margin: 9px 0 0; font-size: 11px; line-height: 1.6; color: var(--startup-muted); }
+.startup-track { width: 112px; height: 2px; overflow: hidden; background: var(--startup-line); margin: 24px auto 0; border-radius: 2px; }
+.startup-track > span { display: block; width: 44%; height: 100%; background: var(--startup-accent); border-radius: inherit; }
+.startup-footnote { position: absolute; bottom: 28px; color: var(--startup-muted); font-size: 10px; }
+.startup-failure { font-size: 12px; line-height: 1.65; }
+.startup-failure > p:first-child { display: flex; align-items: center; justify-content: center; gap: 7px; }
+.startup-error-detail { color: var(--startup-muted); overflow-wrap: anywhere; max-height: 140px; overflow: auto; margin-top: 10px; }
+.startup-failure > button { margin: 20px auto 0; }
+.has-error .startup-orbit::after { display: none; }
+html[data-motion="full"] .startup-orbit,
+html:not([data-motion]) .startup-orbit { animation: startup-orbit 1800ms linear infinite; }
+html[data-motion="full"] .startup-track > span,
+html:not([data-motion]) .startup-track > span { animation: startup-travel 1600ms ease-in-out infinite; }
+.has-error .startup-orbit { animation: none !important; }
+@keyframes startup-orbit { to { transform: rotate(360deg); } }
+@keyframes startup-travel { from { transform: translateX(-110%); } to { transform: translateX(340%); } }
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-motion="full"]) .startup-orbit,
+  html:not([data-motion="full"]) .startup-track > span { animation: none; }
+}

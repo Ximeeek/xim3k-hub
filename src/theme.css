@@ -262,9 +262,6 @@ html[data-theme="dark"] .appearance-options button[aria-pressed="true"] { backgr
 .source-logo img { display: block; width: 29px; height: 29px; object-fit: contain; }
 .source-logo.large img { width: 43px; height: 43px; }
 .source-logo[data-source="unknowncheats"] { background: #181a1c; }
-/* The original legacy favicon is 16px. Avoid blurred fractional enlargement. */
-.source-logo[data-source="unknowncheats"] img { width: 16px; height: 16px; }
-.source-logo.large[data-source="unknowncheats"] img { width: 32px; height: 32px; image-rendering: pixelated; }
 .source-logo[data-source="reddit"] { background: #ff4500; }
 .source-logo[data-source="reddit"] img { width: 31px; height: 31px; }
 .source-logo.large[data-source="reddit"] img { width: 46px; height: 46px; }
