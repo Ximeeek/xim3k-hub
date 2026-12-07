@@ -1,3 +1,4 @@
+mod app_updates;
 mod catalog;
 mod client_config;
 mod client_registry;
@@ -17,14 +18,30 @@ use tauri::Emitter;
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(f)
-        .await
-        .map_err(|e| format!("Hub operation failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = app_updates::operation()?;
+        f()
+    })
+    .await
+    .map_err(|e| format!("Hub operation failed: {e}"))?
 }
 #[tauri::command]
 async fn get_dashboard(manager: tauri::State<'_, Manager>) -> Result<Dashboard, String> {
     let manager = manager.inner().clone();
     blocking(move || manager.dashboard()).await
+}
+#[tauri::command]
+async fn prepare_app_update(manager: tauri::State<'_, Manager>) -> Result<(), String> {
+    let manager = manager.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        app_updates::prepare(|| manager.app_update_leases())
+    })
+    .await
+    .map_err(|_| "The application update could not be prepared.".to_string())?
+}
+#[tauri::command]
+fn cancel_app_update() -> Result<(), String> {
+    app_updates::cancel()
 }
 #[tauri::command]
 async fn refresh_catalog(manager: tauri::State<'_, Manager>) -> Result<Dashboard, String> {
@@ -113,6 +130,14 @@ async fn undo_ai_client(
     blocking(move || manager.undo_ai_client(&client_id)).await
 }
 #[tauri::command(rename_all = "camelCase")]
+async fn disconnect_ai_client(
+    client_id: String,
+    manager: tauri::State<'_, Manager>,
+) -> Result<clients::DisconnectResult, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.disconnect_ai_client(&client_id)).await
+}
+#[tauri::command(rename_all = "camelCase")]
 async fn open_ai_client_config(client_id: String) -> Result<(), String> {
     blocking(move || clients::open_config_folder(&client_id)).await
 }
@@ -141,6 +166,8 @@ pub fn run() {
     };
     let background = manager.clone();
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(manager)
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -150,12 +177,16 @@ pub fn run() {
             std::thread::Builder::new()
                 .name("hub-update-check".into())
                 .spawn(move || loop {
-                    background.auto_cycle();
+                    if let Ok(_operation) = app_updates::operation() {
+                        background.auto_cycle();
+                    }
                     std::thread::sleep(std::time::Duration::from_secs(30 * 60));
                 })?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            prepare_app_update,
+            cancel_app_update,
             get_dashboard,
             refresh_catalog,
             install_mcp,
@@ -169,6 +200,7 @@ pub fn run() {
             detect_ai_clients,
             connect_ai_client,
             undo_ai_client,
+            disconnect_ai_client,
             open_ai_client_config,
             get_diagnostics,
             open_external,
@@ -219,6 +251,7 @@ pub fn run_cli() -> Option<i32> {
                 as_value(manager.connect_ai_client(id()?, args.get(3).map(String::as_str))?)
             }
             "undo-client" => as_value(manager.undo_ai_client(id()?)?),
+            "disconnect-client" => as_value(manager.disconnect_ai_client(id()?)?),
             "get-config" => as_value(manager.get_config(id()?)?),
             "diagnostics" => manager.diagnostics(),
             "preferences" => {

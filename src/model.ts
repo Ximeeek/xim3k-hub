@@ -82,6 +82,8 @@ export interface AiClient {
   canConnect: boolean;
   undoAvailable: boolean;
   undoProblem?: string | null;
+  disconnectAvailable?: boolean;
+  disconnectProblem?: string | null;
   lastConnectedAt: number | null;
 }
 export interface ClientScan {

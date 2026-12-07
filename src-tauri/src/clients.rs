@@ -5,6 +5,7 @@ use client_registry::TargetSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Component, Path, PathBuf},
@@ -41,6 +42,8 @@ pub struct AiClient {
     undo_available: bool,
     undo_problem: Option<String>,
     last_connected_at: Option<u64>,
+    disconnect_available: bool,
+    disconnect_problem: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -60,6 +63,41 @@ pub struct ConnectionResult {
 pub struct UndoResult {
     client_id: String,
     message: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisconnectResult {
+    client_id: String,
+    removed: Vec<String>,
+    retained: Vec<String>,
+    message: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DisconnectState {
+    schema: u32,
+    client_id: String,
+    config_path: PathBuf,
+    retired_operations: BTreeSet<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PendingDisconnect {
+    schema: u32,
+    client_id: String,
+    config_path: PathBuf,
+    before_hash: Option<String>,
+    after_hash: Option<String>,
+    retired_operations: BTreeSet<String>,
+}
+
+struct OwnershipHistory {
+    records: Vec<ConnectionRecord>,
+    snapshots: BTreeMap<String, Vec<u8>>,
+    retired: BTreeSet<String>,
 }
 
 /// Outcomes contain safe presentation text, never configuration contents or paths.
@@ -274,6 +312,326 @@ fn undo_status(
     }
 }
 
+fn valid_hash(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn retire_undone_operation(
+    root: &Path,
+    target: &TargetSpec,
+    operation_id: &str,
+) -> Result<(), String> {
+    let path = connection_dir(root, &target.id).join("disconnect-state.json");
+    let mut state = if path.exists() {
+        let state: DisconnectState = serde_json::from_slice(&bounded_read(&path, 128 * 1024)?)
+            .map_err(|_| "The saved disconnection receipt is damaged.")?;
+        if state.schema != 1
+            || state.client_id != target.id
+            || state.config_path != target.config_path
+            || state
+                .retired_operations
+                .iter()
+                .any(|id| uuid::Uuid::parse_str(id).is_err())
+        {
+            return Err(
+                "The saved disconnection destination changed; no ownership was adopted.".into(),
+            );
+        }
+        state
+    } else {
+        DisconnectState {
+            schema: 1,
+            client_id: target.id.clone(),
+            config_path: target.config_path.clone(),
+            retired_operations: BTreeSet::new(),
+        }
+    };
+    state.retired_operations.insert(operation_id.to_owned());
+    io::atomic_json(&path, &state)
+}
+
+fn validate_record(record: &ConnectionRecord, target: &TargetSpec) -> Result<(), String> {
+    if record.schema != 1
+        || record.client_id != target.id
+        || record.config_path != target.config_path
+        || uuid::Uuid::parse_str(&record.operation_id).is_err()
+        || !valid_hash(&record.after_hash)
+        || record
+            .before_hash
+            .as_ref()
+            .is_some_and(|hash| !valid_hash(hash))
+        || record.added.is_empty()
+        || record.added.len() > 8
+        || record
+            .added
+            .iter()
+            .any(|name| !name.starts_with("xim3k-") || name.len() > 100)
+        || record.added.iter().collect::<BTreeSet<_>>().len() != record.added.len()
+        || record
+            .backup_file
+            .as_ref()
+            .is_some_and(|name| name != &format!("{}.backup", record.operation_id))
+        || record.before_hash.is_some() != record.backup_file.is_some()
+    {
+        return Err("Saved connection ownership could not be verified. No configuration entries were removed.".into());
+    }
+    Ok(())
+}
+
+fn ownership_history(
+    root: &Path,
+    target: &TargetSpec,
+    current: Option<&Snapshot>,
+) -> Result<OwnershipHistory, String> {
+    let dir = connection_dir(root, &target.id);
+    let latest = latest_record(root, target)?;
+    let mut history = OwnershipHistory {
+        records: Vec::new(),
+        snapshots: BTreeMap::new(),
+        retired: BTreeSet::new(),
+    };
+    if !dir.exists() {
+        return Ok(history);
+    }
+    validate_path(&dir.join("latest.json"))?;
+    let state_path = dir.join("disconnect-state.json");
+    if state_path.exists() {
+        let state: DisconnectState =
+            serde_json::from_slice(&bounded_read(&state_path, 128 * 1024)?)
+                .map_err(|_| "The disconnection receipt is damaged. No settings were changed.")?;
+        if state.schema != 1
+            || state.client_id != target.id
+            || state.config_path != target.config_path
+            || state
+                .retired_operations
+                .iter()
+                .any(|id| uuid::Uuid::parse_str(id).is_err())
+        {
+            return Err(
+                "The disconnection destination could not be verified. No settings were changed."
+                    .into(),
+            );
+        }
+        history.retired = state.retired_operations;
+    }
+    let pending_path = dir.join("disconnect-pending.json");
+    if pending_path.exists() {
+        let pending: PendingDisconnect =
+            serde_json::from_slice(&bounded_read(&pending_path, 128 * 1024)?).map_err(|_| {
+                "The pending disconnection receipt is damaged. No settings were changed."
+            })?;
+        if pending.schema != 1
+            || pending.client_id != target.id
+            || pending.config_path != target.config_path
+            || pending
+                .before_hash
+                .as_ref()
+                .is_some_and(|hash| !valid_hash(hash))
+            || pending
+                .after_hash
+                .as_ref()
+                .is_some_and(|hash| !valid_hash(hash))
+            || pending
+                .retired_operations
+                .iter()
+                .any(|id| uuid::Uuid::parse_str(id).is_err())
+        {
+            return Err("The pending disconnection destination could not be verified. No settings were changed.".into());
+        }
+        let hash = current.and_then(Snapshot::hash);
+        if hash == pending.after_hash {
+            history.retired.extend(pending.retired_operations);
+        } else if hash != pending.before_hash {
+            return Err("A previous disconnection was interrupted and the configuration has since changed. Its encrypted backup was retained; review it before disconnecting again.".into());
+        }
+    }
+    let mut total = 0_u64;
+    for entry in fs::read_dir(&dir).map_err(|_| "Cannot inspect saved connection ownership.")? {
+        let path = entry
+            .map_err(|_| "Cannot inspect a connection receipt.")?
+            .path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".json")
+            || matches!(
+                name,
+                "latest.json" | "disconnect-state.json" | "disconnect-pending.json"
+            )
+        {
+            continue;
+        }
+        let id = name.strip_suffix(".json").unwrap();
+        if uuid::Uuid::parse_str(id).is_err() || history.records.len() >= 512 {
+            return Err("Connection history contains an unknown receipt or exceeds its safety limit. No settings were changed.".into());
+        }
+        let record: ConnectionRecord = serde_json::from_slice(&bounded_read(&path, 128 * 1024)?)
+            .map_err(|_| "A historical connection receipt is damaged. No settings were changed.")?;
+        validate_record(&record, target)?;
+        if record.operation_id != id {
+            return Err("A connection receipt identity changed. No settings were changed.".into());
+        }
+        if let Some(name) = &record.backup_file {
+            let bytes = decode_backup(&bounded_read(
+                &dir.join(name),
+                MAX_CONFIG_BYTES + 128 * 1024,
+            )?)?;
+            let hash = io::sha256(&bytes);
+            if Some(&hash) != record.before_hash.as_ref() {
+                return Err("A connection backup did not verify. No settings were changed.".into());
+            }
+            total += bytes.len() as u64;
+            history.snapshots.insert(hash, bytes);
+        }
+        let proof_path = dir.join(format!("{}.after", record.operation_id));
+        if proof_path.exists() {
+            let bytes = decode_backup(&bounded_read(&proof_path, MAX_CONFIG_BYTES + 128 * 1024)?)?;
+            if io::sha256(&bytes) != record.after_hash {
+                return Err(
+                    "A committed ownership snapshot did not verify. No settings were changed."
+                        .into(),
+                );
+            }
+            total += bytes.len() as u64;
+            history.snapshots.insert(record.after_hash.clone(), bytes);
+        }
+        if total > 64 * 1024 * 1024 {
+            return Err(
+                "Connection recovery history exceeds its safety limit. No settings were changed."
+                    .into(),
+            );
+        }
+        history.records.push(record);
+    }
+    if let Some(latest) = latest {
+        validate_record(&latest, target)?;
+        let historical = history.records.iter().find(|record| record.operation_id == latest.operation_id)
+            .ok_or("The latest connection has no immutable ownership receipt. No settings were changed.")?;
+        if historical.after_hash != latest.after_hash
+            || historical.before_hash != latest.before_hash
+            || historical.added != latest.added
+        {
+            return Err(
+                "The latest and historical ownership receipts disagree. No settings were changed."
+                    .into(),
+            );
+        }
+        // Undo retires exactly its own last addition, not older connections.
+        if latest.undone {
+            history.retired.insert(latest.operation_id);
+        }
+    } else if !history.records.is_empty() {
+        return Err(
+            "Connection history has no active receipt pointer. No settings were changed.".into(),
+        );
+    }
+    if let Some(bytes) = current.and_then(|snapshot| snapshot.bytes.as_ref()) {
+        history.snapshots.insert(io::sha256(bytes), bytes.clone());
+    }
+    Ok(history)
+}
+
+fn prove_record_entries(
+    target: &TargetSpec,
+    record: &ConnectionRecord,
+    history: &OwnershipHistory,
+    current: &Map<String, Value>,
+    known: &Map<String, Value>,
+) -> Result<Option<Map<String, Value>>, String> {
+    let before = match &record.before_hash {
+        Some(hash) => history
+            .snapshots
+            .get(hash)
+            .cloned()
+            .ok_or("A saved ownership backup is missing.")?,
+        None => source_bytes(
+            &Snapshot {
+                bytes: None,
+                permissions: None,
+            },
+            &target.format,
+        )
+        .to_vec(),
+    };
+    let before_entries = client_config::server_entries(&before, &target.format)?;
+    if record
+        .added
+        .iter()
+        .any(|name| before_entries.contains_key(name))
+    {
+        return Err(
+            "A historical receipt claims an entry that already existed. No settings were changed."
+                .into(),
+        );
+    }
+    if let Some(after) = history.snapshots.get(&record.after_hash) {
+        let entries = client_config::server_entries(after, &target.format)?;
+        return record
+            .added
+            .iter()
+            .map(|name| {
+                entries
+                    .get(name)
+                    .cloned()
+                    .map(|value| (name.clone(), value))
+            })
+            .collect::<Option<Map<_, _>>>()
+            .map(Some)
+            .ok_or_else(|| {
+                "A historical ownership snapshot is missing its recorded MCP entry.".into()
+            });
+    }
+    // Legacy receipts predate encrypted post-commit snapshots. Reconstruct the
+    // exact historical bytes, never infer ownership from a prefix or executable.
+    // At most eight recorded additions and two candidates each => 256 attempts.
+    let candidates: Option<Vec<_>> = record
+        .added
+        .iter()
+        .map(|name| {
+            let mut values = Vec::new();
+            for value in [current.get(name), known.get(name)].into_iter().flatten() {
+                if !values.contains(value) {
+                    values.push(value.clone());
+                }
+            }
+            if values.is_empty() {
+                None
+            } else {
+                Some((name.clone(), values))
+            }
+        })
+        .collect();
+    let Some(candidates) = candidates else {
+        return Ok(None);
+    };
+    for choice in 0..(1_usize << candidates.len()) {
+        let entries: Map<_, _> = candidates
+            .iter()
+            .enumerate()
+            .map(|(index, (name, values))| {
+                (
+                    name.clone(),
+                    values[(choice >> index & 1).min(values.len() - 1)].clone(),
+                )
+            })
+            .collect();
+        // These values are already in the destination's exact shape (VS Code
+        // type and Copilot tools included); merge_config applies the same shape.
+        let output = client_config::merge_config(&before, &target.format, &entries)?;
+        if io::sha256(&output.bytes) == record.after_hash {
+            let exact = client_config::server_entries(&output.bytes, &target.format)?;
+            return Ok(Some(
+                record
+                    .added
+                    .iter()
+                    .filter_map(|name| exact.get(name).cloned().map(|value| (name.clone(), value)))
+                    .collect(),
+            ));
+        }
+    }
+    Ok(None)
+}
+
 pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, String> {
     let targets = client_registry::discover_targets()?;
     let mut clients = Vec::new();
@@ -294,6 +652,17 @@ pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, Str
         let detected = !target.evidence.is_empty();
         let (undo_available, undo_problem, last_connected_at) =
             undo_status(root, &target, current.as_ref().ok());
+        let (disconnect_available, disconnect_problem) =
+            match ownership_history(root, &target, current.as_ref().ok()) {
+                Ok(history) => (
+                    history
+                        .records
+                        .iter()
+                        .any(|record| !history.retired.contains(&record.operation_id)),
+                    None,
+                ),
+                Err(error) => (false, Some(error)),
+            };
         let can_connect = detected && problem.is_none() && !added.is_empty();
         clients.push(AiClient {
             id: target.id,
@@ -320,6 +689,8 @@ pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, Str
             undo_available,
             undo_problem,
             last_connected_at,
+            disconnect_available,
+            disconnect_problem,
         });
     }
     clients.sort_by(|a, b| {
@@ -686,6 +1057,12 @@ fn sync_connected_target(
     servers: &Map<String, Value>,
     known_launchers: &Map<String, Value>,
 ) -> Result<Option<ConnectionResult>, String> {
+    if connection_dir(root, &target.id)
+        .join("auto-additions-paused")
+        .exists()
+    {
+        return Ok(None);
+    }
     let record = latest_record(root, target).map_err(|_| {
         "The saved connection could not be verified. Reconnect this client to confirm its destination."
             .to_string()
@@ -811,6 +1188,11 @@ fn connect_snapshot(
     let dir = connection_dir(root, &target.id);
     validate_path(&dir.join("latest.json"))?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // Preserve legacy Undo's latest-pointer state before replacing that pointer.
+    // Otherwise a later connection could re-adopt a manually re-added old entry.
+    if let Some(previous) = latest_record(root, target)?.filter(|record| record.undone) {
+        retire_undone_operation(root, target, &previous.operation_id)?;
+    }
     let operation_id = uuid::Uuid::new_v4().to_string();
     let backup_file = original
         .bytes
@@ -867,12 +1249,28 @@ fn connect_snapshot(
         }
         return Err(error);
     }
+    // Keep an encrypted exact ownership witness after a successful commit.
+    // Legacy receipts remain schema 1; this sidecar cannot disclose client keys.
+    // A missing sidecar only limits future disconnection proof, never invalidates
+    // an installation/configuration that has already been committed safely.
+    let ownership_saved = encode_backup(&output.bytes)
+        .and_then(|bytes| write_private_new(&dir.join(format!("{operation_id}.after")), &bytes))
+        .is_ok();
+    // Only a newly committed explicit connection can resume a disconnected
+    // client. Exact no-op Connect calls never enroll preexisting user entries.
+    let pause_path = dir.join("auto-additions-paused");
+    if pause_path.exists() {
+        fs::remove_file(pause_path).map_err(|_| "Connection was saved, but automatic additions remain paused because its pause receipt could not be cleared.")?;
+    }
     let mut message = format!(
         "Connected {} MCP{}. {}",
         output.added.len(),
         if output.added.len() == 1 { "" } else { "s" },
         target.restart_hint
     );
+    if !ownership_saved {
+        message.push_str(" The extended ownership receipt could not be saved; disconnect may require a manual review.");
+    }
     if !output.conflicts.is_empty() {
         message.push_str(&format!(
             " {} conflicting server name{} kept unchanged; open Details to review.",
@@ -891,6 +1289,176 @@ fn connect_snapshot(
         conflicts: output.conflicts,
         backup_path: backup_file.map(|name| dir.join(name).to_string_lossy().into()),
         operation_id: Some(operation_id),
+        message,
+    })
+}
+
+pub fn disconnect(
+    root: &Path,
+    client_id: &str,
+    known_launchers: &Map<String, Value>,
+) -> Result<DisconnectResult, String> {
+    let target = select_target(client_id)?;
+    disconnect_target_locked(root, &target, known_launchers)
+}
+
+fn disconnect_target_locked(
+    root: &Path,
+    target: &TargetSpec,
+    known_launchers: &Map<String, Value>,
+) -> Result<DisconnectResult, String> {
+    let _lock = io::locked_file(
+        &root.join("client-connections").join("operation.lock"),
+        true,
+    )?;
+    disconnect_target(root, target, known_launchers)
+}
+
+fn disconnect_target(
+    root: &Path,
+    target: &TargetSpec,
+    known_launchers: &Map<String, Value>,
+) -> Result<DisconnectResult, String> {
+    if let Some(reason) = &target.unsupported {
+        return Err(reason.clone());
+    }
+    let original = snapshot(&target.config_path)?;
+    let history = ownership_history(root, target, Some(&original))?;
+    let active: Vec<_> = history
+        .records
+        .iter()
+        .filter(|record| !history.retired.contains(&record.operation_id))
+        .collect();
+    let current = match &original.bytes {
+        Some(bytes) => client_config::server_entries(bytes, &target.format)?,
+        None => Map::new(),
+    };
+    let known = prepared_servers(target, known_launchers);
+    let mut owned = Map::new();
+    let mut unverified = BTreeSet::new();
+    for record in &active {
+        match prove_record_entries(target, record, &history, &current, &known)? {
+            Some(entries) => {
+                for (name, value) in entries {
+                    // Conflicting historical values are not silently selected.
+                    if owned.get(&name).is_some_and(|previous| previous != &value) {
+                        unverified.insert(name.clone());
+                    }
+                    owned.insert(name, value);
+                }
+            }
+            None => {
+                unverified.extend(
+                    record
+                        .added
+                        .iter()
+                        .filter(|name| current.contains_key(*name))
+                        .cloned(),
+                );
+            }
+        }
+    }
+    for name in &unverified {
+        owned.remove(name);
+    }
+    let removal = match &original.bytes {
+        Some(bytes) => client_config::remove_config(bytes, &target.format, &owned)?,
+        None => client_config::RemovalOutput {
+            bytes: vec![],
+            removed: vec![],
+            retained: vec![],
+        },
+    };
+    let retained: Vec<_> = unverified
+        .into_iter()
+        .chain(removal.retained)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let dir = connection_dir(root, &target.id);
+    if active.is_empty() {
+        return Ok(DisconnectResult {
+            client_id: target.id.clone(),
+            removed: vec![],
+            retained,
+            message:
+                "This client has no active hub-owned connections. No configuration was changed."
+                    .into(),
+        });
+    }
+    // Pause future additions before any config edit. Failed writes remain paused,
+    // and the unretired ownership evidence permits a safe explicit retry.
+    io::atomic_write(&dir.join("auto-additions-paused"), b"1\n")?;
+    let mut retired = history.retired;
+    retired.extend(active.iter().map(|record| record.operation_id.clone()));
+    let changed = original
+        .bytes
+        .as_ref()
+        .is_some_and(|bytes| bytes != &removal.bytes);
+    if changed {
+        let backup_name = format!("{}.disconnect.backup", uuid::Uuid::new_v4());
+        let encoded = encode_backup(original.bytes.as_deref().unwrap())?;
+        write_private_new(&dir.join(&backup_name), &encoded)?;
+        if decode_backup(&bounded_read(
+            &dir.join(backup_name),
+            MAX_CONFIG_BYTES + 128 * 1024,
+        )?)? != *original.bytes.as_ref().unwrap()
+        {
+            return Err("The disconnect backup did not verify. No configuration entries were removed; automatic additions are paused.".into());
+        }
+    }
+    let after_hash = original.bytes.as_ref().map(|_| io::sha256(&removal.bytes));
+    io::atomic_json(
+        &dir.join("disconnect-pending.json"),
+        &PendingDisconnect {
+            schema: 1,
+            client_id: target.id.clone(),
+            config_path: target.config_path.clone(),
+            before_hash: original.hash(),
+            after_hash,
+            retired_operations: retired.clone(),
+        },
+    )?;
+    if changed {
+        commit_config(&target.config_path, &original, &removal.bytes)?;
+    }
+    io::atomic_json(
+        &dir.join("disconnect-state.json"),
+        &DisconnectState {
+            schema: 1,
+            client_id: target.id.clone(),
+            config_path: target.config_path.clone(),
+            retired_operations: retired,
+        },
+    )?;
+    fs::remove_file(dir.join("disconnect-pending.json")).map_err(|_| "Disconnection was saved, but its temporary receipt could not be cleared. Automatic additions remain paused.")?;
+    let message = format!(
+        "Disconnected {} unchanged hub MCP entr{}. Automatic additions are paused. {}{}",
+        removal.removed.len(),
+        if removal.removed.len() == 1 {
+            "y"
+        } else {
+            "ies"
+        },
+        if retained.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{} edited or unverified entr{} kept for manual review. ",
+                retained.len(),
+                if retained.len() == 1 {
+                    "y was"
+                } else {
+                    "ies were"
+                }
+            )
+        },
+        target.restart_hint
+    );
+    Ok(DisconnectResult {
+        client_id: target.id.clone(),
+        removed: removal.removed,
+        retained,
         message,
     })
 }
@@ -960,6 +1528,7 @@ fn undo_target(root: &Path, target: &TargetSpec) -> Result<UndoResult, String> {
         &connection_dir(root, &target.id).join("latest.json"),
         &record,
     )?;
+    retire_undone_operation(root, target, &record.operation_id)?;
     Ok(UndoResult {
         client_id: target.id.clone(),
         message: format!(
@@ -1010,6 +1579,304 @@ mod tests {
         let mut value = servers()["xim3k-reddit"].clone();
         value["args"] = serde_json::json!(["--mcp", id]);
         Map::from_iter([(format!("xim3k-{id}"), value)])
+    }
+
+    #[test]
+    fn disconnect_all_incremental_connections_preserves_external_settings_in_every_format() {
+        let fixtures = [
+            (ConfigFormat::Json { server_key: "mcpServers".into(), vscode: false }, "{\"theme\":\"custom\",\"mcpServers\":{\"personal\":{\"command\":\"keep-original\"}}}\n"),
+            (ConfigFormat::Jsonc { server_key: "servers".into(), vscode: true }, "{\r\n // personal comment\r\n \"theme\":\"custom\",\r\n \"servers\":{\"personal\":{\"command\":\"keep-original\"},},\r\n}\r\n"),
+            (ConfigFormat::JsonComments { server_key: "mcpServers".into(), vscode: false }, "{\n // personal comment\n \"theme\":\"custom\",\n \"mcpServers\":{\"personal\":{\"command\":\"keep-original\"}}\n}\n"),
+            (ConfigFormat::Toml, "# personal comment\r\nmodel='custom' # exact spacing\r\n[mcp_servers.personal]\r\ncommand='keep-original'\r\n"),
+        ];
+        for (format, original) in fixtures {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config");
+            let mut spec = target(path.clone());
+            spec.format = format;
+            fs::write(&path, original).unwrap();
+            connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+            let changed = fs::read_to_string(&path)
+                .unwrap()
+                .replace("custom", "external-edit");
+            fs::write(&path, changed).unwrap();
+            let mut known = servers();
+            known.extend(launcher("elhacker"));
+            sync_connected_targets(
+                dir.path(),
+                std::slice::from_ref(&spec),
+                &launcher("elhacker"),
+                &known,
+            )
+            .unwrap();
+            let before = fs::read(&path).unwrap();
+            let result = disconnect_target_locked(dir.path(), &spec, &known).unwrap();
+            assert_eq!(result.removed, ["xim3k-elhacker", "xim3k-reddit"]);
+            assert!(result.retained.is_empty());
+            let after = fs::read_to_string(&path).unwrap();
+            assert!(after.contains("external-edit"));
+            assert!(after.contains("keep-original"));
+            if original.contains("personal comment") {
+                assert!(after.contains("personal comment"));
+            }
+            if original.contains("exact spacing") {
+                assert!(after.contains("model='external-edit' # exact spacing\r\n"));
+            }
+            let backups: Vec<_> = fs::read_dir(connection_dir(dir.path(), &spec.id))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.to_string_lossy().ends_with(".disconnect.backup"))
+                .collect();
+            assert_eq!(backups.len(), 1);
+            assert_eq!(
+                decode_backup(&fs::read(&backups[0]).unwrap()).unwrap(),
+                before
+            );
+            assert!(sync_connected_targets(
+                dir.path(),
+                std::slice::from_ref(&spec),
+                &launcher("underc0de"),
+                &known
+            )
+            .unwrap()
+            .is_empty());
+            let bytes = fs::read(&path).unwrap();
+            let repeat = disconnect_target_locked(dir.path(), &spec, &known).unwrap();
+            assert!(repeat.removed.is_empty());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn disconnect_retains_edited_entries_and_never_owns_preexisting_identical_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let spec = target(path.clone());
+        let initial = serde_json::json!({"personal":true,"mcpServers":servers()});
+        fs::write(&path, serde_json::to_vec(&initial).unwrap()).unwrap();
+        let mut all = servers();
+        all.extend(launcher("elhacker"));
+        all.extend(launcher("underc0de"));
+        let connected = connect_target_locked(dir.path(), &spec, &all).unwrap();
+        assert_eq!(connected.added, ["xim3k-elhacker", "xim3k-underc0de"]);
+        let edited = fs::read_to_string(&path)
+            .unwrap()
+            .replace("\"underc0de\"", "\"personal-wrapper\"");
+        fs::write(&path, edited).unwrap();
+        let result = disconnect_target_locked(dir.path(), &spec, &all).unwrap();
+        assert_eq!(result.removed, ["xim3k-elhacker"]);
+        assert_eq!(result.retained, ["xim3k-underc0de"]);
+        let map = client_config::server_entries(&fs::read(&path).unwrap(), &spec.format).unwrap();
+        assert_eq!(map["xim3k-reddit"], servers()["xim3k-reddit"]);
+        assert_eq!(map["xim3k-underc0de"]["args"][1], "personal-wrapper");
+        assert!(
+            sync_connected_targets(dir.path(), &[spec], &launcher("bugbounty-forum"), &all)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn disconnect_verifies_legacy_receipts_after_unrelated_edits_and_executable_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let spec = target(path.clone());
+        fs::write(&path, b"{\"theme\":\"first\"}").unwrap();
+        connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        let changed = fs::read_to_string(&path)
+            .unwrap()
+            .replace("first", "second");
+        fs::write(&path, changed).unwrap();
+        connect_target_locked(dir.path(), &spec, &launcher("elhacker")).unwrap();
+        for file in fs::read_dir(connection_dir(dir.path(), &spec.id)).unwrap() {
+            let path = file.unwrap().path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "after")
+            {
+                fs::remove_file(path).unwrap();
+            }
+        }
+        let changed = fs::read_to_string(&path)
+            .unwrap()
+            .replace("second", "third");
+        fs::write(&path, changed).unwrap();
+        let mut moved = servers();
+        moved.extend(launcher("elhacker"));
+        for value in moved.values_mut() {
+            value["command"] = Value::String("C:\\New Hub\\xim3k-hub.exe".into());
+        }
+        let result = disconnect_target_locked(dir.path(), &spec, &moved).unwrap();
+        assert_eq!(result.removed, ["xim3k-elhacker", "xim3k-reddit"]);
+        assert!(result.retained.is_empty());
+        assert!(fs::read_to_string(path).unwrap().contains("third"));
+    }
+
+    #[test]
+    fn disconnect_after_incremental_undo_removes_earlier_connections_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let spec = target(path.clone());
+        fs::write(&path, b"{\"personal\":true}").unwrap();
+        connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        connect_target_locked(dir.path(), &spec, &launcher("elhacker")).unwrap();
+        undo_target(dir.path(), &spec).unwrap();
+        let mut all = servers();
+        all.extend(launcher("elhacker"));
+        let result = disconnect_target_locked(dir.path(), &spec, &all).unwrap();
+        assert_eq!(result.removed, ["xim3k-reddit"]);
+        assert!(result.retained.is_empty());
+        assert!(
+            client_config::server_entries(&fs::read(path).unwrap(), &spec.format)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn disconnect_after_undo_and_reconnect_never_readopts_a_manual_identical_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let spec = target(path.clone());
+        fs::write(&path, b"{}").unwrap();
+        connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        undo_target(dir.path(), &spec).unwrap();
+        let manual =
+            client_config::merge_config(&fs::read(&path).unwrap(), &spec.format, &servers())
+                .unwrap()
+                .bytes;
+        fs::write(&path, manual).unwrap();
+        connect_target_locked(dir.path(), &spec, &launcher("elhacker")).unwrap();
+        let mut known = servers();
+        known.extend(launcher("elhacker"));
+        let result = disconnect_target_locked(dir.path(), &spec, &known).unwrap();
+        assert_eq!(result.removed, ["xim3k-elhacker"]);
+        assert_eq!(
+            client_config::server_entries(&fs::read(&path).unwrap(), &spec.format).unwrap()
+                ["xim3k-reddit"],
+            servers()["xim3k-reddit"]
+        );
+    }
+
+    #[test]
+    fn disconnect_corrupt_receipts_foreign_destinations_and_backups_fail_closed() {
+        for defect in [
+            "historical-json",
+            "latest-json",
+            "unknown-receipt",
+            "backup",
+            "after",
+            "destination",
+            "state",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.json");
+            let spec = target(path.clone());
+            fs::write(&path, b"{\"personal\":true}").unwrap();
+            let result = connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+            let id = result.operation_id.unwrap();
+            let records = connection_dir(dir.path(), &spec.id);
+            match defect {
+                "historical-json" => {
+                    fs::write(records.join(format!("{id}.json")), b"broken").unwrap()
+                }
+                "latest-json" => fs::write(records.join("latest.json"), b"broken").unwrap(),
+                "unknown-receipt" => fs::write(records.join("foreign.json"), b"{}").unwrap(),
+                "backup" => {
+                    fs::write(records.join(format!("{id}.backup")), b"not-original").unwrap()
+                }
+                "after" => fs::write(records.join(format!("{id}.after")), b"not-proof").unwrap(),
+                "state" => fs::write(records.join("disconnect-state.json"), b"{}").unwrap(),
+                "destination" => {
+                    let mut record = latest_record(dir.path(), &spec).unwrap().unwrap();
+                    record.config_path = dir.path().join("elsewhere");
+                    io::atomic_json(&records.join("latest.json"), &record).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let before = fs::read(&path).unwrap();
+            assert!(
+                disconnect_target_locked(dir.path(), &spec, &servers()).is_err(),
+                "{defect}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), before, "{defect}");
+        }
+    }
+
+    #[test]
+    fn disconnect_missing_config_does_not_recreate_it_and_connections_can_resume_explicitly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let spec = target(path.clone());
+        connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        fs::remove_file(&path).unwrap();
+        let result = disconnect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        assert!(result.removed.is_empty());
+        assert!(!path.exists());
+        connect_target_locked(dir.path(), &spec, &launcher("elhacker")).unwrap();
+        assert!(!connection_dir(dir.path(), &spec.id)
+            .join("auto-additions-paused")
+            .exists());
+        let mut known = launcher("elhacker");
+        known.extend(launcher("underc0de"));
+        assert_eq!(
+            sync_connected_targets(dir.path(), &[spec], &launcher("underc0de"), &known)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn disconnect_does_not_adopt_manual_readditions_or_race_client_operations() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let spec = target(path.clone());
+        connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        let lock =
+            io::locked_file(&dir.path().join("client-connections/operation.lock"), true).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(disconnect_target_locked(dir.path(), &spec, &servers()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        drop(lock);
+        disconnect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        let manual =
+            client_config::merge_config(&fs::read(&path).unwrap(), &spec.format, &servers())
+                .unwrap()
+                .bytes;
+        fs::write(&path, &manual).unwrap();
+        assert!(disconnect_target_locked(dir.path(), &spec, &servers())
+            .unwrap()
+            .removed
+            .is_empty());
+        assert_eq!(fs::read(&path).unwrap(), manual);
+    }
+
+    #[test]
+    fn disconnect_interrupted_receipt_refuses_unknown_external_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let spec = target(path.clone());
+        connect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        let record = latest_record(dir.path(), &spec).unwrap().unwrap();
+        io::atomic_json(
+            &connection_dir(dir.path(), &spec.id).join("disconnect-pending.json"),
+            &PendingDisconnect {
+                schema: 1,
+                client_id: spec.id.clone(),
+                config_path: path.clone(),
+                before_hash: Some(record.after_hash),
+                after_hash: Some("0".repeat(64)),
+                retired_operations: BTreeSet::from([record.operation_id]),
+            },
+        )
+        .unwrap();
+        let changed = fs::read_to_string(&path)
+            .unwrap()
+            .replace("--mcp", "--user-change");
+        fs::write(&path, &changed).unwrap();
+        assert!(disconnect_target_locked(dir.path(), &spec, &servers()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
     }
 
     #[test]
@@ -1446,6 +2313,9 @@ mod tests {
         assert_eq!(fs::read(&stream).unwrap(), b"keep alternate stream");
         undo_target(dir.path(), &spec).unwrap();
         assert_eq!(fs::read(&stream).unwrap(), b"keep alternate stream");
+        connect_target(dir.path(), &spec, &servers()).unwrap();
+        disconnect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        assert_eq!(fs::read(&stream).unwrap(), b"keep alternate stream");
     }
     #[cfg(windows)]
     #[test]
@@ -1527,6 +2397,9 @@ mod tests {
         connect_target(dir.path(), &spec, &servers()).unwrap();
         assert_eq!(dacl(&path), before);
         undo_target(dir.path(), &spec).unwrap();
+        assert_eq!(dacl(&path), before);
+        connect_target(dir.path(), &spec, &servers()).unwrap();
+        disconnect_target_locked(dir.path(), &spec, &servers()).unwrap();
         assert_eq!(dacl(&path), before);
     }
     #[test]

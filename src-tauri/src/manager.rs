@@ -1107,6 +1107,91 @@ impl Manager {
     pub fn undo_ai_client(&self, client_id: &str) -> Result<crate::clients::UndoResult, String> {
         crate::clients::undo(&self.root, client_id)
     }
+    pub fn disconnect_ai_client(
+        &self,
+        client_id: &str,
+    ) -> Result<crate::clients::DisconnectResult, String> {
+        crate::clients::disconnect(&self.root, client_id, &self.ai_client_servers(None)?)
+    }
+    /// Hold every operation/session lease until an app update is launched or
+    /// cancelled. Never terminate an active MCP merely to replace the launcher.
+    pub fn app_update_leases(&self) -> Result<Vec<fs::File>, String> {
+        let mut held = Vec::new();
+        for entry in catalog::catalog() {
+            held.push(io::locked_file(&self.root.join("locks/operations").join(format!("{}.lock", entry.id)), true)
+                .map_err(|_| "An MCP installation, update, or removal is running. Wait for it to finish before updating the app.")?);
+        }
+        held.push(io::locked_file(&self.root.join("client-connections/operation.lock"), true)
+            .map_err(|_| "An AI client configuration change is running. Wait for it to finish before updating the app.")?);
+        held.push(
+            io::locked_file(&self.root.join("operation.lock"), true).map_err(|_| {
+                "Workspace settings are being saved. Retry the app update when that finishes."
+            })?,
+        );
+        let state = self.read_state()?;
+        for entry in catalog::catalog() {
+            let mut commits = std::collections::BTreeSet::new();
+            if let Some(installation) = state.installed.get(entry.id) {
+                commits.insert(installation.current.commit.clone());
+                if let Some(previous) = &installation.previous {
+                    commits.insert(previous.commit.clone());
+                }
+            }
+            // Include old retained sessions, not just the current pointer.
+            for parent in [
+                self.root.join("packages").join(entry.id),
+                self.root.join("locks").join(entry.id),
+            ] {
+                for ancestor in parent
+                    .ancestors()
+                    .take_while(|ancestor| ancestor.starts_with(&self.root))
+                {
+                    if let Ok(metadata) = fs::symlink_metadata(ancestor) {
+                        let mut redirected = metadata.file_type().is_symlink();
+                        #[cfg(windows)]
+                        {
+                            use std::os::windows::fs::MetadataExt;
+                            redirected |= metadata.file_attributes() & 0x400 != 0;
+                        }
+                        if redirected {
+                            return Err("A package/session path is redirected. Review it before updating the app.".into());
+                        }
+                    }
+                }
+                let files = match fs::read_dir(&parent) {
+                    Ok(files) => files,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(_) => {
+                        return Err(
+                            "Cannot verify retained MCP sessions before updating the app.".into(),
+                        )
+                    }
+                };
+                for (index, file) in files.enumerate() {
+                    if index >= 512 {
+                        return Err("Too many retained MCP revisions to verify safely. Review the workspace before updating the app.".into());
+                    }
+                    let file = file.map_err(|_| "Cannot inspect a retained MCP session.")?;
+                    let name = file.file_name();
+                    let Some(name) = name.to_str() else {
+                        continue;
+                    };
+                    let commit = name.strip_suffix(".lock").unwrap_or(name);
+                    if catalog::valid_commit(commit) {
+                        commits.insert(commit.to_owned());
+                    }
+                }
+            }
+            for commit in commits {
+                if !catalog::valid_commit(&commit) {
+                    return Err("A saved MCP revision is invalid. Review the workspace before updating the app.".into());
+                }
+                held.push(io::locked_file(&self.usage_path(entry.id, &commit), true)
+                    .map_err(|_| "An MCP is still running in an AI client. Close its active session before updating the app; no process was stopped.")?);
+            }
+        }
+        Ok(held)
+    }
     pub fn diagnostics(&self) -> Result<Value, String> {
         let state = self.read_state()?;
         let runtime = self.runtime.lock().map_err(|_| "Runtime lock failed")?;
@@ -1238,6 +1323,60 @@ mod tests {
             node_path: "node".into(),
             source_sha256: "0".repeat(64),
             manifest: catalog::legacy_manifest(&catalog::entry(id).unwrap()),
+        }
+    }
+
+    #[test]
+    fn app_update_leases_refuse_live_current_and_retained_sessions_and_release_cleanly() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let current = fixture_revision("reddit", 'a');
+        let retained = "b".repeat(40);
+        let mut state = State::default();
+        state.installed.insert(
+            "reddit".into(),
+            Installation {
+                current: current.clone(),
+                previous: None,
+                blocked_commit: None,
+            },
+        );
+        manager.save(&state).unwrap();
+        fs::create_dir_all(directory.path().join("packages/reddit").join(&retained)).unwrap();
+        for commit in [&current.commit, &retained] {
+            let active = io::locked_file(&manager.usage_path("reddit", commit), false).unwrap();
+            let error = manager.app_update_leases().err().unwrap();
+            assert!(error.contains("still running"));
+            drop(active);
+            let leases = manager.app_update_leases().unwrap();
+            assert!(io::locked_file(&manager.usage_path("reddit", commit), false).is_err());
+            drop(leases);
+            assert!(io::locked_file(&manager.usage_path("reddit", commit), false).is_ok());
+        }
+        // A retained lock without an existing package directory is checked too.
+        let detached = "c".repeat(40);
+        let active = io::locked_file(&manager.usage_path("reddit", &detached), false).unwrap();
+        assert!(manager.app_update_leases().is_err());
+        drop(active);
+        assert!(manager.app_update_leases().is_ok());
+    }
+
+    #[test]
+    fn app_update_leases_refuse_install_and_client_writes_without_taking_other_leases() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        for path in [
+            "locks/operations/reddit.lock",
+            "client-connections/operation.lock",
+            "operation.lock",
+        ] {
+            let active = io::locked_file(&directory.path().join(path), true).unwrap();
+            assert!(manager.app_update_leases().is_err(), "{path}");
+            drop(active);
+            let leases = manager.app_update_leases().unwrap();
+            assert!(io::locked_file(&directory.path().join(path), true).is_err());
+            drop(leases);
+            assert!(io::locked_file(&directory.path().join(path), true).is_ok());
         }
     }
 

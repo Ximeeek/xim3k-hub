@@ -26,6 +26,345 @@ pub struct MergeOutput {
     pub conflicts: Vec<String>,
 }
 
+#[derive(Debug)]
+pub struct RemovalOutput {
+    pub bytes: Vec<u8>,
+    pub removed: Vec<String>,
+    pub retained: Vec<String>,
+}
+
+/// Read only the named MCP map, using the same strict grammar as additive edits.
+pub fn server_entries(
+    original: &[u8],
+    format: &ConfigFormat,
+) -> Result<Map<String, Value>, String> {
+    if original.len() > MAX_CONFIG_BYTES {
+        return Err("Client configuration exceeds the 4 MiB safety limit.".into());
+    }
+    let content = original
+        .strip_prefix(&[0xef, 0xbb, 0xbf])
+        .unwrap_or(original);
+    let text = std::str::from_utf8(content).map_err(|_| "Client configuration must be UTF-8.")?;
+    match format {
+        ConfigFormat::Toml => {
+            let document = toml_edit::ImDocument::parse(text)
+                .map_err(|_| "Client TOML configuration is invalid.")?;
+            match document.as_table().get("mcp_servers") {
+                None => Ok(Map::new()),
+                Some(item) => toml_item_json(item)
+                    .and_then(|value| value.as_object().cloned())
+                    .ok_or_else(|| {
+                        "The existing mcp_servers section must be a supported table.".into()
+                    }),
+            }
+        }
+        ConfigFormat::Json { server_key, .. }
+        | ConfigFormat::Jsonc { server_key, .. }
+        | ConfigFormat::JsonComments { server_key, .. } => {
+            let (comments, trailing) = json_options(format);
+            let root = JsonParser::parse(text, comments, trailing)?;
+            if !root.value.is_object() {
+                return Err("Client configuration root must be an object.".into());
+            }
+            match root.value.get(server_key) {
+                None => Ok(Map::new()),
+                Some(value) => value
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| "The existing MCP server section must be an object.".into()),
+            }
+        }
+    }
+}
+
+fn json_options(format: &ConfigFormat) -> (bool, bool) {
+    match format {
+        ConfigFormat::Jsonc { .. } => (true, true),
+        ConfigFormat::JsonComments { .. } => (true, false),
+        _ => (false, false),
+    }
+}
+
+/// Remove only entries whose entire current object still matches proven ownership.
+/// All edits are source spans; surviving settings are never reserialized.
+pub fn remove_config(
+    original: &[u8],
+    format: &ConfigFormat,
+    owned: &Map<String, Value>,
+) -> Result<RemovalOutput, String> {
+    let current = server_entries(original, format)?;
+    let mut removed = Vec::new();
+    let mut retained = Vec::new();
+    for (name, expected) in owned {
+        if !name.starts_with("xim3k-") || !expected.is_object() {
+            return Err("A saved MCP ownership entry is invalid; no settings were changed.".into());
+        }
+        match current.get(name) {
+            Some(value) if value == expected => removed.push(name.clone()),
+            Some(_) => retained.push(name.clone()),
+            None => (),
+        }
+    }
+    if removed.is_empty() {
+        return Ok(RemovalOutput {
+            bytes: original.to_vec(),
+            removed,
+            retained,
+        });
+    }
+    let (bom, content) = original
+        .strip_prefix(&[0xef, 0xbb, 0xbf])
+        .map_or((false, original), |bytes| (true, bytes));
+    let text = std::str::from_utf8(content).map_err(|_| "Client configuration must be UTF-8.")?;
+    let selected: HashSet<_> = removed.iter().map(String::as_str).collect();
+    let output = match format {
+        ConfigFormat::Toml => remove_toml(text, &selected)?,
+        ConfigFormat::Json { server_key, .. }
+        | ConfigFormat::Jsonc { server_key, .. }
+        | ConfigFormat::JsonComments { server_key, .. } => {
+            let (comments, trailing) = json_options(format);
+            let root = JsonParser::parse(text, comments, trailing)?;
+            let section = root
+                .members
+                .as_ref()
+                .and_then(|members| members.iter().find(|member| member.key == *server_key))
+                .ok_or("The MCP server section disappeared; no settings were changed.")?;
+            let members = section
+                .node
+                .members
+                .as_ref()
+                .ok_or("The MCP server section is not an object.")?;
+            let mut ranges = Vec::new();
+            for (index, member) in members.iter().enumerate() {
+                if selected.contains(member.key.as_str()) {
+                    ranges.push(member.key_start..member.node.span.end);
+                }
+                let mut parser = JsonParser {
+                    text,
+                    position: member.node.span.end,
+                    jsonc: comments,
+                    trailing_commas: trailing,
+                };
+                parser.space()?;
+                if parser.byte() == Some(b',') {
+                    let keep = !selected.contains(member.key.as_str())
+                        && (members[index + 1..]
+                            .iter()
+                            .any(|next| !selected.contains(next.key.as_str()))
+                            || section.node.trailing_comma);
+                    if !keep {
+                        ranges.push(parser.position..parser.position + 1);
+                    }
+                }
+            }
+            let output = remove_ranges(text, ranges)?;
+            let after = JsonParser::parse(&output, comments, trailing)?;
+            let mut expected = root.value;
+            for name in &removed {
+                expected[server_key]
+                    .as_object_mut()
+                    .ok_or("Invalid MCP section.")?
+                    .remove(name);
+            }
+            if after.value != expected {
+                return Err(
+                    "The disconnect edit changed another setting; no changes were applied.".into(),
+                );
+            }
+            output
+        }
+    };
+    let mut bytes = Vec::with_capacity(output.len() + 3);
+    if bom {
+        bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+    }
+    bytes.extend_from_slice(output.as_bytes());
+    let after = server_entries(&bytes, format)?;
+    let mut expected = current;
+    for name in &removed {
+        expected.remove(name);
+    }
+    if after != expected {
+        return Err("The disconnect edit did not validate; no changes were applied.".into());
+    }
+    Ok(RemovalOutput {
+        bytes,
+        removed,
+        retained,
+    })
+}
+
+fn remove_ranges(text: &str, mut ranges: Vec<Range<usize>>) -> Result<String, String> {
+    ranges.sort_by_key(|range| range.start);
+    let mut combined: Vec<Range<usize>> = Vec::new();
+    for range in ranges {
+        if range.start > range.end
+            || range.end > text.len()
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+        {
+            return Err("Cannot safely locate a managed configuration entry.".into());
+        }
+        if let Some(last) = combined.last_mut().filter(|last| last.end >= range.start) {
+            last.end = last.end.max(range.end);
+        } else {
+            combined.push(range);
+        }
+    }
+    let mut result = text.to_owned();
+    for range in combined.into_iter().rev() {
+        result.replace_range(range, "");
+    }
+    Ok(result)
+}
+
+fn remove_toml(text: &str, selected: &HashSet<&str>) -> Result<String, String> {
+    let document =
+        toml_edit::ImDocument::parse(text).map_err(|_| "Client TOML configuration is invalid.")?;
+    let section = document
+        .as_table()
+        .get("mcp_servers")
+        .ok_or("Missing MCP server section.")?;
+    let table = section
+        .as_table_like()
+        .ok_or("MCP server section is not a table.")?;
+    let mut ranges = Vec::new();
+    if section.is_inline_table() {
+        let entries: Vec<_> = table.iter().collect();
+        for (index, (name, item)) in entries.iter().enumerate() {
+            let key = table
+                .key(name)
+                .and_then(toml_edit::Key::span)
+                .ok_or("Cannot locate an inline MCP key.")?;
+            let span = item.span().ok_or("Cannot locate an inline MCP value.")?;
+            if selected.contains(name) {
+                ranges.push(key.start..span.end);
+            }
+            let end = entries
+                .get(index + 1)
+                .and_then(|(name, _)| table.key(name))
+                .and_then(toml_edit::Key::span)
+                .map_or(
+                    section.span().ok_or("Missing inline section bounds.")?.end - 1,
+                    |span| span.start,
+                );
+            if let Some(comma) = text[span.end..end].find(',') {
+                let keep = !selected.contains(name)
+                    && entries[index + 1..]
+                        .iter()
+                        .any(|(name, _)| !selected.contains(name));
+                if !keep {
+                    ranges.push(span.end + comma..span.end + comma + 1);
+                }
+            }
+        }
+    } else {
+        for name in selected {
+            let item = table.get(name).ok_or("A managed TOML entry disappeared.")?;
+            collect_toml_removal(text, table.key(name), item, &mut ranges)?;
+        }
+    }
+    let output = remove_ranges(text, ranges)?;
+    let after = toml_edit::ImDocument::parse(output.as_str())
+        .map_err(|_| "The proposed TOML disconnect did not validate.")?;
+    let mut expected =
+        toml_verification_value(&toml_edit::Item::Table(document.as_table().clone()))
+            .ok_or("Unsupported TOML value; no changes were applied.")?;
+    for name in selected {
+        expected["mcp_servers"]
+            .as_object_mut()
+            .ok_or("Invalid MCP table.")?
+            .remove(*name);
+    }
+    // Removing the final child of an implicit parent also removes that parent.
+    if expected["mcp_servers"]
+        .as_object()
+        .is_some_and(Map::is_empty)
+        && !after.as_table().contains_key("mcp_servers")
+    {
+        expected.as_object_mut().unwrap().remove("mcp_servers");
+    }
+    let actual = toml_verification_value(&toml_edit::Item::Table(after.as_table().clone()))
+        .ok_or("Unsupported TOML value; no changes were applied.")?;
+    if actual != expected {
+        return Err(
+            "The TOML disconnect edit changed another setting; no changes were applied.".into(),
+        );
+    }
+    Ok(output)
+}
+
+// Tagged TOML-only values are used solely for whole-document verification,
+// never for matching a JSON launcher to a preexisting user's TOML entry.
+fn toml_verification_value(item: &toml_edit::Item) -> Option<Value> {
+    match item {
+        toml_edit::Item::Table(table) => Some(Value::Object(
+            table
+                .iter()
+                .map(|(key, item)| Some((key.to_owned(), toml_verification_value(item)?)))
+                .collect::<Option<Map<_, _>>>()?,
+        )),
+        toml_edit::Item::ArrayOfTables(tables) => Some(Value::Array(
+            tables
+                .iter()
+                .map(|table| toml_verification_value(&toml_edit::Item::Table(table.clone())))
+                .collect::<Option<Vec<_>>>()?,
+        )),
+        toml_edit::Item::Value(toml_edit::Value::Datetime(value)) => {
+            Some(serde_json::json!({"$toml_datetime": value.value().to_string()}))
+        }
+        toml_edit::Item::Value(toml_edit::Value::Array(values)) => Some(Value::Array(
+            values
+                .iter()
+                .map(|value| toml_verification_value(&toml_edit::Item::Value(value.clone())))
+                .collect::<Option<Vec<_>>>()?,
+        )),
+        toml_edit::Item::Value(toml_edit::Value::InlineTable(table)) => Some(Value::Object(
+            table
+                .iter()
+                .map(|(key, value)| {
+                    Some((
+                        key.to_owned(),
+                        toml_verification_value(&toml_edit::Item::Value(value.clone()))?,
+                    ))
+                })
+                .collect::<Option<Map<_, _>>>()?,
+        )),
+        _ => toml_item_json(item),
+    }
+}
+
+fn collect_toml_removal(
+    text: &str,
+    key: Option<&toml_edit::Key>,
+    item: &toml_edit::Item,
+    ranges: &mut Vec<Range<usize>>,
+) -> Result<(), String> {
+    if let Some(table) = item.as_table() {
+        if !table.is_implicit() && !table.is_dotted() {
+            ranges.push(table.span().ok_or("Cannot locate a managed TOML table.")?);
+            for (_, child) in table.iter().filter(|(_, child)| child.is_table()) {
+                let child_table = child.as_table().unwrap();
+                if !child_table.is_implicit() && !child_table.is_dotted() {
+                    collect_toml_removal(text, None, child, ranges)?;
+                }
+            }
+        } else {
+            for (name, child) in table.iter() {
+                collect_toml_removal(text, table.key(name), child, ranges)?;
+            }
+        }
+    } else {
+        let key = key
+            .and_then(toml_edit::Key::span)
+            .ok_or("Cannot locate a managed TOML key.")?;
+        let span = item.span().ok_or("Cannot locate a managed TOML value.")?;
+        let start = text[..key.start].rfind('\n').map_or(0, |offset| offset + 1);
+        ranges.push(start..span.end);
+    }
+    Ok(())
+}
+
 /// Return a proposed additive edit. An error means no proposed bytes exist.
 /// Conflicting server names are skipped, never overwritten.
 pub fn merge_config(
@@ -613,6 +952,86 @@ mod tests {
             server_key: "servers".into(),
             vscode: true,
         }
+    }
+
+    #[test]
+    fn disconnect_json_preserves_every_unmanaged_value_and_comment() {
+        for (format, text) in [
+            (json_format(), "{\"theme\":\"keep\",\"mcpServers\":{\"a\":{},\"xim3k-a\":{\"command\":\"hub\"},\"b\":{},\"xim3k-b\":{\"command\":\"hub\"}}}"),
+            (ConfigFormat::Jsonc { server_key: "mcpServers".into(), vscode: false }, "{\r\n // root\r\n \"mcpServers\":{\"xim3k-a\":{\"command\":\"hub\"}, /* retain comment */ \"b\":{},\"xim3k-b\":{\"command\":\"hub\"},},\r\n \"secret\": \"untouched\",\r\n}"),
+        ] {
+            let owned: Map<_, _> = json!({"xim3k-a":{"command":"hub"}, "xim3k-b":{"command":"hub"}}).as_object().unwrap().clone();
+            let output = remove_config(text.as_bytes(), &format, &owned).unwrap();
+            assert_eq!(output.removed, ["xim3k-a", "xim3k-b"]);
+            assert!(output.retained.is_empty());
+            let after = String::from_utf8(output.bytes).unwrap();
+            assert!(after.contains("\"b\":{}"));
+            if text.contains("retain comment") { assert!(after.contains("/* retain comment */")); assert!(after.contains("\"secret\": \"untouched\"")); }
+        }
+        for text in [
+            "{\"mcpServers\":{\"xim3k-reddit\":{\"command\":\"mine\"}}}",
+            "{\"mcpServers\":{}}",
+        ] {
+            let output = remove_config(text.as_bytes(), &json_format(), &servers()).unwrap();
+            assert_eq!(output.bytes, text.as_bytes());
+            assert!(output.removed.is_empty());
+        }
+    }
+
+    #[test]
+    fn disconnect_json_all_comma_positions_bom_and_duplicate_rejection() {
+        let owned: Map<_, _> = json!({"xim3k-a":{"command":"hub"}})
+            .as_object()
+            .unwrap()
+            .clone();
+        for body in [
+            "\"xim3k-a\":{\"command\":\"hub\"}",
+            "\"xim3k-a\":{\"command\":\"hub\"},\"other\":{}",
+            "\"other\":{},\"xim3k-a\":{\"command\":\"hub\"}",
+            "\"a\":{},\"xim3k-a\":{\"command\":\"hub\"},\"b\":{}",
+        ] {
+            let text = format!("\u{feff}{{\"mcpServers\":{{{body}}}}}");
+            let output = remove_config(text.as_bytes(), &json_format(), &owned).unwrap();
+            assert!(output.bytes.starts_with(&[0xef, 0xbb, 0xbf]));
+            assert!(server_entries(&output.bytes, &json_format())
+                .unwrap()
+                .get("xim3k-a")
+                .is_none());
+        }
+        assert!(remove_config(
+            b"{\"mcpServers\":{},\"mcpServers\":{}}",
+            &json_format(),
+            &owned
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn disconnect_toml_tables_inline_and_dotted_entries_keep_unrelated_bytes() {
+        let owned: Map<_, _> =
+            json!({"xim3k-a":{"command":"hub","args":["--mcp","a"],"env":{"TOKEN":"managed"}}})
+                .as_object()
+                .unwrap()
+                .clone();
+        for text in [
+            "# keep\r\nmodel = 'custom' # untouched\r\n[mcp_servers.'xim3k-a']\r\ncommand='hub'\r\nargs=['--mcp','a']\r\n[mcp_servers.'xim3k-a'.env]\r\nTOKEN='managed'\r\n[projects.'C:\\work']\r\ntrust_level='trusted'\r\n",
+            "# keep\nmodel = 'custom' # untouched\nmcp_servers = { 'xim3k-a' = {command='hub',args=['--mcp','a'],env={TOKEN='managed'}}, personal={command='keep'} }\n",
+            "# keep\nmodel = 'custom' # untouched\nmcp_servers.'xim3k-a'.command='hub'\nmcp_servers.'xim3k-a'.args=['--mcp','a']\nmcp_servers.'xim3k-a'.env.TOKEN='managed'\nmcp_servers.personal.command='keep'\n",
+            "# keep\nmodel = 'custom' # untouched\n[mcp_servers]\n'xim3k-a'={command='hub',args=['--mcp','a'],env={TOKEN='managed'}}\npersonal={command='keep'}\n",
+        ] {
+            let output = remove_config(text.as_bytes(), &ConfigFormat::Toml, &owned).unwrap();
+            assert_eq!(output.removed, ["xim3k-a"]);
+            let after = String::from_utf8(output.bytes).unwrap();
+            assert!(after.contains("model = 'custom' # untouched"));
+            assert!(!after.contains("managed"));
+            if text.contains("trust_level='trusted'") { assert!(after.contains("[projects.'C:\\work']\r\ntrust_level='trusted'\r\n")); }
+            else { assert!(after.contains("command='keep'")); }
+        }
+        let text = "last_checked=2026-12-07T01:02:03Z # keep date\n[[projects]]\nname='keep-array'\n[mcp_servers.'xim3k-a']\ncommand='hub'\nargs=['--mcp','a']\nenv={TOKEN='managed'}\n";
+        let output = remove_config(text.as_bytes(), &ConfigFormat::Toml, &owned).unwrap();
+        assert!(String::from_utf8(output.bytes).unwrap().starts_with(
+            "last_checked=2026-12-07T01:02:03Z # keep date\n[[projects]]\nname='keep-array'"
+        ));
     }
 
     #[test]
