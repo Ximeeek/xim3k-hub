@@ -1,6 +1,6 @@
 # MCP activity and idle-session removal
 
-Status: implemented in source after v0.5.0; not published as a new release.
+Status: included in v0.5.1, after the original v0.5.0 release.
 
 ## Reported failure and cause
 
@@ -161,9 +161,10 @@ encountered GitHub rate limits; the final fixture lease prevents these requests.
 
 ## Production boundary
 
-No release executable was launched, stopped or replaced. No installer, version,
-release tag, updater manifest, signing key or production update setting was
-changed. The installed production executable SHA-256 was identical before and
-after the native UI test. The debug fixture process alone was closed afterward.
-This source change must be versioned and signed through the normal release
-workflow before it can reach the installed app through auto-update.
+During the original activity repair, no release executable was launched, stopped
+or replaced. The installed production executable SHA-256 was identical before
+and after the native UI test. The debug fixture process alone was closed
+afterward. That repair initially shipped only as source commits. v0.5.1 bundles
+it with clearer application-update access, using the original signing identity.
+Publishing the new update does not manually install it into the user's existing
+production directory. See the v0.5.1 validation report for that separate release.

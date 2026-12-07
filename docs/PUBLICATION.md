@@ -1,5 +1,17 @@
 # GitHub publication
 
+## v0.5.1 — live MCP activity and discoverable application updates
+
+v0.5.1 bundles request-level client activity, safe removal of idle cached MCP
+sessions, and a visible application updater in Updates. Top-bar notices and
+navigation badges keep a pending update accessible across pages; Settings and
+Updates share one verified candidate. MCP update checks are named explicitly.
+
+The original v0.5.0 signing identity is retained. Existing production copies are
+left for the user's own automatic-update test, without manual installation or
+process replacement. See [v0.5.1 validation](V0.5.1-VALIDATION.md) and
+[live activity semantics](MCP-LIVE-ACTIVITY.md).
+
 ## v0.5.0 — safe disconnect and signed application updates
 
 [Release v0.5.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.5.0)

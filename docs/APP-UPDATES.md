@@ -8,9 +8,20 @@ updater and needs this one-time installer. MCP revision updates remain separate.
 Automatic application checks are enabled by default. The hub checks eight seconds
 after opening and every six hours while it remains open. Settings has an
 independent application-update switch and a manual **Check app updates** button.
+Starting with v0.5.1, **Updates** also has an **Application update** panel above
+the separate MCP updates. Downloading, verification, readiness and errors remain
+accessible from the top-bar notice; a pending app update contributes to the
+Updates navigation badge. Both panels share the same download and verified
+candidate. **Check MCP updates** checks repository revisions, while **Check app
+updates** checks published application releases.
 A newer stable Windows x64 release downloads in the background. The native Tauri
 updater must successfully verify its signature before **Restart and update** is
 offered. A download-finished event alone never counts as verified completion.
+
+Source commits on `main` do not themselves create an application update. If
+v0.5.0 is installed while v0.5.0 is the latest published release, **You have the
+latest published version** is the correct result even when newer source changes
+exist. A new signed release and its public `latest.json` must be published first.
 
 Installation requires an explicit restart. It refuses active hub operations,
 configuration writes, and MCP sessions using the hub's usage locks. Close the
