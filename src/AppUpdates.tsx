@@ -39,7 +39,21 @@ export function AppUpdateScheduler() {
   return null;
 }
 
-export function AppUpdateSettings({ updates, busy }: { updates: AppUpdates; busy: boolean }) {
+export function AppUpdateNotice({ updates, onOpen }: { updates: AppUpdates; onOpen: () => void }) {
+  const { state } = updates;
+  const label = state.phase === "ready" ? `App v${state.version} ready`
+    : state.phase === "downloading" ? "Downloading app update"
+      : state.phase === "verifying" ? "Verifying app update"
+        : state.phase === "installing" ? "Installing app update"
+          : state.phase === "error" ? "App update needs attention" : null;
+  if (!label) return null;
+  return <button className="app-update-notice" onClick={onOpen} aria-label="Review application update">
+    {["downloading", "verifying", "installing"].includes(state.phase)
+      ? <LoaderCircle size={13} className="spin" /> : <ArrowDownToLine size={13} />}{label}
+  </button>;
+}
+
+export function AppUpdateSettings({ updates, busy, overview = false }: { updates: AppUpdates; busy: boolean; overview?: boolean }) {
   const { state } = updates;
   const working = ["checking", "downloading", "verifying", "installing"].includes(state.phase);
   const status = state.phase === "checking" ? "Checking GitHub releases…"
@@ -50,16 +64,16 @@ export function AppUpdateSettings({ updates, busy }: { updates: AppUpdates; busy
             : state.phase === "current" ? "You have the latest published version."
               : state.phase === "error" ? "Update needs attention."
                 : "Updates come from the official GitHub release.";
-  return <section className="settings-panel app-update-panel" aria-label="Application updates">
+  return <section className={`settings-panel app-update-panel${overview ? " app-update-overview" : ""}`} aria-label="Application updates">
     <div className="settings-section-icon"><ArrowDownToLine size={20} /></div>
-    <h2>A hub that stays up to date.</h2>
-    <p>Application updates are separate from your MCP updates.</p>
-    <div className="setting-row">
+    <h2>{overview ? "Application update" : "A hub that stays up to date."}</h2>
+    <p>{overview ? "Update xim3k hub here. MCP package updates are listed below." : "Application updates are separate from your MCP updates."}</p>
+    {!overview && <div className="setting-row">
       <div><h3>Automatic app updates</h3><p>Check on startup and every six hours. Download verified releases.<br />You choose when to restart and install.</p></div>
       <button className={`switch ${state.automatic ? "on" : ""}`} role="switch"
         aria-label="Automatic app updates" aria-checked={state.automatic} disabled={!native || state.phase === "installing"}
         onClick={() => updates.setAutomatic(!state.automatic)}><span /></button>
-    </div>
+    </div>}
     <div className="app-update-status" role="status" aria-live="polite" aria-busy={working}>
       {working ? <LoaderCircle size={16} className="spin" /> : state.phase === "ready" || state.phase === "current" ? <Check size={16} /> : <ShieldCheck size={16} />}
       <span>{native ? status : "App updates are available in the installed desktop app."}</span>

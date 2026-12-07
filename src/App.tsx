@@ -60,7 +60,7 @@ import { AppearanceSettings } from "./AppearanceSettings";
 import type { AppearanceProps } from "./AppearanceSettings";
 import { ProgressBar } from "./ProgressBar";
 import { SourceLogo } from "./SourceLogo";
-import { AppUpdateScheduler, AppUpdateSettings, useAppUpdates } from "./AppUpdates";
+import { AppUpdateNotice, AppUpdateScheduler, AppUpdateSettings, useAppUpdates } from "./AppUpdates";
 import type { AppUpdates } from "./AppUpdates";
 import { APP_VERSION } from "./version";
 import { McpUsage, useMcpUsage } from "./McpUsage";
@@ -429,7 +429,7 @@ export default function App() {
             icon={RefreshCw}
             label="Updates"
             active={page === "updates"}
-            count={updates.length || undefined}
+            count={(updates.length + (appUpdates.state.version && ["downloading", "verifying", "ready", "installing"].includes(appUpdates.state.phase) ? 1 : 0)) || undefined}
             accent
             onClick={() => navigate("updates")}
           />
@@ -509,9 +509,7 @@ export default function App() {
               onClick={() => setAppearance({ theme: appearance.theme === "dark" ? "light" : "dark" })}>
               {appearance.theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
             </button>
-            {appUpdates.state.phase === "ready" && <button className="app-update-notice" onClick={() => navigate("settings")}>
-              <Download size={13} />Update ready
-            </button>}
+            <AppUpdateNotice updates={appUpdates} onOpen={() => navigate("updates")} />
             <span className="top-divider" />
             <button
               className="github-link"
@@ -592,7 +590,7 @@ export default function App() {
                 {page === "installed"
                   ? "Your toolkit."
                   : page === "updates"
-                    ? "Always a step ahead."
+                    ? "Updates, in one place."
                     : page === "activity"
                       ? "Every change, in view."
                       : page === "clients"
@@ -603,7 +601,7 @@ export default function App() {
                 {page === "installed"
                   ? "Installed locally. Ready for your next research session."
                   : page === "updates"
-                    ? "New source commits, verified before they go live."
+                    ? "Keep your hub and MCP packages up to date."
                     : page === "activity"
                       ? "Installations, updates, and the moments in between."
                       : page === "clients"
@@ -612,6 +610,8 @@ export default function App() {
               </p>
             </div>
           )}
+          {page === "updates" && <AppUpdateSettings updates={appUpdates}
+            busy={Boolean(Object.keys(operations).length || dashboard.busy.length)} overview />}
           {["catalog", "installed", "updates"].includes(page) && (
             <>
               <section className="catalog-section" aria-label="MCP catalog">
@@ -622,7 +622,7 @@ export default function App() {
                         ? "The collection"
                         : page === "installed"
                           ? "Installed MCPs"
-                          : "Available updates"}
+                          : "MCP updates"}
                     </h2>
                     <span className="count-badge">
                       {page === "catalog"
@@ -662,7 +662,7 @@ export default function App() {
                         size={13}
                         className={refreshing ? "spin" : ""}
                       />
-                      {refreshing ? "Checking…" : "Check for updates"}
+                      {refreshing ? "Checking…" : "Check MCP updates"}
                     </button>
                   </div>
                 </div>
@@ -786,14 +786,14 @@ export default function App() {
                       {query
                         ? "No matching tools."
                         : page === "updates"
-                          ? "You’re all caught up."
+                          ? "Your MCPs are up to date."
                           : "A blank canvas. For now."}
                     </h3>
                     <p>
                       {query
                         ? "Try another name or a broader search."
                         : page === "updates"
-                          ? "Check for new commits whenever you like."
+                          ? "Check for new MCP source commits whenever you like."
                           : page === "installed"
                             ? "Your next research tool is waiting in the collection."
                             : "No tools match this filter."}
