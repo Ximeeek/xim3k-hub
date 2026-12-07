@@ -150,6 +150,8 @@ public static class HubMinProbe {
     assert.match(after, /model = 'keep-model'/); assert.match(after, /command = 'keep-command'/);
     assert.deepEqual(await readFile(peer), peerBytes);
   });
+  const dismiss = page.getByRole("button", { name: "Dismiss notification", exact: true });
+  if (await dismiss.count()) await dismiss.click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await check("native app-update guard blocks new work until cancellation", async () => {
     const result = await page.evaluate(async () => {

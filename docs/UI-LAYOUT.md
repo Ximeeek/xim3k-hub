@@ -28,6 +28,6 @@ The native implementation, not frontend state or display labels, establishes own
 
 ## Verification boundary
 
-`node scripts/client-layout-smoke.mjs` launches Chromium against the frontend with explicitly mocked Tauri IPC. It does not inspect or modify a real AI client configuration. Its checks cover bounded geometry and hidden scrollbar chrome at 1420×920, 1100×760, and 1000×700; working wheel scrolling with fixed headers; ADP labels; stable setup panes, focus, export state, and reduced motion; disconnect confirmation and exact client targeting; retained-edit and refused-write feedback; and released animation effects at rest.
+After `npm run build`, `node scripts/client-layout-smoke.mjs` launches Chromium against the built production frontend with explicitly mocked Tauri IPC. It does not inspect or modify a real AI client configuration. Its checks cover bounded geometry and hidden scrollbar chrome at 1420×920, 1100×760, and 1000×700; working wheel scrolling with fixed headers; ADP labels; stable setup panes, focus, export state, and reduced motion; disconnect confirmation and exact client targeting; retained-edit and refused-write feedback; and released animation effects at rest.
 
 Native packaging, resize limits, configuration mutation, and updater behavior require the separate packaged application and backend checks. The browser fixture is not evidence that those native operations succeeded.

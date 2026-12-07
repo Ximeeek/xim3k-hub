@@ -1,5 +1,26 @@
 # GitHub publication
 
+## v0.5.0 — safe disconnect and signed application updates
+
+[Release v0.5.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.5.0)
+adds ownership-safe complete client disconnection, stable Automatic/Manual panes,
+hidden scrollbar chrome with accessible scrolling, a native 1100 × 760 minimum,
+ADP badges, native resting text rasterization, and signed app updates. Updates
+download automatically and wait for an explicit idle restart. The production
+installer and installed app are in the requested `Documents/realse/xim3k-hub`
+directory. Existing v0.4.0 users need this one-time installer.
+
+The code is split into `0cd71b7` (native disconnect/guards), `7601890` (setup and
+layout), and `d43b856` (signed updater/release tooling), followed by separate
+verification/documentation commits. Runtime history was not rewritten. See
+[v0.5.0 validation](V0.5.0-VALIDATION.md), [update publication](APP-UPDATES.md),
+[disconnect guarantees](SAFE-CLIENT-DISCONNECT.md), and [layout details](UI-LAYOUT.md).
+
+An isolated older baseline automatically fetched the real public signed release
+and reached verified-ready status. Applying an update to an older installed
+production version remains the next-repair test. Windows x64 only is validated;
+update signatures do not imply Windows Authenticode signing.
+
 ## v0.4.0 — black/light appearance and automatic new-MCP connections
 
 [Release v0.4.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.4.0)
