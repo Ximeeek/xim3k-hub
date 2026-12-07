@@ -1,5 +1,11 @@
 # GitHub publication
 
+## v0.3.0 — stable setup and parallel installations
+
+[Release v0.3.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.3.0) packages the matching custom title bar, the Hacking filter, coordinated parallel MCP installation, visible uninstall controls and stable automatic client setup. The code is split into three commits: `b0c5f6e` for installation/lifecycle, `14e7a98` for incremental connections and `47a981b` for the window/frontend controls. Documentation and final presentation verification are a separate follow-up.
+
+The release assets include the Windows x64 installer, reviewed final screenshots, motion research, UX validation, privacy-filtered executable/UI reports, a build manifest and SHA-256 checksums. See [UX validation](UX-VALIDATION.md) for exact coverage, the automatic-update uninstall race that was fixed and remaining native-window/testing limits. No client research tools or personal client configuration files were exercised by the isolated test runners.
+
 ## v0.2.2 — privacy corrections
 
 [Release v0.2.2](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.2.2) removes machine-specific Rust source locations from the distributed executable, excludes local paths from shareable diagnostics, redacts account paths in client details and prevents installation output from reaching error/activity exports. The release build and CI now include privacy checks. See [PRIVACY-AUDIT.md](PRIVACY-AUDIT.md) for evidence, tests and limits.

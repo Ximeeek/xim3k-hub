@@ -49,7 +49,7 @@ Its evidence is written to `artifacts/desktop-smoke.json`. It performs MCP disco
 
 ## Installing and connecting
 
-1. Choose **Install** on a source card. The hub provisions a usable Node runtime if needed, downloads the exact GitHub commit, installs frozen dependencies and builds the server.
+1. Choose **Install** on a source card, or **Install all** for the current collection filter. Different MCPs install concurrently; each card and the transfer panel show its own stage. Shared runtime provisioning is coordinated without serializing the remaining downloads. The hub downloads the exact GitHub commit, installs frozen dependencies and builds the server.
 2. The server must pass MCP initialization and tool discovery before it becomes active.
 3. Open **AI clients**, then choose **Connect** beside a detected client. The hub adds missing installed servers, saves a backup, and leaves existing settings and colliding server names intact. A source card's Connect action limits the connection to that MCP.
 4. Add optional source settings through the server's configuration panel. Browser sessions and optional source services retain their original setup requirements.
@@ -57,6 +57,10 @@ Its evidence is written to `artifacts/desktop-smoke.json`. It performs MCP disco
 Client configuration uses the hub's stable `--mcp <id>` launcher. Future MCP updates change the active revision without requiring a new path in every client. Restart a client connection when you want it to use a newly activated revision; an already running MCP process keeps its original revision.
 
 **Undo last connection** restores the original bytes only while the file still exactly matches the hub's last write. If another application changes it, Undo stops and retains the backup. Windows backups use account-bound DPAPI encryption; temporary configuration files have a restrictive DACL from creation. Manual JSON, Codex TOML, and VS Code editor-managed JSON exports remain available.
+
+Installing another MCP does not replace the earlier connection: open **AI clients** again to add the missing server entries. Automatic setup keeps cards and keyboard focus in place during the write and rescan. An unchanged connection does not rewrite the configuration or discard the previous Undo receipt.
+
+Use a card's **Uninstall** button to remove its downloaded versions. Research data, saved settings and existing AI client registrations are preserved; reinstalling restores the stable launcher connection. Close active MCP sessions first. Automatic updates recheck eligibility under the package lock, so a stale scheduled update cannot reinstall a tool you just removed.
 
 Detection supports documented local configurations for Claude Code CLI/IDE, Claude Desktop, Codex CLI/IDE/app, Antigravity CLI/IDE/app, Cursor, GitHub Copilot, Windsurf, Gemini CLI, Cline, Roo Code, Zed and Devin Local. Existing legacy/Insiders/Store files appear separately when their destination can be established. Remote/WSL/cloud hosts, arbitrary custom profiles, and Continue's global YAML require manual setup. Client trust prompts and administrator restrictions still apply. See [client integration and recovery](docs/AI-CLIENTS.md) for exact paths and limits.
 
@@ -78,5 +82,7 @@ The hub application itself is updated through a new desktop build. This release 
 - [AI client validation](docs/AI-CLIENT-VALIDATION.md)
 - [Client logo sources and presentation](docs/CLIENT-LOGOS.md)
 - [Privacy audit, corrections and remaining historical exposure](docs/PRIVACY-AUDIT.md)
+- [Motion standards and GitHub skill analysis](docs/MOTION-RESEARCH.md)
+- [v0.3.0 UX and lifecycle validation](docs/UX-VALIDATION.md)
 
 The application has no hosted account service or analytics. Downloads go directly to GitHub, the Node.js distribution service and the dependency registries used by the five projects. The MCPs continue to use the source transports documented in their own repositories.
