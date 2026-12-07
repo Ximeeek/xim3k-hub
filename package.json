@@ -1,6 +1,6 @@
 {
   "name": "xim3k-hub",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,7 +13,9 @@
     "test": "vitest run",
     "test:desktop": "node scripts/desktop-smoke.mjs",
     "test:webview": "node scripts/webview-smoke.mjs",
-    "test:lifecycle": "node scripts/lifecycle-smoke.mjs"
+    "test:lifecycle": "node scripts/lifecycle-smoke.mjs",
+    "test:clients": "node scripts/client-connections-smoke.mjs",
+    "test:clients-ui": "node scripts/client-connections-webview.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.8",

@@ -62,7 +62,84 @@ export type Page =
   | "installed"
   | "updates"
   | "activity"
+  | "clients"
   | "settings";
+export interface AiClient {
+  id: string;
+  name: string;
+  description: string;
+  surfaces: string[];
+  detected: boolean;
+  evidence: string[];
+  configPath: string;
+  format: string;
+  docsUrl: string;
+  restartHint: string;
+  added: string[];
+  connected: string[];
+  conflicts: string[];
+  problem: string | null;
+  canConnect: boolean;
+  undoAvailable: boolean;
+  undoProblem?: string | null;
+  lastConnectedAt: number | null;
+}
+export interface ClientScan {
+  clients: AiClient[];
+  installedCount: number;
+}
+export interface ClientConnectionResult {
+  clientId: string;
+  added: string[];
+  unchanged: string[];
+  conflicts: string[];
+  backupPath: string | null;
+  operationId: string | null;
+  message: string;
+}
+export function aiClientStatus(client: AiClient, installedCount: number) {
+  if (client.problem) return { label: "Needs attention", tone: "warning" };
+  if (client.conflicts.length)
+    return { label: "Name conflict", tone: "warning" };
+  if (!client.detected) return { label: "Not detected", tone: "muted" };
+  if (!installedCount) return { label: "Detected", tone: "neutral" };
+  if (client.connected.length && !client.added.length)
+    return { label: "Configured", tone: "success" };
+  if (client.connected.length)
+    return { label: "Partly configured", tone: "neutral" };
+  return { label: "Ready to connect", tone: "neutral" };
+}
+export function sortAiClients(clients: AiClient[]) {
+  return [...clients].sort(
+    (a, b) =>
+      Number(b.detected) - Number(a.detected) || a.name.localeCompare(b.name),
+  );
+}
+export function clientConfigVscode(json: string): string {
+  const value: unknown = JSON.parse(json);
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("mcpServers" in value) ||
+    !value.mcpServers ||
+    typeof value.mcpServers !== "object" ||
+    Array.isArray(value.mcpServers)
+  )
+    throw new Error("The hub returned an unsupported MCP configuration.");
+  const servers = Object.fromEntries(
+    Object.entries(value.mcpServers).map(([name, server]) => {
+      if (
+        !server ||
+        typeof server !== "object" ||
+        !("command" in server) ||
+        typeof server.command !== "string"
+      )
+        throw new Error("The hub returned a server without a launch command.");
+      return [name, { ...server, type: "stdio" }];
+    }),
+  );
+  return JSON.stringify({ servers }, null, 2);
+}
 export type Filter = "all" | "bounty" | "reversing";
 export const CATALOG: McpView[] = [
   {

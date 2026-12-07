@@ -4,7 +4,6 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   ArrowDown,
-  ArrowDownToLine,
   ArrowRight,
   ArrowUpRight,
   Check,
@@ -16,7 +15,6 @@ import {
   Copy,
   Download,
   ExternalLink,
-  FileJson,
   FolderCheck,
   Github,
   Grid2X2,
@@ -42,7 +40,6 @@ import {
   CATALOG,
   PREVIEW,
   allowedEnvKey,
-  clientConfigToml,
   envPrefix,
   errorText,
   isBusy,
@@ -51,6 +48,7 @@ import {
   shortCommit,
 } from "./model";
 import type { Dashboard, Filter, McpView, Page, Progress } from "./model";
+import { Connections } from "./Clients";
 
 const native = isTauri();
 const accents: Record<string, string> = {
@@ -65,6 +63,7 @@ const pageTitles: Record<Page, string> = {
   installed: "Your library",
   updates: "Updates",
   activity: "Activity",
+  clients: "AI clients",
   settings: "Settings",
 };
 const sourceNotes: Record<string, { heading: string; items: string[] }> = {
@@ -456,6 +455,12 @@ export default function App() {
             onClick={() => navigate("updates")}
           />
           <Nav
+            icon={Plug}
+            label="AI clients"
+            active={page === "clients"}
+            onClick={() => navigate("clients")}
+          />
+          <Nav
             icon={History}
             label="Activity"
             active={page === "activity"}
@@ -606,7 +611,9 @@ export default function App() {
                     ? "Always a step ahead."
                     : page === "activity"
                       ? "Every change, in view."
-                      : "Make it yours."}
+                      : page === "clients"
+                        ? "Your AI. Connected."
+                        : "Make it yours."}
               </h1>
               <p>
                 {page === "installed"
@@ -615,7 +622,9 @@ export default function App() {
                     ? "New source commits, verified before they go live."
                     : page === "activity"
                       ? "Installations, updates, and the moments in between."
-                      : "A little configuration. A lot less friction."}
+                      : page === "clients"
+                        ? "A few good tools, connected to the clients you already use."
+                        : "A little configuration. A lot less friction."}
               </p>
             </div>
           )}
@@ -760,8 +769,8 @@ export default function App() {
               {page === "catalog" && (
                 <div className="collection-footer">
                   <span>
-                    <span className="footer-spark">✳</span>Curated by the
-                    maker. Connected by the hub.
+                    <span className="footer-spark">✳</span>Curated by the maker.
+                    Connected by the hub.
                   </span>
                   <span>
                     5 MCPs <span className="footer-separator">/</span> Open
@@ -837,6 +846,13 @@ export default function App() {
               )}
             </section>
           )}
+          {page === "clients" && (
+            <Connections
+              installed={installed}
+              notify={notify}
+              onExplore={() => navigate("catalog")}
+            />
+          )}
           {page === "settings" && (
             <Settings
               dashboard={dashboard}
@@ -852,7 +868,7 @@ export default function App() {
                 : "Desktop features are available in the Tauri app."}
             </span>
             <span>
-              xim3k hub <span className="status-version">v0.1.0</span>
+              xim3k hub <span className="status-version">v0.2.0</span>
             </span>
           </footer>
         </main>
@@ -926,8 +942,9 @@ export default function App() {
               <section>
                 <h3>Connect your AI client</h3>
                 <p>
-                  Copy the generated MCP configuration into your client. The hub
-                  gives every tool a stable launch command.
+                  Open AI clients to detect your installed apps and connect with
+                  one click. Existing settings are kept, with a backup before
+                  every change. Every tool gets a stable launch command.
                 </p>
               </section>
             </div>
@@ -1513,139 +1530,15 @@ function ConnectModal({
   notify: (text: string, error?: boolean) => void;
   onExplore: () => void;
 }) {
-  const [value, setValue] = useState("");
-  const [loading, setLoading] = useState(Boolean(installed.length));
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState("");
-  const [format, setFormat] = useState<"json" | "toml">("json");
-  useEffect(() => {
-    if (!native || !installed.length) return;
-    invoke<string>("get_client_config", { id })
-      .then(setValue)
-      .catch((e) => setError(errorText(e)))
-      .finally(() => setLoading(false));
-  }, [id]);
-  let displayValue = value;
-  try {
-    if (value && format === "toml") displayValue = clientConfigToml(value);
-  } catch (e) {
-    displayValue = errorText(e);
-  }
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(displayValue);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2200);
-    } catch {
-      notify(
-        "Clipboard access is unavailable. Select the configuration and copy it manually.",
-        true,
-      );
-    }
-  };
-  const download = () => {
-    const url = URL.createObjectURL(
-      new Blob([displayValue], {
-        type: format === "json" ? "application/json" : "application/toml",
-      }),
-    );
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `xim3k-mcp-config.${format === "json" ? "json" : "toml"}`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notify("Configuration exported.");
-  };
   return (
     <Modal title="Your tools. Meet your AI." onClose={onClose} wide>
-      {!installed.length ? (
-        <div className="connect-empty">
-          <span className="empty-icon">
-            <Plug />
-          </span>
-          <h3>A connection starts with a tool.</h3>
-          <p>
-            Install an MCP from the collection, then copy its configuration into
-            Claude Desktop, Cursor, or another MCP-compatible client.
-          </p>
-          <button className="button dark" onClick={onExplore}>
-            Find your first MCP
-            <ArrowRight size={14} />
-          </button>
-        </div>
-      ) : (
-        <>
-          <p className="modal-description">
-            Add this configuration to your client’s MCP settings. Each tool uses
-            a stable launcher, so future updates keep the same connection.
-          </p>
-          <div className="export-formats" aria-label="Configuration format">
-            <button
-              className={format === "json" ? "active" : ""}
-              aria-pressed={format === "json"}
-              onClick={() => setFormat("json")}
-            >
-              Claude / Cursor<span>JSON</span>
-            </button>
-            <button
-              className={format === "toml" ? "active" : ""}
-              aria-pressed={format === "toml"}
-              onClick={() => setFormat("toml")}
-            >
-              Codex<span>TOML</span>
-            </button>
-          </div>
-          <div className="config-code-header">
-            <span>
-              <FileJson size={14} />
-              {format === "json" ? "MCP configuration" : "Codex config.toml"}
-            </span>
-            <span>{id ? "1 server" : `${installed.length} servers`}</span>
-          </div>
-          {loading ? (
-            <div className="loading-state">
-              <LoaderCircle className="spin" size={20} />
-              Preparing configuration…
-            </div>
-          ) : error ? (
-            <div className="info-box error">
-              <Info size={16} />
-              <p>{error}</p>
-            </div>
-          ) : (
-            <pre className="config-code" tabIndex={0}>
-              <code>{displayValue}</code>
-            </pre>
-          )}
-          <div className="config-tip">
-            <Info size={14} />
-            <span>
-              {format === "toml"
-                ? "Merge these server tables into your Codex config.toml."
-                : "Merge these servers into your client’s MCP settings."}{" "}
-              Restart your AI client after changing its configuration.
-            </span>
-          </div>
-          <div className="modal-actions">
-            <button
-              className="button light"
-              onClick={download}
-              disabled={!value}
-            >
-              <ArrowDownToLine size={14} />
-              Export {format === "json" ? "JSON" : "TOML"}
-            </button>
-            <button
-              className="button dark"
-              onClick={() => void copy()}
-              disabled={!value}
-            >
-              {copied ? <Check size={14} /> : <Copy size={14} />}{" "}
-              {copied ? "Copied" : "Copy configuration"}
-            </button>
-          </div>
-        </>
-      )}
+      <Connections
+        installed={installed}
+        id={id}
+        notify={notify}
+        onExplore={onExplore}
+        compact
+      />
     </Modal>
   );
 }
@@ -1753,7 +1646,7 @@ function Settings({
         </div>
         <div className="setting-row compact">
           <span>Hub version</span>
-          <strong>0.1.0</strong>
+          <strong>0.2.0</strong>
         </div>
         <button
           className="button light diagnostics-button"

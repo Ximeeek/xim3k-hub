@@ -7,7 +7,31 @@ import {
   niceDate,
   clientConfigToml,
   allowedEnvKey,
+  aiClientStatus,
+  sortAiClients,
+  clientConfigVscode,
 } from "./model";
+import type { AiClient } from "./model";
+
+const clientFixture: AiClient = {
+  id: "codex",
+  name: "Codex",
+  description: "Shared configuration",
+  surfaces: ["CLI", "IDE", "Desktop"],
+  detected: true,
+  evidence: ["Configuration exists"],
+  configPath: "C:\\example\\.codex\\config.toml",
+  format: "TOML",
+  docsUrl: "",
+  restartHint: "Restart the client.",
+  added: ["xim3k-reddit"],
+  connected: [],
+  conflicts: [],
+  problem: null,
+  canConnect: true,
+  undoAvailable: false,
+  lastConnectedAt: null,
+};
 describe("catalog navigation", () => {
   it("only surfaces the five owned repositories", () => {
     expect(CATALOG).toHaveLength(5);
@@ -59,6 +83,24 @@ describe("catalog navigation", () => {
   });
 });
 describe("client configuration export", () => {
+  it("uses the editor-managed VS Code servers schema without changing launch entries", () => {
+    const server = {
+      command: "C:\\Program Files\\xim3k hub.exe",
+      args: ["--mcp", "reddit"],
+      env: { XIM3K_HUB_DATA_DIR: "C:\\hub data" },
+    };
+    expect(
+      JSON.parse(
+        clientConfigVscode(
+          JSON.stringify({ mcpServers: { "xim3k-reddit": server } }),
+        ),
+      ),
+    ).toEqual({ servers: { "xim3k-reddit": { ...server, type: "stdio" } } });
+    expect(() => clientConfigVscode('{"mcpServers":[]}')).toThrow();
+    expect(() =>
+      clientConfigVscode('{"mcpServers":{"wrong":{"args":[]}}}'),
+    ).toThrow();
+  });
   it("exports correctly escaped Windows commands and arguments to Codex TOML", () => {
     const text = clientConfigToml(
       JSON.stringify({
@@ -87,5 +129,53 @@ describe("client configuration export", () => {
     expect(() =>
       clientConfigToml('{"mcpServers":{"a":{"command":"x","args":[{}]}}}'),
     ).toThrow();
+  });
+});
+describe("AI client connection state", () => {
+  it("prioritizes blocked and conflicting configurations over a configured badge", () => {
+    const configured = {
+      ...clientFixture,
+      added: [],
+      connected: ["xim3k-reddit"],
+    };
+    expect(aiClientStatus(configured, 1)).toEqual({
+      label: "Configured",
+      tone: "success",
+    });
+    expect(
+      aiClientStatus({ ...configured, problem: "Invalid JSON" }, 1).label,
+    ).toBe("Needs attention");
+    expect(
+      aiClientStatus({ ...configured, conflicts: ["xim3k-elhacker"] }, 1).label,
+    ).toBe("Name conflict");
+  });
+  it("does not imply detection or an active connection when tools are missing", () => {
+    expect(aiClientStatus({ ...clientFixture, detected: false }, 1).label).toBe(
+      "Not detected",
+    );
+    expect(aiClientStatus(clientFixture, 0).label).toBe("Detected");
+    expect(aiClientStatus(clientFixture, 1).label).toBe("Ready to connect");
+    expect(
+      aiClientStatus({ ...clientFixture, connected: ["xim3k-elhacker"] }, 2)
+        .label,
+    ).toBe("Partly configured");
+  });
+  it("shows detected clients first without mutating the discovery result", () => {
+    const input = [
+      {
+        ...clientFixture,
+        id: "antigravity",
+        name: "Antigravity",
+        detected: false,
+      },
+      clientFixture,
+      { ...clientFixture, id: "claude", name: "Claude Code" },
+    ];
+    expect(sortAiClients(input).map((client) => client.id)).toEqual([
+      "claude",
+      "codex",
+      "antigravity",
+    ]);
+    expect(input[0].id).toBe("antigravity");
   });
 });
