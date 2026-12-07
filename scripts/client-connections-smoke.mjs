@@ -1,6 +1,6 @@
 /** Real hub executable + isolated client homes. Never writes personal client configs. */
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, writeFile, access } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, writeFile, access } from "node:fs/promises";
 import path from "node:path";
 import { publicReport } from "./privacy.mjs";
 import assert from "node:assert/strict";
@@ -15,9 +15,14 @@ const dataRoot = path.resolve(
 await access(path.join(dataRoot, "state.json"));
 await mkdir(".test-data", { recursive: true });
 const root = await mkdtemp(path.resolve(".test-data/ai-client-smoke-"));
+// Every invocation owns its history too, not just its client destinations.
+// Old receipts from a different fixture destination must never authorize removal.
+const hubRoot = path.join(root, "hub");
+await cp(dataRoot, hubRoot, { recursive: true,
+  filter: (source) => path.relative(dataRoot, source).split(path.sep)[0] !== "client-connections" });
 const env = {
   ...process.env,
-  XIM3K_HUB_DATA_DIR: dataRoot,
+  XIM3K_HUB_DATA_DIR: hubRoot,
   XIM3K_HUB_CLIENTS_ROOT: root,
 };
 const report = {
@@ -201,7 +206,53 @@ try {
         assert.deepEqual(await readFile(file), bytes);
       },
     );
+    await check(
+      `${id}: full disconnect removes successive additions and preserves peers`,
+      async () => {
+        const peers = new Map(await Promise.all([...originals].filter(([peer]) => peer !== id)
+          .map(async ([peer, target]) => [peer, await readFile(target.file)])));
+        await run("connect-client", id, "reddit");
+        await run("connect-client", id, "elhacker");
+        const connected = (await run("clients")).clients.find((entry) => entry.id === id);
+        assert.equal(connected.disconnectAvailable, true);
+        const trailing = "\r\n \r\n";
+        await writeFile(file, Buffer.concat([await readFile(file), Buffer.from(trailing)]));
+        const result = await run("disconnect-client", id);
+        assert.deepEqual(result.removed.sort(), ["xim3k-elhacker", "xim3k-reddit"]);
+        assert.deepEqual(result.retained, []);
+        const disconnected = await readFile(file);
+        assert.ok(disconnected.toString().endsWith(trailing));
+        assert.doesNotMatch(disconnected.toString(), /xim3k-(?:reddit|elhacker)/);
+        for (const [peer, prior] of peers) assert.deepEqual(await readFile(originals.get(peer).file), prior, `${id} changed ${peer}`);
+        const again = await run("disconnect-client", id);
+        assert.deepEqual(again.removed, []);
+        assert.deepEqual(await readFile(file), disconnected);
+        // Restore just this disposable fixture's original bytes for later cases.
+        await writeFile(file, bytes);
+      },
+    );
   }
+  await check("full disconnect preserves an edited managed server and external user preferences", async () => {
+    const file = originals.get("claude-code").file;
+    await run("connect-client", "claude-code", "reddit");
+    await run("connect-client", "claude-code", "elhacker");
+    const value = JSON.parse(await readFile(file, "utf8"));
+    value.mcpServers["xim3k-reddit"].args.push("manually-retained-argument");
+    value.personal.extra = "keep-the-new-user-preference";
+    const edited = structuredClone(value.mcpServers["xim3k-reddit"]);
+    await writeFile(file, JSON.stringify(value, null, 2));
+    const result = await run("disconnect-client", "claude-code");
+    assert.deepEqual(result.removed, ["xim3k-elhacker"]);
+    assert.deepEqual(result.retained, ["xim3k-reddit"]);
+    const after = JSON.parse(await readFile(file, "utf8"));
+    assert.deepEqual(after.mcpServers["xim3k-reddit"], edited);
+    assert.equal(after.personal.extra, "keep-the-new-user-preference");
+    assert.equal(after.mcpServers["my-own-server"].command, "preserve-original");
+    const bytes = await readFile(file);
+    await run("disconnect-client", "claude-code");
+    assert.deepEqual(await readFile(file), bytes);
+    await writeFile(file, originals.get("claude-code").bytes);
+  });
   await check(
     "scoped MCP adds exactly one server and Undo keeps unrelated fields",
     async () => {

@@ -1,0 +1,103 @@
+# Signed application updates
+
+The application updater starts with **v0.5.0**. v0.4.0 has no application
+updater and needs this one-time installer. MCP revision updates remain separate.
+
+## User behavior
+
+Automatic application checks are enabled by default. The hub checks eight seconds
+after opening and every six hours while it remains open. Settings has an
+independent application-update switch and a manual **Check app updates** button.
+A newer stable Windows x64 release downloads in the background. The native Tauri
+updater must successfully verify its signature before **Restart and update** is
+offered. A download-finished event alone never counts as verified completion.
+
+Installation requires an explicit restart. It refuses active hub operations,
+configuration writes, and MCP sessions using the hub's usage locks. Close the
+corresponding AI sessions first; the updater does not kill them to make progress.
+The native installer restarts the hub after applying an update. Network,
+signature, and installer-start errors remain retryable and retain the current
+application. The updater never edits AI configuration documents or removes MCP
+packages. Do not claim that an installation completed merely because its process
+was launched; subsequent startup supplies the installed-version evidence.
+
+## Trust and keys
+
+The production endpoint is:
+
+```text
+https://github.com/Ximeeek/xim3k-hub/releases/latest/download/latest.json
+```
+
+Only stable releases with a higher SemVer are candidates. Transport is HTTPS;
+`dangerousInsecureTransportProtocol` is not enabled. The public update key is
+embedded in `src-tauri/tauri.conf.json`. The private counterpart is never bundled,
+committed, placed in the release folder, or passed as a command-line argument.
+
+The publisher helper stores it outside the repository, encrypted with Windows
+DPAPI CurrentUser and protected by a current-user/SYSTEM directory ACL. It is
+decrypted only into a publisher process environment for signing. GitHub Actions
+has its own encrypted `TAURI_SIGNING_PRIVATE_KEY` repository secret, uploaded over
+`gh` stdin. Build logs must not print the environment or signer-key output.
+An unencrypted temporary file is used only during initial Tauri key generation,
+then deleted; deletion is not a secure-erasure guarantee. Current-user DPAPI
+does not protect against malicious code already running as that user.
+
+**Keep the original signing identity.** The helper retains an existing identity
+instead of rotating it. Losing access to it breaks the update chain for already
+installed apps. Preserve the publisher's Windows account/profile or create a
+separately encrypted offline recovery copy deliberately. A DPAPI blob alone is
+not a portable backup for another account or machine. GitHub does not return a
+repository secret's original value. Never resolve a missing key by silently
+generating a different one.
+
+Updater signatures authenticate update artifacts. They are **not Windows
+Authenticode code signing**; Windows can still display an unknown-publisher
+warning. No commercial signing certificate is included.
+
+## Publish the next repair
+
+1. Make the repair and keep the normal focused commits.
+2. Run `node scripts/bump-version.mjs 0.5.1` (use the next appropriate version).
+3. Run frontend, Rust, privacy, and relevant packaged checks. Commit the release
+   metadata and push it. Never fabricate commits or rewrite a published tag.
+4. Build locally with:
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/updater-key.ps1 -Mode build
+   node scripts/prepare-release.mjs
+   ```
+
+   `CARGO_TARGET_DIR` may point to an isolated ignored build directory if the
+   ordinary executable is in use. `prepare-release.mjs` checks the production
+   artifact's signature, privacy, version, normalized filename, and hashes before
+   generating `latest.json`. Include any finished validation reports before
+   running it again to regenerate checksums.
+
+5. Upload all prepared files into a draft release for the matching tag. Publish
+   the complete draft as the latest stable release only after verification. Do
+   not replace an existing version's installer or signature.
+6. Alternatively, push the matching version tag and run the repository's
+   **Publish signed Windows update** workflow with that tag. It uses the Actions
+   signing secret, runs checks, builds the signed installer, prepares the manifest,
+   uploads a draft, then publishes it. It refuses an existing release. Ordinary
+   pull-request CI explicitly disables signed-update artifacts and needs no key.
+7. Verify the public `latest.json`, download URL, signature, and GitHub asset
+   hashes. The previously installed production v0.5.0 should discover a newer
+   release automatically, or immediately through **Check app updates**.
+
+The workflow is manually dispatched on purpose: a normal source commit must not
+publish an unreviewed desktop installer. The release installer is current-user
+NSIS with Tauri's passive update UI. The public manifest currently includes
+Windows x64 only; it does not claim macOS, Linux, ARM, or 32-bit support.
+
+## Sources
+
+- Tauri official updater guide: https://v2.tauri.app/plugin/updater/
+- Tauri official process/relaunch guide: https://v2.tauri.app/plugin/process/
+- Installed primary-source API implementation: `tauri-plugin-updater` 2.14.1
+  (`commands.rs`, `updater.rs`) and `@tauri-apps/plugin-updater` 2.14.1.
+- Independent release preflight follows the Minisign signature framing used by
+  `minisign-verify` 0.3.0. Runtime verification remains Tauri's native verifier.
+
+See the v0.5.0 validation report for checks actually executed and explicit limits.

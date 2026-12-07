@@ -60,6 +60,9 @@ import { AppearanceSettings } from "./AppearanceSettings";
 import type { AppearanceProps } from "./AppearanceSettings";
 import { ProgressBar } from "./ProgressBar";
 import { SourceLogo } from "./SourceLogo";
+import { AppUpdateScheduler, AppUpdateSettings, useAppUpdates } from "./AppUpdates";
+import type { AppUpdates } from "./AppUpdates";
+import { APP_VERSION } from "./version";
 
 const native = isTauri();
 const pageTitles: Record<Page, string> = {
@@ -196,6 +199,7 @@ function Modal({
 
 export default function App() {
   const { appearance, setAppearance } = useAppearance();
+  const appUpdates = useAppUpdates();
   const [dashboard, setDashboard] = useState<Dashboard>(PREVIEW);
   const [page, setPage] = useState<Page>("catalog");
   const [filter, setFilter] = useState<Filter>("all");
@@ -380,6 +384,7 @@ export default function App() {
 
   return (
     <div className="app-shell">
+      <AppUpdateScheduler />
       <Titlebar />
       <aside className="sidebar">
         <button
@@ -501,10 +506,9 @@ export default function App() {
               onClick={() => setAppearance({ theme: appearance.theme === "dark" ? "light" : "dark" })}>
               {appearance.theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
             </button>
-            <span className={`local-status ${native ? "" : "preview-status"}`}>
-              <span />
-              {native ? "Local workspace" : "Browser preview"}
-            </span>
+            {appUpdates.state.phase === "ready" && <button className="app-update-notice" onClick={() => navigate("settings")}>
+              <Download size={13} />Update ready
+            </button>}
             <span className="top-divider" />
             <button
               className="github-link"
@@ -516,7 +520,7 @@ export default function App() {
             </button>
           </div>
         </header>
-        <main key={page} className={`main-content page-${page}`}>
+        <main key={page} className={`main-content page-${page}`} tabIndex={0} aria-label={pageTitles[page]}>
           {page === "catalog" && (
             <>
               <section className="hero" aria-label="Your research toolkit">
@@ -897,6 +901,8 @@ export default function App() {
               notify={notify}
               appearance={appearance}
               onAppearance={setAppearance}
+              appUpdates={appUpdates}
+              busy={Boolean(Object.keys(operations).length || dashboard.busy.length)}
             />
           )}
           <footer className="statusbar">
@@ -907,7 +913,7 @@ export default function App() {
                 : "Desktop features are available in the Tauri app."}
             </span>
             <span>
-              xim3k hub <span className="status-version">v0.4.0</span>
+              xim3k hub <span className="status-version">v{APP_VERSION}</span>
             </span>
           </footer>
         </main>
@@ -1598,10 +1604,14 @@ function Settings({
   notify,
   appearance,
   onAppearance,
+  appUpdates,
+  busy,
 }: {
   dashboard: Dashboard;
   onChange: (d: Dashboard) => void;
   notify: (text: string, error?: boolean) => void;
+  appUpdates: AppUpdates;
+  busy: boolean;
 } & AppearanceProps) {
   const [saving, setSaving] = useState(false);
   const [diagnostics, setDiagnostics] = useState<string | null>(null);
@@ -1637,6 +1647,7 @@ function Settings({
   return (
     <div className="settings-layout">
       <AppearanceSettings appearance={appearance} onAppearance={onAppearance} />
+      <AppUpdateSettings updates={appUpdates} busy={busy} />
       <section className="settings-panel">
         <div className="settings-section-icon">
           <RefreshCw size={20} />
@@ -1700,7 +1711,7 @@ function Settings({
         </div>
         <div className="setting-row compact">
           <span>Hub version</span>
-          <strong>0.4.0</strong>
+          <strong>{APP_VERSION}</strong>
         </div>
         <button
           className="button light diagnostics-button"

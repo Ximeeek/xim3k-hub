@@ -1,0 +1,11 @@
+.app-update-status { display: flex; align-items: center; gap: 9px; min-height: 48px; color: var(--ink); font-size: 11px; }
+.app-update-actions { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 10px; }
+.app-update-actions > span, .app-update-hint { font-size: 10px; color: #747e69; }
+.app-update-hint { margin-top: 12px; line-height: 1.7; }
+.app-update-error { color: #b14535; font-size: 11px; line-height: 1.7; }
+.app-update-track { position: relative; overflow: hidden; height: 3px; background: var(--line); border-radius: 2px; }
+.app-update-track > span { display: block; height: 100%; background: var(--orange); transition: width 220ms var(--ease-out); }
+.app-update-notice { display: inline-flex; align-items: center; gap: 6px; font-size: 10px; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; }
+html[data-theme="dark"] .app-update-actions > span, html[data-theme="dark"] .app-update-hint { color: var(--muted); }
+html[data-theme="dark"] .app-update-error { color: #f0a28d; }
+html[data-motion="reduced"] .app-update-track > span { transition: none; }

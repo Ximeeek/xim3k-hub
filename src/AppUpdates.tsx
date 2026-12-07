@@ -1,0 +1,81 @@
+import { useEffect, useSyncExternalStore } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { check } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
+import { ArrowDownToLine, Check, LoaderCircle, RefreshCw, ShieldCheck } from "lucide-react";
+import { AppUpdateController } from "./appUpdateController";
+import { APP_VERSION } from "./version";
+import "./app-updates.css";
+
+const native = isTauri();
+const preferenceKey = "xim3k-hub:app-updates";
+function automaticPreference() {
+  try { return localStorage.getItem(preferenceKey) !== "off"; } catch { return true; }
+}
+const controller = new AppUpdateController({
+  check: () => check({ timeout: 30_000 }),
+  prepare: () => invoke("prepare_app_update"),
+  cancel: () => invoke("cancel_app_update"),
+  restart: relaunch,
+  saveAutomatic: (value) => { try { localStorage.setItem(preferenceKey, value ? "on" : "off"); } catch { /* Session choice still applies. */ } },
+  now: Date.now,
+}, automaticPreference());
+
+export function useAppUpdates() {
+  const state = useSyncExternalStore(controller.subscribe, controller.snapshot, controller.snapshot);
+  return { state, check: controller.check, install: controller.install, setAutomatic: controller.setAutomatic };
+}
+export type AppUpdates = ReturnType<typeof useAppUpdates>;
+
+/** Mounted once above navigation, so switching pages cannot reset a download. */
+export function AppUpdateScheduler() {
+  const { state } = useAppUpdates();
+  useEffect(() => {
+    if (!native || !state.automatic) return;
+    const timer = window.setTimeout(() => void controller.check(), 8000);
+    const interval = window.setInterval(() => void controller.check(), 6 * 60 * 60 * 1000);
+    return () => { clearTimeout(timer); clearInterval(interval); };
+  }, [state.automatic]);
+  return null;
+}
+
+export function AppUpdateSettings({ updates, busy }: { updates: AppUpdates; busy: boolean }) {
+  const { state } = updates;
+  const working = ["checking", "downloading", "verifying", "installing"].includes(state.phase);
+  const status = state.phase === "checking" ? "Checking GitHub releases…"
+    : state.phase === "downloading" ? `Downloading v${state.version}${state.progress === null ? "…" : ` · ${Math.floor(state.progress)}%`}`
+      : state.phase === "verifying" ? "Verifying the update signature…"
+        : state.phase === "ready" ? `v${state.version} is verified and ready.`
+          : state.phase === "installing" ? "Opening the installer. The hub will restart…"
+            : state.phase === "current" ? "You have the latest published version."
+              : state.phase === "error" ? "Update needs attention."
+                : "Updates come from the official GitHub release.";
+  return <section className="settings-panel app-update-panel" aria-label="Application updates">
+    <div className="settings-section-icon"><ArrowDownToLine size={20} /></div>
+    <h2>A hub that stays up to date.</h2>
+    <p>Application updates are separate from your MCP updates.</p>
+    <div className="setting-row">
+      <div><h3>Automatic app updates</h3><p>Check on startup and every six hours. Download verified releases.<br />You choose when to restart and install.</p></div>
+      <button className={`switch ${state.automatic ? "on" : ""}`} role="switch"
+        aria-label="Automatic app updates" aria-checked={state.automatic} disabled={!native || state.phase === "installing"}
+        onClick={() => updates.setAutomatic(!state.automatic)}><span /></button>
+    </div>
+    <div className="app-update-status" role="status" aria-live="polite" aria-busy={working}>
+      {working ? <LoaderCircle size={16} className="spin" /> : state.phase === "ready" || state.phase === "current" ? <Check size={16} /> : <ShieldCheck size={16} />}
+      <span>{native ? status : "App updates are available in the installed desktop app."}</span>
+    </div>
+    {state.phase === "downloading" && <div className="app-update-track" role="progressbar" aria-label="Application update download"
+      aria-valuemin={0} aria-valuemax={100} aria-valuenow={state.progress === null ? undefined : Math.floor(state.progress)}>
+      <span style={{ width: state.progress === null ? "100%" : `${state.progress}%` }} /><i className="progress-sheen" />
+    </div>}
+    {state.error && <p className="app-update-error" role="alert">{state.error}</p>}
+    <div className="app-update-actions">
+      <span>Installed v{APP_VERSION}</span>
+      {state.phase === "ready" || state.phase === "installing" ? <button className="button dark" disabled={!native || working || busy}
+        onClick={() => void updates.install(busy)}><RefreshCw size={13} className={working ? "spin" : ""} />Restart and update</button>
+        : <button className="button light" disabled={!native || working} onClick={() => void updates.check(true)}>
+          <RefreshCw size={13} className={working ? "spin" : ""} />Check app updates</button>}
+    </div>
+    {state.phase === "ready" && <p className="app-update-hint">Close active MCP sessions before restarting. Your MCP packages and client settings stay in place.</p>}
+  </section>;
+}
