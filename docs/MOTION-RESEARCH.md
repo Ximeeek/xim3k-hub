@@ -4,6 +4,28 @@ Research date: **2026-12-07**. Scope: the existing React 19 / Tauri 2 desktop ap
 
 ## Decision
 
+### v0.4.0 follow-up: explicit motion preference
+
+The original implementation made every spinner static when Windows reported
+`prefers-reduced-motion: reduce`. The follow-up adds a saved application choice:
+**Full motion**, **Follow system**, or **Reduced motion**. Full motion is the
+default for this release in response to the requested visible loading indicators;
+it is an explicit application override rather than an assertion that the operating
+system has no reduced-motion preference. Follow system resolves the media query
+live. Reduced motion removes spatial movement, rotation and progress highlights,
+while retaining operation text and measured progress.
+
+Navigation uses a short opacity transition. It deliberately avoids transforming
+the main content container: a transformed ancestor would change the containing
+block of its fixed transfer tray. Measured progress is interpolated monotonically
+between backend events; a separate transform-based highlight keeps quiet phases
+visibly active. The highlight does not represent extra downloaded bytes. The fill
+is capped below completion until the native command confirms success, then finishes
+before the busy controls disappear. No fake completion or byte count is generated.
+
+The ambiguous request about window startup was withdrawn; native visibility,
+autostart and window-opening behavior were left unchanged.
+
 Use a small, shared CSS motion vocabulary. Keep familiar content stationary while background work completes. Animate a control's response or a short-lived overlay only when that helps explain a change. Do not introduce a motion dependency for simple fades, presses, chevrons, or busy indicators. Retain the existing visual identity.
 
 The most valuable improvement to automatic setup is stable layout and state, rather than a more elaborate transition. Existing results should stay mounted and readable during a rescan; progress and completion should occupy predictable space.

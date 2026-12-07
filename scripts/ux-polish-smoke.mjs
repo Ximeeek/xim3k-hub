@@ -119,6 +119,11 @@ try {
   page.setDefaultTimeout(12_000);
   page.on("pageerror", (error) => report.pageErrors.push(error.message));
   const source = (id) => page.locator(`.mcp-card[data-mcp-id="${id}"]`);
+  // This legacy regression explicitly follows the OS. Full motion is now a saved
+  // app override, and is covered separately by appearance-motion-smoke.mjs.
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByLabel("Animations", { exact: true }).selectOption("system");
+  await page.getByRole("button", { name: "Discover", exact: true }).click();
   const client = () => page.locator('[data-client-id="codex"]');
   const waitInstalled = async (id) => {
     await source(id)
@@ -301,9 +306,10 @@ try {
     },
   );
   await check(
-    "incremental reconnect adds both new MCPs without losing the first or external settings",
+    "incremental installs automatically connect both new MCPs without losing external settings",
     async () => {
-      await connect();
+      await page.getByRole("button", { name: "AI clients", exact: true }).click();
+      await client().getByRole("button", { name: "Codex configured", exact: true }).waitFor();
       const text = await readFile(codexConfig, "utf8");
       for (const name of [
         "xim3k-bugbounty-forum",

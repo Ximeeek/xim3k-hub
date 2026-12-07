@@ -140,8 +140,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .window-titlebar-controls > button {
+  html[data-motion="reduced"] .window-titlebar-controls > button {
     transition: none;
   }
-}

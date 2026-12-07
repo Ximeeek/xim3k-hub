@@ -465,8 +465,8 @@ svg {
     transform 0.17s,
     box-shadow 0.17s;
 }
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  .button:hover:not(:disabled):not([aria-disabled="true"]) {
+@media (hover: hover) and (pointer: fine) {
+  html[data-motion="full"] .button:hover:not(:disabled):not([aria-disabled="true"]) {
     transform: translateY(-1px);
   }
 }
@@ -819,8 +819,8 @@ svg {
   border-color: #c4cdb1;
   box-shadow: 0 5px 16px #333c1906;
 }
-@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  .mcp-card:hover {
+@media (hover: hover) and (pointer: fine) {
+  html[data-motion="full"] .mcp-card:hover {
     transform: translateY(-2px);
   }
 }
@@ -2628,23 +2628,20 @@ svg {
     font-size: 10px;
   }
 }
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *:before,
-  *:after {
+  html[data-motion="reduced"] *,
+  html[data-motion="reduced"] *:before,
+  html[data-motion="reduced"] *:after {
     animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
   }
-  .mcp-card:hover {
+  html[data-motion="reduced"] .mcp-card:hover {
     transform: none;
   }
-  .card-progress .indeterminate {
+  html[data-motion="reduced"] .card-progress .indeterminate {
     width: 100%;
     opacity: 0.6;
   }
-}
-
 /* Local AI connections share the collection's paper, ink, and orange. */
 .collection-actions {
   display: flex;
@@ -2793,19 +2790,6 @@ svg {
 }
 .ai-client-card[aria-busy="true"] {
   border-color: #d8b99c;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .main-content {
-    animation: page-in var(--motion-fast) ease-out;
-  }
-}
-@keyframes page-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
 }
 @media (max-width: 1100px) {
   .collection-actions {

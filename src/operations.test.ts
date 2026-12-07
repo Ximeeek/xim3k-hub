@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { beginOperation, operationLabel, progressFraction } from "./operations";
+import { beginOperation, operationLabel, progressFraction, smoothProgressStep } from "./operations";
 
 describe("parallel tool operations", () => {
   it("admits different tools together and rejects duplicate in-flight clicks", () => {
@@ -30,5 +30,18 @@ describe("parallel tool operations", () => {
     expect(progressFraction(-5)).toBe(0);
     expect(progressFraction(35)).toBe(0.35);
     expect(progressFraction(150)).toBe(1);
+  });
+
+  it("smooths sparse events monotonically without exceeding actual progress", () => {
+    const first = smoothProgressStep(0.1, 0.6, 16);
+    expect(first).toBeGreaterThan(0.1);
+    expect(first).toBeLessThan(0.6);
+    expect(smoothProgressStep(first, 0.2, 16)).toBeGreaterThanOrEqual(first);
+    expect(smoothProgressStep(0.8, 0.2, 16)).toBe(0.8);
+    expect(smoothProgressStep(0.4, 1, 0)).toBe(0.4);
+    expect(smoothProgressStep(0.4, 1, 500)).toBeLessThan(1);
+    expect(smoothProgressStep(0.4, 0.8, 32)).toBeCloseTo(
+      smoothProgressStep(smoothProgressStep(0.4, 0.8, 16), 0.8, 16), 10,
+    );
   });
 });

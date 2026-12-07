@@ -22,6 +22,7 @@ import {
   Info,
   Layers3,
   LoaderCircle,
+  Moon,
   Plug,
   Plus,
   RefreshCw,
@@ -30,6 +31,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   Terminal,
   Trash2,
   Undo2,
@@ -51,17 +53,15 @@ import type { Dashboard, Filter, McpView, Page, Progress } from "./model";
 import { Connections } from "./Clients";
 import { displayLocalPath } from "./privacy";
 import { Titlebar } from "./Titlebar";
-import { beginOperation, operationLabel, progressFraction } from "./operations";
+import { beginOperation, operationLabel } from "./operations";
 import type { McpAction } from "./operations";
+import { useAppearance } from "./appearance";
+import { AppearanceSettings } from "./AppearanceSettings";
+import type { AppearanceProps } from "./AppearanceSettings";
+import { ProgressBar } from "./ProgressBar";
+import { SourceLogo } from "./SourceLogo";
 
 const native = isTauri();
-const accents: Record<string, string> = {
-  unknowncheats: "#c8d6c7",
-  reddit: "#f5cdbb",
-  "bugbounty-forum": "#d9d3eb",
-  underc0de: "#d8dfae",
-  elhacker: "#c6d9df",
-};
 const pageTitles: Record<Page, string> = {
   catalog: "Discover",
   installed: "Your library",
@@ -127,78 +127,6 @@ function Mark({ small = false }: { small?: boolean }) {
         fill="#1d1e1b"
       />
     </svg>
-  );
-}
-function SourceLogo({
-  id,
-  size = "normal",
-}: {
-  id: string;
-  size?: "normal" | "large";
-}) {
-  return (
-    <span
-      className={`source-logo ${size}`}
-      style={{ background: accents[id] || "#ddd" }}
-      aria-hidden="true"
-    >
-      {id === "unknowncheats" ? (
-        <svg viewBox="0 0 40 40" fill="none">
-          <path
-            d="M8 10v13a6 6 0 0012 0V10M32 12a11 11 0 100 16"
-            stroke="currentColor"
-            strokeWidth="3.4"
-          />
-          <path d="M32 6v5h5" stroke="currentColor" strokeWidth="2" />
-        </svg>
-      ) : id === "reddit" ? (
-        <svg viewBox="0 0 40 40" fill="none">
-          <ellipse
-            cx="20"
-            cy="24"
-            rx="13"
-            ry="10"
-            stroke="currentColor"
-            strokeWidth="2.5"
-          />
-          <path
-            d="M21 14l3-8 8 2M13 29q7 6 14 0"
-            stroke="currentColor"
-            strokeWidth="2.3"
-            strokeLinecap="round"
-          />
-          <circle cx="33" cy="8" r="3" fill="currentColor" />
-          <circle cx="15" cy="23" r="2" fill="currentColor" />
-          <circle cx="25" cy="23" r="2" fill="currentColor" />
-          <path
-            d="M8 17a4 4 0 00-3 7M32 17a4 4 0 013 7"
-            stroke="currentColor"
-            strokeWidth="2.5"
-          />
-        </svg>
-      ) : id === "bugbounty-forum" ? (
-        <svg viewBox="0 0 40 40" fill="none">
-          <path
-            d="M20 5l13 6v10c0 8-13 14-13 14S7 29 7 21V11z"
-            stroke="currentColor"
-            strokeWidth="2.5"
-          />
-          <path
-            d="M15 17h10v10H15zM17 13l3 4 3-4M11 20h4m10 0h4m-18 5h4m10 0h4m-9-8v10"
-            stroke="currentColor"
-            strokeWidth="2"
-          />
-        </svg>
-      ) : id === "underc0de" ? (
-        <span className="mono-logo">
-          u<span>0</span>
-        </span>
-      ) : (
-        <span className="code-logo">
-          e<span>_</span>
-        </span>
-      )}
-    </span>
   );
 }
 function IconButton({
@@ -267,6 +195,7 @@ function Modal({
 }
 
 export default function App() {
+  const { appearance, setAppearance } = useAppearance();
   const [dashboard, setDashboard] = useState<Dashboard>(PREVIEW);
   const [page, setPage] = useState<Page>("catalog");
   const [filter, setFilter] = useState<Filter>("all");
@@ -368,17 +297,33 @@ export default function App() {
       [id]: { id, stage: "starting", message: "Preparing your MCP…" },
     }));
     try {
-      await invoke<Dashboard>(action, { id });
+      const result = await invoke<Dashboard>(action, { id });
+      const previousEvents = new Set(dashboard.activity.map((event) => event.id));
+      const syncEvents = result.activity.filter((event) =>
+        event.mcpId === id && !previousEvents.has(event.id) &&
+        ["client-sync", "client-sync-error"].includes(event.kind || ""));
+      const syncProblem = syncEvents.some((event) => event.kind === "client-sync-error");
+      setProgress((current) => ({
+        ...current,
+        [id]: { id, stage: "confirmed", message: "Operation completed", percent: 100 },
+      }));
       await getDashboard();
       notify(
         action === "install_mcp"
-          ? "MCP installed. Connect it to your AI client."
+          ? syncProblem
+            ? "MCP installed. An AI connection needs attention; open AI clients or Activity."
+            : syncEvents.length
+              ? "MCP installed and added to your connected AI clients. Restart your AI client if needed."
+              : "MCP installed. Future installs join clients you connect through AI clients automatically."
           : action === "update_mcp"
             ? "Update verified and activated."
             : action === "rollback_mcp"
               ? "Previous version restored."
               : "MCP uninstalled. Your settings and research data are kept.",
+        syncProblem,
       );
+      // Let the genuine completion reach the end before replacing its controls.
+      await new Promise((resolve) => window.setTimeout(resolve, 350));
     } catch (e) {
       notify(errorText(e), true);
       await getDashboard();
@@ -545,6 +490,12 @@ export default function App() {
             <span>{pageTitles[page]}</span>
           </div>
           <div className="top-actions">
+            <button type="button" className="theme-toggle"
+              aria-label={appearance.theme === "dark" ? "Switch to light theme" : "Switch to black theme"}
+              title={appearance.theme === "dark" ? "Light theme" : "Black theme"}
+              onClick={() => setAppearance({ theme: appearance.theme === "dark" ? "light" : "dark" })}>
+              {appearance.theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+            </button>
             <span className={`local-status ${native ? "" : "preview-status"}`}>
               <span />
               {native ? "Local workspace" : "Browser preview"}
@@ -939,6 +890,8 @@ export default function App() {
               dashboard={dashboard}
               onChange={() => void getDashboard()}
               notify={notify}
+              appearance={appearance}
+              onAppearance={setAppearance}
             />
           )}
           <footer className="statusbar">
@@ -1226,36 +1179,7 @@ function McpCard({
           )}
         </div>
       </div>
-      {busy && (
-        <div
-          className="card-progress"
-          title={progress?.message || "Preparing installation"}
-          role="progressbar"
-          aria-label={`${m.name} installation`}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={
-            progressFraction(progress?.percent) === undefined
-              ? undefined
-              : Math.round(progressFraction(progress?.percent)! * 100)
-          }
-          aria-valuetext={progress?.message || operationLabel(progress, action)}
-        >
-          <div
-            className={
-              progressFraction(progress?.percent) === undefined
-                ? "indeterminate"
-                : ""
-            }
-            style={{
-              transform:
-                progressFraction(progress?.percent) === undefined
-                  ? undefined
-                  : `scaleX(${progressFraction(progress?.percent)})`,
-            }}
-          />
-        </div>
-      )}
+      {busy && <ProgressBar name={m.name} progress={progress} label={operationLabel(progress, action)} />}
       {m.error && (
         <button className="card-error" onClick={onDetail}>
           <Info size={12} />
@@ -1667,11 +1591,13 @@ function Settings({
   dashboard,
   onChange,
   notify,
+  appearance,
+  onAppearance,
 }: {
   dashboard: Dashboard;
   onChange: (d: Dashboard) => void;
   notify: (text: string, error?: boolean) => void;
-}) {
+} & AppearanceProps) {
   const [saving, setSaving] = useState(false);
   const [diagnostics, setDiagnostics] = useState<string | null>(null);
   const toggle = async () => {
@@ -1705,6 +1631,7 @@ function Settings({
   };
   return (
     <div className="settings-layout">
+      <AppearanceSettings appearance={appearance} onAppearance={onAppearance} />
       <section className="settings-panel">
         <div className="settings-section-icon">
           <RefreshCw size={20} />

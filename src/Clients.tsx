@@ -395,7 +395,7 @@ export function Connections({
               ? "A familiar AI. A better toolkit."
               : "Your tools, wherever you work."}
           </h2>
-          <p>Connect once. Your MCP updates keep the same connection.</p>
+          <p>Connect once. New MCP installs join your connected AI clients automatically.</p>
         </div>
         {!compact && (
           <span className="ai-local-label">
@@ -615,8 +615,8 @@ export function Connections({
               <p className="ai-detection-footnote">
                 <Info size={12} />
                 Local user configurations only. Remote, WSL and custom profiles
-                can use manual setup. The client may ask you to trust the new
-                servers.
+                can use manual setup. Connecting enables automatic additions for future installs;
+                Undo pauses them. Restart your AI client to load new servers when required.
               </p>
             </>
           )}

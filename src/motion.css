@@ -1,0 +1,101 @@
+/* Local preference is explicit: Full, Reduced, or resolved Follow system. */
+html[data-motion="full"] .main-content,
+html[data-motion="full"] .ai-connections > [role="tabpanel"] {
+  animation: section-enter 220ms var(--ease-out) both;
+}
+@keyframes section-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+html[data-motion="full"] .spin,
+html[data-motion="full"] .busy-glyph {
+  animation: spin 900ms linear infinite;
+  transform-origin: center;
+}
+/* The wrapper rotates. SVG inheritance/OS settings cannot freeze its parent. */
+.busy-glyph > svg { animation: none; }
+.card-progress {
+  height: 3px;
+  isolation: isolate;
+}
+.card-progress > .progress-fill {
+  transition: none;
+  transform-origin: left;
+}
+.card-progress > .indeterminate {
+  animation: progress-move 1.65s linear infinite;
+}
+.progress-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(100deg, transparent 0%, transparent 30%,
+    var(--orange) 48%, #ffe6d6 52%, transparent 70%, transparent 100%);
+  opacity: 0.65;
+  animation: progress-sheen 1.55s linear infinite;
+}
+@keyframes progress-sheen {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+.card-progress.is-complete > .progress-fill {
+  background: #7b9b64;
+  transition: transform 220ms var(--ease-out);
+}
+html[data-motion="reduced"] .progress-sheen { display: none; }
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  background: transparent;
+  transition: background-color var(--motion-fast), color var(--motion-fast);
+}
+.theme-toggle:hover { background: #e8eddf; }
+html[data-motion="full"] .theme-toggle:active > svg { transform: rotate(18deg); }
+.theme-toggle > svg { transition: transform var(--motion-standard) var(--ease-out); }
+.appearance-panel { grid-column: 1 / -1; }
+.appearance-panel .setting-row { align-items: center; gap: 20px; }
+.appearance-panel label { font-size: 11px; font-weight: 550; color: var(--ink); }
+.appearance-options {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #eef1e7;
+}
+.appearance-options button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border-radius: 5px;
+  color: #727d66;
+  font-size: 11px;
+  transition: color var(--motion-fast), background-color var(--motion-fast), box-shadow var(--motion-fast);
+}
+.appearance-options button[aria-pressed="true"] {
+  color: var(--ink);
+  background: #fff;
+  box-shadow: 0 1px 4px #20251b14;
+}
+.appearance-select {
+  padding: 8px 12px;
+  min-width: 144px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fafbf6;
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+}
+.appearance-select:focus-visible {
+  outline: 2px solid var(--orange);
+  outline-offset: 3px;
+}
