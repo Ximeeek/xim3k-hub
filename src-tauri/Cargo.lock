@@ -5073,6 +5073,7 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-updater",
  "tempfile",
+ "tokio",
  "toml_edit 0.22.27",
  "uuid",
  "windows-sys 0.61.2",

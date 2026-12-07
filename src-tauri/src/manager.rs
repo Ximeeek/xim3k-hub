@@ -134,8 +134,14 @@ pub struct Dashboard {
     pub preferences: Preferences,
     pub runtime: RuntimeInfo,
     pub activity: Vec<Activity>,
-    pub busy: Vec<String>,
+    pub busy: Vec<BusyOperation>,
     pub last_checked: Option<u64>,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum BusyOperation {
+    Other(String),
+    Installation(crate::install_jobs::JobView),
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -144,6 +150,8 @@ pub struct Progress {
     pub stage: String,
     pub message: String,
     pub percent: Option<u8>,
+    pub operation_id: Option<String>,
+    pub cancellable: bool,
 }
 type Reporter = Arc<dyn Fn(Progress) + Send + Sync>;
 #[derive(Clone, Copy)]
@@ -176,6 +184,7 @@ pub struct Manager {
     busy: Arc<Mutex<Vec<String>>>,
     runtime: Arc<Mutex<RuntimeInfo>>,
     reporter: Arc<Mutex<Option<Reporter>>>,
+    install_jobs: crate::install_jobs::InstallJobs,
 }
 struct BusyGuard {
     busy: Arc<Mutex<Vec<String>>>,
@@ -209,6 +218,7 @@ impl Manager {
             root,
             client: io::http_client()?,
             busy: Default::default(),
+            install_jobs: Default::default(),
             runtime: Arc::new(Mutex::new(available)),
             reporter: Default::default(),
         })
@@ -219,6 +229,7 @@ impl Manager {
         }
     }
     fn progress(&self, id: &str, stage: &str, message: &str, percent: u8) {
+        let job = self.install_jobs.progress(id, stage);
         if let Ok(reporter) = self.reporter.lock() {
             if let Some(reporter) = reporter.as_ref() {
                 reporter(Progress {
@@ -226,6 +237,8 @@ impl Manager {
                     stage: stage.into(),
                     message: message.into(),
                     percent: Some(percent),
+                    operation_id: job.as_ref().map(|job| job.operation_id.clone()),
+                    cancellable: job.is_some_and(|job| job.cancellable),
                 });
             }
         }
@@ -307,7 +320,14 @@ impl Manager {
                 .busy
                 .lock()
                 .map_err(|_| "Operation lock failed")?
-                .clone(),
+                .iter()
+                .map(|id| {
+                    self.install_jobs.view(id).map_or_else(
+                        || BusyOperation::Other(id.clone()),
+                        BusyOperation::Installation,
+                    )
+                })
+                .collect(),
             last_checked: state.last_checked,
         })
     }
@@ -353,38 +373,37 @@ impl Manager {
         e: &CatalogEntry,
         prior: Option<&RemoteRevision>,
     ) -> Result<RemoteRevision, String> {
-        let mut request = self
-            .client
-            .get(format!(
-                "https://api.github.com/repos/Ximeeek/{}/commits/main",
-                e.repo
-            ))
-            .header("Accept", "application/vnd.github+json");
+        let url = format!(
+            "https://api.github.com/repos/Ximeeek/{}/commits/main",
+            e.repo
+        );
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::ACCEPT,
+            reqwest::header::HeaderValue::from_static("application/vnd.github+json"),
+        );
         if let Some(etag) = prior.and_then(|p| p.etag.as_deref()) {
-            request = request.header(IF_NONE_MATCH, etag);
+            headers.insert(
+                IF_NONE_MATCH,
+                reqwest::header::HeaderValue::from_str(etag)
+                    .map_err(|_| "Saved GitHub cache metadata is invalid.")?,
+            );
         }
-        let response = request
-            .send()
-            .map_err(|e| format!("GitHub is unreachable: {e}"))?;
-        if response.status().as_u16() == 304 {
+        let response = io::request_bytes(&self.client, &url, headers, 2 * 1024 * 1024)?;
+        if response.status == 304 {
             return prior
                 .cloned()
                 .ok_or("GitHub returned a cache hit without a cached revision.".into());
         }
-        if !response.status().is_success() {
-            return Err(match response.status().as_u16(){403|429=>"GitHub API rate limit reached. Try again later; installed servers keep working.".into(),404=>"The repository or its main branch was not found on GitHub.".into(),other=>format!("GitHub returned HTTP {other}.")});
+        if !(200..300).contains(&response.status) {
+            return Err(match response.status { 403 | 429 => "GitHub API rate limit reached. Try again later; installed servers keep working.".into(), 404 => "The repository or its main branch was not found on GitHub.".into(), other => format!("GitHub returned HTTP {other}.") });
         }
         let etag = response
-            .headers()
+            .headers
             .get(ETAG)
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
-        let mut bytes = Vec::new();
-        use std::io::Read;
-        response
-            .take(2 * 1024 * 1024)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
+        let bytes = response.bytes;
         let info: Value = serde_json::from_slice(&bytes)
             .map_err(|_| "GitHub returned invalid commit metadata.")?;
         let commit = info
@@ -531,6 +550,14 @@ impl Manager {
             .join(id)
             .join(format!("{commit}.lock"))
     }
+    pub fn cancel_install(
+        &self,
+        id: &str,
+        operation_id: &str,
+    ) -> Result<crate::install_jobs::CancelResult, String> {
+        catalog::entry(id)?;
+        self.install_jobs.cancel(id, operation_id)
+    }
     pub fn install(&self, id: &str) -> Result<Dashboard, String> {
         self.install_with_mode(id, InstallMode::Explicit)
     }
@@ -538,6 +565,7 @@ impl Manager {
         let entry = catalog::entry(id)?;
         {
             let busy = self.busy_guard(id)?;
+            let _job = self.install_jobs.begin(id, &self.root)?;
             let snapshot = self.read_state()?;
             // The scheduler's candidate list can outlive an uninstall, rollback,
             // preference change, or newer refresh. Validate only after owning
@@ -562,9 +590,25 @@ impl Manager {
                 Ok(Some((remote, revision)))
             })(
             );
+            // Activation errors, including a cancellation won between preparation
+            // and the atomic commit gate, use the same terminal reporting path.
+            let outcome = outcome.and_then(|prepared| match prepared {
+                Some((remote, revision)) => self
+                    .activate_prepared(&entry, remote, revision, mode)
+                    .map(Some),
+                None => {
+                    crate::install_jobs::begin_commit()?;
+                    Ok(None)
+                }
+            });
+            let was_cancelled = _job.job.finish();
+            let outcome = if was_cancelled {
+                Err(crate::install_jobs::CANCELLED.into())
+            } else {
+                outcome
+            };
             match outcome {
-                Ok(Some((remote, revision))) => {
-                    let activated = self.activate_prepared(&entry, remote, revision, mode)?;
+                Ok(Some(activated)) => {
                     if activated && !snapshot.installed.contains_key(id) {
                         self.progress(
                             id,
@@ -589,6 +633,14 @@ impl Manager {
                     self.progress(id, "complete", "No automatic update is needed.", 100);
                 }
                 Err(error) => {
+                    if was_cancelled {
+                        let _lock = self.write_lock()?;
+                        let mut state = self.read_state()?;
+                        state.add_activity(Some(id), "cancelled", format!("{} installation cancelled before activation. The existing version and settings were kept.", entry.name));
+                        self.save(&state)?;
+                        self.progress(id, "cancelled", crate::install_jobs::CANCELLED, 0);
+                        return Err(crate::install_jobs::CANCELLED.into());
+                    }
                     let _lock = self.write_lock()?;
                     let mut state = self.read_state()?;
                     state.errors.insert(id.into(), error.clone());
@@ -620,6 +672,13 @@ impl Manager {
         if !mode.applicable(&state, entry.id) {
             return Ok(false);
         }
+        crate::install_jobs::begin_commit()?;
+        self.progress(
+            entry.id,
+            "activating",
+            "Activating the verified MCP revision...",
+            94,
+        );
         state.latest.insert(entry.id.into(), remote);
         if let Some(revision) = revision {
             let previous = state.installed.get(entry.id).map(|i| i.current.clone());
@@ -653,9 +712,9 @@ impl Manager {
         if snapshot.installed.get(e.id).map(|i| &i.current.commit) == Some(&remote.commit) {
             self.progress(
                 e.id,
-                "complete",
+                "verifying",
                 "Already on the latest verified revision.",
-                100,
+                90,
             );
             return Ok(None);
         }
@@ -696,7 +755,18 @@ impl Manager {
                     self.progress(e.id, "downloading", &message, percent);
                 },
             )?;
+            let source_sha256 = io::sha256(&archive);
+            let _lane = crate::install_jobs::heavy_lane(&self.root, || {
+                self.progress(
+                    e.id,
+                    "waiting",
+                    "Source downloaded. Waiting for a shared installation worker...",
+                    24,
+                )
+            })?;
             io::extract_zip(&archive, &stage, true, 256 * 1024 * 1024)?;
+            drop(archive);
+            crate::install_jobs::check()?;
             let manifest_path = stage.join("xim3k-hub.json");
             let manifest: Manifest = if manifest_path.exists() {
                 let data = fs::read(&manifest_path).map_err(|e| e.to_string())?;
@@ -763,9 +833,19 @@ impl Manager {
                 )?;
                 install
                     .arg(manager)
-                    .args(["install", "--frozen-lockfile", "--prod=false"]);
+                    .args([
+                        "install",
+                        "--frozen-lockfile",
+                        "--prod=false",
+                        "--prefer-offline",
+                        "--network-concurrency=8",
+                        "--child-concurrency=2",
+                    ])
+                    .arg("--store-dir")
+                    .arg(self.root.join("cache/pnpm"));
             }
             runtime::with_node_path(&mut install, &runtime)?;
+            crate::install_jobs::configure_cache(&mut install)?;
             install
                 .current_dir(&stage)
                 .env_remove("NODE_ENV")
@@ -779,6 +859,7 @@ impl Manager {
                 .current_dir(&stage)
                 .env_remove("NODE_ENV");
             runtime::with_node_path(&mut build, &runtime)?;
+            crate::install_jobs::configure_cache(&mut build)?;
             io::run_process(build, Duration::from_secs(600))?;
             self.progress(
                 e.id,
@@ -795,7 +876,7 @@ impl Manager {
                 installed_at: timestamp(),
                 tool_count,
                 node_path: runtime.node()?.to_string_lossy().into(),
-                source_sha256: io::sha256(&archive),
+                source_sha256,
                 manifest,
             };
             let destination = packages.join(&remote.commit);
@@ -1376,6 +1457,7 @@ mod tests {
             root: root.to_path_buf(),
             client: io::http_client().unwrap(),
             busy: Default::default(),
+            install_jobs: Default::default(),
             runtime: Default::default(),
             reporter: Default::default(),
         }
@@ -1393,6 +1475,108 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cancelled_install_reports_terminal_state_preserves_previous_config_and_allows_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let mut state = State::default();
+        state.installed.insert(
+            "reddit".into(),
+            Installation {
+                current: fixture_revision("reddit", 'a'),
+                previous: Some(fixture_revision("reddit", 'b')),
+                blocked_commit: None,
+            },
+        );
+        manager.save(&state).unwrap();
+        manager
+            .save_config(
+                "reddit",
+                BTreeMap::from([("REDDIT_CLIENT_ID".into(), "fixture-preserved".into())]),
+            )
+            .unwrap();
+        let config = manager.get_config("reddit").unwrap();
+        let retained = manager.read_state().unwrap().installed["reddit"].clone();
+        let registry = manager.install_jobs.clone();
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let events = observed.clone();
+        manager.set_reporter(Arc::new(move |progress| {
+            if progress.stage == "checking" {
+                assert!(
+                    registry
+                        .cancel("reddit", progress.operation_id.as_deref().unwrap())
+                        .unwrap()
+                        .accepted
+                );
+            }
+            events.lock().unwrap().push(progress);
+        }));
+        assert_eq!(
+            manager.install("reddit").unwrap_err(),
+            crate::install_jobs::CANCELLED
+        );
+        let after = manager.read_state().unwrap();
+        assert_eq!(
+            serde_json::to_value(&after.installed["reddit"]).unwrap(),
+            serde_json::to_value(retained).unwrap()
+        );
+        assert_eq!(manager.get_config("reddit").unwrap(), config);
+        assert!(!after.errors.contains_key("reddit"));
+        assert_eq!(after.activity.first().unwrap().kind, "cancelled");
+        let events = observed.lock().unwrap();
+        assert_eq!(events.last().unwrap().stage, "cancelled");
+        assert!(!events.last().unwrap().cancellable);
+        assert!(!events.iter().any(|event| event.stage == "complete"));
+        assert!(manager.dashboard().unwrap().busy.is_empty());
+        assert!(manager.install_jobs.view("reddit").is_none());
+        assert!(manager.busy_guard("reddit").is_ok());
+    }
+    #[test]
+    fn cancellation_after_preparation_prevents_activation_and_shared_cache_deletion() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let mut state = State::default();
+        state.installed.insert(
+            "reddit".into(),
+            Installation {
+                current: fixture_revision("reddit", 'a'),
+                previous: None,
+                blocked_commit: None,
+            },
+        );
+        manager.save(&state).unwrap();
+        let state_bytes = fs::read(directory.path().join("state.json")).unwrap();
+        let shared = directory.path().join("cache/npm/peer-entry");
+        fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        fs::write(&shared, b"peer").unwrap();
+        let guard = manager
+            .install_jobs
+            .begin("reddit", directory.path())
+            .unwrap();
+        manager
+            .cancel_install("reddit", &guard.job.operation_id)
+            .unwrap();
+        let revision = fixture_revision("reddit", 'c');
+        assert_eq!(
+            manager
+                .activate_prepared(
+                    &catalog::entry("reddit").unwrap(),
+                    RemoteRevision {
+                        commit: revision.commit.clone(),
+                        etag: None
+                    },
+                    Some(revision),
+                    InstallMode::Explicit
+                )
+                .unwrap_err(),
+            crate::install_jobs::CANCELLED
+        );
+        assert_eq!(
+            fs::read(directory.path().join("state.json")).unwrap(),
+            state_bytes
+        );
+        assert_eq!(fs::read(shared).unwrap(), b"peer");
+    }
     #[test]
     fn app_update_leases_refuse_live_current_and_retained_sessions_and_release_cleanly() {
         let directory = tempfile::tempdir().unwrap();
@@ -1673,7 +1857,10 @@ mod tests {
         assert!(separate_process.busy_guard("reddit").is_err());
         assert_eq!(manager.dashboard().unwrap().busy.len(), 3);
         drop(reddit);
-        assert_eq!(manager.dashboard().unwrap().busy, ["elhacker", "catalog"]);
+        assert_eq!(
+            serde_json::to_value(manager.dashboard().unwrap().busy).unwrap(),
+            serde_json::json!(["elhacker", "catalog"])
+        );
         assert!(separate_process.busy_guard("reddit").is_ok());
         drop(elhacker);
         drop(catalog);
@@ -1823,6 +2010,7 @@ mod tests {
             root: directory.path().to_path_buf(),
             client: io::http_client().unwrap(),
             busy: Default::default(),
+            install_jobs: Default::default(),
             runtime: Arc::new(Mutex::new(RuntimeInfo {
                 ready: true,
                 node_version: Some("v24.1.0".into()),
@@ -1855,6 +2043,7 @@ mod tests {
             root: directory.path().to_path_buf(),
             client: io::http_client().unwrap(),
             busy: Default::default(),
+            install_jobs: Default::default(),
             runtime: Default::default(),
             reporter: Default::default(),
         };
@@ -1981,6 +2170,7 @@ mod tests {
             root: root.path().to_path_buf(),
             client: io::http_client().unwrap(),
             busy: Default::default(),
+            install_jobs: Default::default(),
             runtime: Default::default(),
             reporter: Default::default(),
         };

@@ -138,11 +138,11 @@ pub fn launch_command(
 }
 struct ChildGuard {
     child: Child,
-    _job: io::ProcessJob,
+    job: Option<io::ProcessJob>,
 }
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        io::kill_tree(self.child.id());
+        drop(self.job.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -153,12 +153,17 @@ fn receive(
     deadline: Instant,
 ) -> Result<Value, String> {
     loop {
+        crate::install_jobs::check()?;
         let remaining = deadline
             .checked_duration_since(Instant::now())
             .ok_or("MCP handshake timed out. The previous version remains active.")?;
-        let line = rx.recv_timeout(remaining).map_err(|_| {
-            "MCP handshake timed out or the process closed its output.".to_string()
-        })??;
+        let line = match rx.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(line) => line?,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(_) => {
+                return Err("MCP handshake timed out or the process closed its output.".into())
+            }
+        };
         if line.len() > 2 * 1024 * 1024 {
             return Err("MCP protocol response exceeds the size limit.".into());
         }
@@ -180,13 +185,51 @@ fn receive(
         }
     }
 }
-fn send(writer: &mut impl Write, value: Value) -> Result<(), String> {
-    serde_json::to_writer(&mut *writer, &value).map_err(|e| e.to_string())?;
-    writer
-        .write_all(b"\n")
-        .and_then(|_| writer.flush())
-        .map_err(|e| e.to_string())
+/// Keep pipe writes out of the cancellation/deadline polling thread. A peer
+/// that stops reading stdin must not trap an install inside Write::write_all.
+struct ProtocolWriter(mpsc::Sender<(Value, mpsc::Sender<Result<(), String>>)>);
+impl ProtocolWriter {
+    fn new(mut writer: impl Write + Send + 'static) -> Self {
+        let (tx, rx) = mpsc::channel::<(Value, mpsc::Sender<Result<(), String>>)>();
+        thread::spawn(move || {
+            for (value, acknowledgement) in rx {
+                let result = serde_json::to_writer(&mut writer, &value)
+                    .map_err(|_| "The MCP health request could not be written.".to_string())
+                    .and_then(|()| {
+                        writer
+                            .write_all(b"\n")
+                            .and_then(|()| writer.flush())
+                            .map_err(|_| "The MCP closed its health input.".to_string())
+                    });
+                let failed = result.is_err();
+                let _ = acknowledgement.send(result);
+                if failed {
+                    break;
+                }
+            }
+        });
+        Self(tx)
+    }
+    fn send(&self, value: Value, deadline: Instant) -> Result<(), String> {
+        crate::install_jobs::check()?;
+        let (tx, rx) = mpsc::channel();
+        self.0
+            .send((value, tx))
+            .map_err(|_| "The MCP health input is unavailable.")?;
+        loop {
+            crate::install_jobs::check()?;
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or("MCP handshake timed out. The previous version remains active.")?;
+            match rx.recv_timeout(remaining.min(Duration::from_millis(40))) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => return Err("The MCP closed its health input.".into()),
+            }
+        }
+    }
 }
+
 pub fn probe(
     root: &Path,
     entry: &CatalogEntry,
@@ -195,6 +238,7 @@ pub fn probe(
     node: &Path,
     user: &BTreeMap<String, String>,
 ) -> Result<usize, String> {
+    crate::install_jobs::check()?;
     let mut cmd = launch_command(root, entry, manifest, revision, node, user)?;
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -212,9 +256,9 @@ pub fn probe(
     };
     let mut child = ChildGuard {
         child: process,
-        _job: job,
+        job: Some(job),
     };
-    let mut stdin = child.child.stdin.take().ok_or("MCP input unavailable")?;
+    let stdin = ProtocolWriter::new(child.child.stdin.take().ok_or("MCP input unavailable")?);
     let stdout = child.child.stdout.take().ok_or("MCP output unavailable")?;
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -236,9 +280,9 @@ pub fn probe(
         }
     });
     let deadline = Instant::now() + Duration::from_secs(45);
-    send(
-        &mut stdin,
+    stdin.send(
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"xim3k-hub-health","version":env!("CARGO_PKG_VERSION")}}}),
+        deadline,
     )?;
     let initialized = receive(&rx, 1, deadline)?;
     if initialized
@@ -249,9 +293,9 @@ pub fn probe(
     {
         return Err("MCP initialize result does not advertise protocol capabilities.".into());
     }
-    send(
-        &mut stdin,
+    stdin.send(
         json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        deadline,
     )?;
     let mut count = 0usize;
     let mut cursor = None;
@@ -262,9 +306,9 @@ pub fn probe(
             .as_ref()
             .map(|c| json!({"cursor":c}))
             .unwrap_or_else(|| json!({}));
-        send(
-            &mut stdin,
+        stdin.send(
             json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":params}),
+            deadline,
         )?;
         let result = receive(&rx, id, deadline)?;
         let tools = result
@@ -308,6 +352,52 @@ pub fn probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stalled_health_input_can_be_cancelled_and_has_a_deadline() {
+        for cancel in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let jobs = crate::install_jobs::InstallJobs::default();
+            let registry = jobs.clone();
+            let directory = root.path().to_owned();
+            let (tx, rx) = mpsc::channel();
+            let worker = thread::spawn(move || {
+                let guard = registry.begin("reddit", &directory).unwrap();
+                let mut cmd = io::command("node");
+                cmd.args(["-e", "process.stdin.pause();setInterval(()=>{},1000)"])
+                    .stdin(Stdio::piped());
+                let child = cmd.spawn().unwrap();
+                let job = io::ProcessJob::attach(&child).unwrap();
+                let mut child = ChildGuard {
+                    child,
+                    job: Some(job),
+                };
+                let writer = ProtocolWriter::new(child.child.stdin.take().unwrap());
+                tx.send(guard.job.operation_id.clone()).unwrap();
+                let timeout = if cancel {
+                    Duration::from_secs(30)
+                } else {
+                    Duration::from_millis(200)
+                };
+                writer.send(
+                    json!({"large": "x".repeat(4 * 1024 * 1024)}),
+                    Instant::now() + timeout,
+                )
+            });
+            let token = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            let started = Instant::now();
+            if cancel {
+                thread::sleep(Duration::from_millis(100));
+                jobs.cancel("reddit", &token).unwrap();
+            }
+            let error = worker.join().unwrap().unwrap_err();
+            if cancel {
+                assert_eq!(error, crate::install_jobs::CANCELLED);
+            } else {
+                assert!(error.contains("timed out"));
+            }
+            assert!(started.elapsed() < Duration::from_secs(3));
+        }
+    }
     #[test]
     fn durable_paths_cannot_traverse_into_versions() {
         let root = tempfile::tempdir().unwrap();

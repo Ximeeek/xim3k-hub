@@ -177,6 +177,7 @@ pub fn ensure(
         if target.exists() {
             return Err("A managed runtime already exists but is unusable. Inspect diagnostics before removing it.".into());
         }
+        crate::install_jobs::check()?;
         fs::rename(&staged, &target)
             .map_err(|e| format!("Could not activate Node runtime: {e}"))?;
         inspect(
@@ -196,10 +197,11 @@ pub fn ensure(
 }
 fn extract_tar(bytes: &[u8], destination: &Path) -> Result<(), String> {
     let decoder = flate2::read::GzDecoder::new(bytes);
-    let mut archive = tar::Archive::new(decoder);
+    let mut archive = tar::Archive::new(io::CancellableRead(decoder));
     let mut total = 0u64;
     let mut count = 0usize;
     for item in archive.entries().map_err(|e| e.to_string())? {
+        crate::install_jobs::check()?;
         let mut item = item.map_err(|e| e.to_string())?;
         count += 1;
         if count > 50000 {
@@ -263,24 +265,44 @@ pub fn package_manager(
     if let Some(entry) = pnpm_entry(&directory, version) {
         return Ok(entry);
     }
-    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-    let mut cmd = command(runtime.node()?);
-    cmd.arg(runtime.npm()?)
-        .args([
-            "install",
-            "--no-audit",
-            "--no-fund",
-            "--ignore-scripts",
-            "--save-exact",
-            "--package-lock=false",
-            "--prefix",
-        ])
-        .arg(&directory)
-        .arg(format!("pnpm@{version}"));
-    with_node_path(&mut cmd, runtime)?;
-    io::run_process(cmd, Duration::from_secs(240))?;
-    pnpm_entry(&directory, version)
-        .ok_or("The pinned pnpm package did not provide a supported JavaScript entrypoint.".into())
+    let staging = root
+        .join("runtime")
+        .join(format!(".pnpm-stage-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+    let result = (|| {
+        let mut cmd = command(runtime.node()?);
+        cmd.arg(runtime.npm()?)
+            .args([
+                "install",
+                "--no-audit",
+                "--no-fund",
+                "--ignore-scripts",
+                "--save-exact",
+                "--package-lock=false",
+                "--prefix",
+            ])
+            .arg(&staging)
+            .arg(format!("pnpm@{version}"));
+        with_node_path(&mut cmd, runtime)?;
+        crate::install_jobs::configure_cache(&mut cmd)?;
+        io::run_process(cmd, Duration::from_secs(240))?;
+        crate::install_jobs::check()?;
+        pnpm_entry(&staging, version)
+            .ok_or("The pinned pnpm package did not provide a supported JavaScript entrypoint.")?;
+        if directory.exists() {
+            // Never merge a half-provisioned manager into a verified one. Keep
+            // an unexpected old directory explicit rather than deleting it.
+            return Err("The pinned package-manager directory already exists but could not be verified. It was kept unchanged.".into());
+        }
+        fs::rename(&staging, &directory)
+            .map_err(|_| "The verified package manager could not be activated.")?;
+        pnpm_entry(&directory, version)
+            .ok_or("The pinned package manager entrypoint is unavailable.".into())
+    })();
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result
 }
 fn pnpm_entry(directory: &Path, version: &str) -> Option<PathBuf> {
     let package = directory.join("node_modules/pnpm");

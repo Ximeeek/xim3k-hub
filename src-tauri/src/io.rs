@@ -11,6 +11,157 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub struct HttpBytes {
+    pub status: u16,
+    pub headers: reqwest::header::HeaderMap,
+    pub bytes: Vec<u8>,
+}
+
+fn async_http_client() -> Result<reqwest::Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::Client, String>> =
+        std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent(concat!(
+                    "xim3k-hub/",
+                    env!("CARGO_PKG_VERSION"),
+                    " (github.com/Ximeeek)"
+                ))
+                .connect_timeout(Duration::from_secs(20))
+                .timeout(Duration::from_secs(180))
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    if attempt.previous().len() >= 5 {
+                        attempt.error("Too many redirects")
+                    } else if attempt.url().scheme() != "https"
+                        || !matches!(
+                            attempt.url().host_str(),
+                            Some(
+                                "api.github.com"
+                                    | "github.com"
+                                    | "codeload.github.com"
+                                    | "nodejs.org"
+                            )
+                        )
+                    {
+                        attempt.error("Unexpected download redirect")
+                    } else {
+                        attempt.follow()
+                    }
+                }))
+                .build()
+                .map_err(|_| "The installation download client could not be prepared.".into())
+        })
+        .clone()
+}
+
+async fn cancellable<F: std::future::Future>(
+    future: F,
+    job: &crate::install_jobs::Job,
+) -> Result<F::Output, String> {
+    let mut future = Box::pin(future);
+    loop {
+        job.check()?;
+        if let Ok(value) = tokio::time::timeout(Duration::from_millis(40), future.as_mut()).await {
+            job.check()?;
+            return Ok(value);
+        }
+    }
+}
+
+async fn request_async(
+    client: reqwest::Client,
+    url: &str,
+    headers: reqwest::header::HeaderMap,
+    max: u64,
+    job: &crate::install_jobs::Job,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<HttpBytes, String> {
+    let mut response = cancellable(client.get(url).headers(headers).send(), job)
+        .await?
+        .map_err(|_| {
+            "The download source could not be reached. Retry when your connection is ready."
+        })?;
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    if !(200..300).contains(&status) {
+        job.check()?;
+        // Callers inspect status/headers only for errors and cache hits. Never
+        // wait for an irrelevant or stalled upstream error response body.
+        return Ok(HttpBytes {
+            status,
+            headers,
+            bytes: Vec::new(),
+        });
+    }
+    let total = response.content_length();
+    if total.unwrap_or(0) > max {
+        return Err("Download exceeds the size limit.".into());
+    }
+    let mut bytes = Vec::new();
+    let mut last_report = Instant::now();
+    progress(0, total);
+    while let Some(chunk) = cancellable(response.chunk(), job)
+        .await?
+        .map_err(|_| "The download was interrupted. The current MCP version is preserved.")?
+    {
+        if (bytes.len() as u64).saturating_add(chunk.len() as u64) > max {
+            return Err("Download exceeds the size limit.".into());
+        }
+        bytes.extend_from_slice(&chunk);
+        if last_report.elapsed() >= Duration::from_millis(150) {
+            progress(bytes.len() as u64, total);
+            last_report = Instant::now();
+        }
+    }
+    job.check()?;
+    progress(bytes.len() as u64, total);
+    Ok(HttpBytes {
+        status,
+        headers,
+        bytes,
+    })
+}
+
+pub fn request_bytes(
+    client: &Client,
+    url: &str,
+    headers: reqwest::header::HeaderMap,
+    max: u64,
+) -> Result<HttpBytes, String> {
+    if let Some(job) = crate::install_jobs::current() {
+        return tauri::async_runtime::block_on(request_async(
+            async_http_client()?,
+            url,
+            headers,
+            max,
+            &job,
+            |_, _| {},
+        ));
+    }
+    let mut response = client
+        .get(url)
+        .headers(headers)
+        .send()
+        .map_err(|_| "The download source could not be reached.")?;
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let mut bytes = Vec::new();
+    response
+        .by_ref()
+        .take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "The download was interrupted.")?;
+    if bytes.len() as u64 > max {
+        return Err("Download exceeds the size limit.".into());
+    }
+    Ok(HttpBytes {
+        status,
+        headers,
+        bytes,
+    })
+}
+
 pub fn http_client() -> Result<Client, String> {
     Client::builder()
         .user_agent(concat!(
@@ -46,6 +197,20 @@ pub fn download_with_progress(
     max: u64,
     progress: impl FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, String> {
+    if let Some(job) = crate::install_jobs::current() {
+        let response = tauri::async_runtime::block_on(request_async(
+            async_http_client()?,
+            url,
+            Default::default(),
+            max,
+            &job,
+            progress,
+        ))?;
+        if !(200..300).contains(&response.status) {
+            return Err(match response.status { 403 | 429 => "Download source rate limit reached. Wait before checking again; the current installation is preserved.".into(), other => format!("Download source returned HTTP {other}.") });
+        }
+        return Ok(response.bytes);
+    }
     let response = client
         .get(url)
         .send()
@@ -136,6 +301,7 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 pub fn run_process(mut cmd: Command, timeout: Duration) -> Result<String, String> {
+    crate::install_jobs::check()?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -188,13 +354,26 @@ pub fn run_process(mut cmd: Command, timeout: Duration) -> Result<String, String
     }
     let started = Instant::now();
     let status = loop {
+        if let Err(error) = crate::install_jobs::check() {
+            // Closing this owned job kills its descendants; no user AI process
+            // is selected by image name or an externally supplied PID.
+            drop(job);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
-            Err(e) => return Err(e.to_string()),
+            Err(e) => {
+                drop(job);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.to_string());
+            }
         }
         if started.elapsed() > timeout {
-            kill_tree(child.id());
+            drop(job);
             let _ = child.kill();
             let _ = child.wait();
             return Err(
@@ -281,20 +460,7 @@ impl Drop for ProcessJob {
         }
     }
 }
-pub fn kill_tree(pid: u32) {
-    #[cfg(windows)]
-    {
-        let _ = command("taskkill.exe")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = pid;
-    }
-}
+
 fn safe_zip_component(value: &str) -> bool {
     if value.is_empty()
         || value == "."
@@ -334,6 +500,15 @@ fn safe_zip_component(value: &str) -> bool {
             | "LPT9"
     )
 }
+/// Bound cancellation latency inside a large compressed archive entry as well
+/// as between files. Filesystem writes themselves retain the OS's semantics.
+pub struct CancellableRead<R>(pub R);
+impl<R: Read> Read for CancellableRead<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        crate::install_jobs::check().map_err(std::io::Error::other)?;
+        self.0.read(buffer)
+    }
+}
 pub fn extract_zip(
     bytes: &[u8],
     destination: &Path,
@@ -348,6 +523,7 @@ pub fn extract_zip(
     let mut total = 0u64;
     let mut root = None;
     for i in 0..archive.len() {
+        crate::install_jobs::check()?;
         let file = archive.by_index(i).map_err(|e| e.to_string())?;
         if file
             .unix_mode()
@@ -392,8 +568,8 @@ pub fn extract_zip(
             .create_new(true)
             .open(&target)
             .map_err(|e| format!("Archive contains duplicate or invalid path: {e}"))?;
-        let written =
-            std::io::copy(&mut file.take(max_size + 1), &mut output).map_err(|e| e.to_string())?;
+        let written = std::io::copy(&mut CancellableRead(file.take(max_size + 1)), &mut output)
+            .map_err(|e| e.to_string())?;
         if written > max_size {
             return Err("Archive entry exceeds size limit.".into());
         }
@@ -444,6 +620,7 @@ pub fn locked_file_wait(path: &Path, exclusive: bool, timeout: Duration) -> Resu
         .map_err(|e| e.to_string())?;
     let started = Instant::now();
     loop {
+        crate::install_jobs::check()?;
         let result = if exclusive {
             fs2::FileExt::try_lock_exclusive(&file)
         } else {
@@ -470,6 +647,194 @@ pub fn locked_file_wait(path: &Path, exclusive: bool, timeout: Duration) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn local_http_stall(
+        body: bool,
+    ) -> (
+        String,
+        mpsc::Receiver<()>,
+        mpsc::Sender<()>,
+        thread::JoinHandle<()>,
+    ) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = [0; 8192];
+            let _ = stream.read(&mut request).unwrap();
+            if body {
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\nx")
+                    .unwrap();
+            }
+            ready_tx.send(()).unwrap();
+            let _ = stop_rx.recv_timeout(Duration::from_secs(10));
+        });
+        (url, ready_rx, stop_tx, server)
+    }
+    #[test]
+    fn cancellation_interrupts_stalled_headers_and_body_without_waiting_for_timeout() {
+        for body in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let jobs = crate::install_jobs::InstallJobs::default();
+            let guard = jobs.begin("reddit", root.path()).unwrap();
+            let (url, ready, stop, server) = local_http_stall(body);
+            let job = guard.job.clone();
+            let download = thread::spawn(move || {
+                tauri::async_runtime::block_on(request_async(
+                    reqwest::Client::new(),
+                    &url,
+                    Default::default(),
+                    1024,
+                    &job,
+                    |_, _| {},
+                ))
+            });
+            ready.recv_timeout(Duration::from_secs(3)).unwrap();
+            let started = Instant::now();
+            assert!(
+                jobs.cancel("reddit", &guard.job.operation_id)
+                    .unwrap()
+                    .accepted
+            );
+            assert_eq!(
+                download.join().unwrap().err().unwrap(),
+                crate::install_jobs::CANCELLED
+            );
+            assert!(started.elapsed() < Duration::from_secs(2));
+            stop.send(()).unwrap();
+            server.join().unwrap();
+        }
+    }
+    #[test]
+    fn parallel_http_transfers_continue_when_one_generation_is_cancelled() {
+        let root = tempfile::tempdir().unwrap();
+        let jobs = crate::install_jobs::InstallJobs::default();
+        let blocked = jobs.begin("reddit", root.path()).unwrap();
+        let peer = jobs.begin("elhacker", root.path()).unwrap();
+        let lane_a = crate::install_jobs::heavy_lane(root.path(), || {}).unwrap();
+        let lane_b = crate::install_jobs::heavy_lane(root.path(), || {}).unwrap();
+        let (url, ready, stop, server) = local_http_stall(true);
+        let job = blocked.job.clone();
+        let transfer = thread::spawn(move || {
+            tauri::async_runtime::block_on(request_async(
+                reqwest::Client::new(),
+                &url,
+                Default::default(),
+                1024,
+                &job,
+                |_, _| {},
+            ))
+        });
+        ready.recv_timeout(Duration::from_secs(3)).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let peer_server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0; 8192];
+            assert!(stream.read(&mut buffer).unwrap() > 0);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npeer")
+                .unwrap();
+        });
+        assert!(
+            jobs.cancel("reddit", &blocked.job.operation_id)
+                .unwrap()
+                .accepted
+        );
+        let result = tauri::async_runtime::block_on(request_async(
+            reqwest::Client::new(),
+            &url,
+            Default::default(),
+            1024,
+            &peer.job,
+            |_, _| {},
+        ))
+        .unwrap();
+        assert_eq!(result.bytes, b"peer");
+        assert_eq!(
+            transfer.join().unwrap().err().unwrap(),
+            crate::install_jobs::CANCELLED
+        );
+        assert!(peer.job.check().is_ok());
+        stop.send(()).unwrap();
+        server.join().unwrap();
+        peer_server.join().unwrap();
+        drop((lane_a, lane_b));
+    }
+    #[test]
+    fn cancellation_while_waiting_for_shared_runtime_lock_preserves_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("runtime/setup.lock");
+        let owner = locked_file(&path, true).unwrap();
+        let jobs = crate::install_jobs::InstallJobs::default();
+        let registry = jobs.clone();
+        let directory = root.path().to_owned();
+        let lock = path.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let guard = registry.begin("reddit", &directory).unwrap();
+            tx.send(guard.job.operation_id.clone()).unwrap();
+            locked_file_wait(&lock, true, Duration::from_secs(60))
+        });
+        let token = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        jobs.cancel("reddit", &token).unwrap();
+        assert_eq!(
+            worker.join().unwrap().unwrap_err(),
+            crate::install_jobs::CANCELLED
+        );
+        assert!(locked_file(&path, true).is_err());
+        drop(owner);
+        assert!(locked_file(&path, true).is_ok());
+    }
+    #[test]
+    fn cancelling_owned_process_reaps_descendants_and_leaves_peer_running() {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("child-ready");
+        let script = root.path().join("owned.cjs");
+        fs::write(&script, "require('node:child_process').spawn(process.execPath,['-e',`require('fs').writeFileSync(process.argv[1],'ready'); setInterval(()=>require('fs').appendFileSync(process.argv[1],'.'),30)`,process.argv[2]],{stdio:'inherit'});setInterval(()=>{},1000);").unwrap();
+        let mut peer = command("node")
+            .args(["-e", "setInterval(()=>{},1000)"])
+            .spawn()
+            .unwrap();
+        let peer_job = ProcessJob::attach(&peer).unwrap();
+        let jobs = crate::install_jobs::InstallJobs::default();
+        let registry = jobs.clone();
+        let directory = root.path().to_owned();
+        let file = marker.clone();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let guard = registry.begin("reddit", &directory).unwrap();
+            tx.send(guard.job.operation_id.clone()).unwrap();
+            let mut node = command("node");
+            node.arg(script).arg(file);
+            run_process(node, Duration::from_secs(60))
+        });
+        let token = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(marker.exists());
+        let started = Instant::now();
+        jobs.cancel("reddit", &token).unwrap();
+        assert_eq!(
+            worker.join().unwrap().unwrap_err(),
+            crate::install_jobs::CANCELLED
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+        let after = fs::read(&marker).unwrap();
+        thread::sleep(Duration::from_millis(160));
+        assert_eq!(fs::read(&marker).unwrap(), after);
+        assert!(peer.try_wait().unwrap().is_none());
+        drop(peer_job);
+        let _ = peer.kill();
+        peer.wait().unwrap();
+    }
     #[test]
     fn streamed_download_reports_actual_bytes_and_enforces_size_limit() {
         let mut reports = Vec::new();

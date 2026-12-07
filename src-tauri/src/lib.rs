@@ -5,6 +5,7 @@ mod client_registry;
 mod client_runtime;
 mod clients;
 mod health;
+mod install_jobs;
 mod io;
 mod manager;
 mod mcp_usage;
@@ -61,6 +62,16 @@ async fn refresh_catalog(manager: tauri::State<'_, Manager>) -> Result<Dashboard
 async fn install_mcp(id: String, manager: tauri::State<'_, Manager>) -> Result<Dashboard, String> {
     let manager = manager.inner().clone();
     blocking(move || manager.install(&id)).await
+}
+#[tauri::command(rename_all = "camelCase")]
+async fn cancel_mcp_install(
+    id: String,
+    operation_id: String,
+    manager: tauri::State<'_, Manager>,
+) -> Result<install_jobs::CancelResult, String> {
+    // Cancellation must remain available while the original blocking command
+    // owns the application-operation lease and installation worker.
+    manager.cancel_install(&id, &operation_id)
 }
 #[tauri::command]
 async fn update_mcp(id: String, manager: tauri::State<'_, Manager>) -> Result<Dashboard, String> {
@@ -208,6 +219,7 @@ pub fn run() {
             get_dashboard,
             refresh_catalog,
             install_mcp,
+            cancel_mcp_install,
             update_mcp,
             rollback_mcp,
             uninstall_mcp,
