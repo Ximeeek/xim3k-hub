@@ -14,7 +14,7 @@ The [Windows build workflow](https://github.com/Ximeeek/xim3k-hub/actions/workfl
 
 ## MCP compatibility pull requests
 
-Each PR contains exactly four additive files: `xim3k-hub.json`, `HUB-COMPATIBILITY.md`, `scripts/check-hub-compatibility.mjs`, and `.github/workflows/hub-compatibility.yml`.
+Every PR adds four compatibility files: `xim3k-hub.json`, `HUB-COMPATIBILITY.md`, `scripts/check-hub-compatibility.mjs`, and `.github/workflows/hub-compatibility.yml`. The Reddit PR additionally formats two existing audit documents to satisfy its repository's format gate; no runtime behavior changes.
 
 | Repository | Pull request | Compatibility commit |
 | --- | --- | --- |
@@ -22,8 +22,10 @@ Each PR contains exactly four additive files: `xim3k-hub.json`, `HUB-COMPATIBILI
 | elhacker | [#4](https://github.com/Ximeeek/elhacker-mcp/pull/4) | `39795a2e932001a3b357ffb12db7053a45e9c1c8` |
 | bugbounty.forum | [#1](https://github.com/Ximeeek/bugbounty-forum-mcp/pull/1) | `129588d3aad0e9d6fd1c19bb5515b65856d07387` |
 | UnknownCheats | [#1](https://github.com/Ximeeek/unknowcheats-mcp/pull/1) | `91d332d34100e9e64fa54209699b0fd351e4574c` |
-| Reddit | [#1](https://github.com/Ximeeek/reddit-hacking-mcp/pull/1) | `30ffb8b0e8e2e64efe07696aaaf6a6f5cccf3e59` |
+| Reddit | [#1](https://github.com/Ximeeek/reddit-hacking-mcp/pull/1) | `997093f1e02195a3d0a32e3e8b2d6b6db847aadf` |
 
 The PRs are open for review; they have not been merged. Their Checks tabs report the contract matrix and existing project checks. The hub already supports the current `main` revisions through its explicit legacy recipes, so installation does not depend on merging the metadata PRs.
+
+The initial remote checks passed for Underc0de (9 jobs), elhacker (9), bugbounty.forum (8), and UnknownCheats (12). Reddit's four Hub contract jobs also passed, but its existing format gate reported the new validator and two audit documents. Formatting was corrected in follow-up commit `997093f1e02195a3d0a32e3e8b2d6b6db847aadf`; the scoped formatting check and a fresh local MCP discovery probe passed. GitHub runs the full matrix again for that commit.
 
 Publication preserved the five, five and two earlier unpublished local commits in Underc0de, elhacker and bugbounty.forum respectively. Those commits were not included in the compatibility branches. Original local branches, user documents and runtime source were left in place; no history was rewritten or force-pushed.

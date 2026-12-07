@@ -55,14 +55,14 @@ One attempted native Windows automation helper reported a missing native pipe. T
 
 ## Repository changes
 
-Each of the five existing MCP projects receives only these additive compatibility files:
+Each of the five existing MCP projects receives these additive compatibility files:
 
 - `xim3k-hub.json`
 - `HUB-COMPATIBILITY.md`
 - `scripts/check-hub-compatibility.mjs`
 - `.github/workflows/hub-compatibility.yml`
 
-No existing MCP source, transport behavior or dependency lockfile was modified. Existing unrelated Reddit documents remain untouched. The four compatibility files have been committed on isolated branches based on each repository's GitHub `main` and published as five pull requests. Earlier local commits and working branches were preserved. See [the publication record](PUBLICATION.md) for the exact commits and PRs. Current GitHub revisions without a manifest work through the hub's explicit legacy recipes; merging the compatibility PRs enables the manifest contract and CI checks on `main`.
+No existing MCP runtime source, transport behavior or dependency lockfile was modified. The Reddit PR also formats two existing audit documents because the repository's format gate rejected them; their content is preserved. Its new validator was formatted using the same project configuration and passed the SDK discovery probe again. The seven unrelated untracked Reddit documents remain untouched. Compatibility changes have been committed on isolated branches based on each repository's GitHub `main` and published as five pull requests. Earlier local commits and working branches were preserved. See [the publication record](PUBLICATION.md) for the exact commits and PRs. Current GitHub revisions without a manifest work through the hub's explicit legacy recipes; merging the compatibility PRs enables the manifest contract and CI checks on `main`.
 
 ## Boundaries
 
