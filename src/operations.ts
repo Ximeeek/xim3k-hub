@@ -20,6 +20,8 @@ const stages: Record<string, string> = {
   verifying: "Verifying…",
   testing: "Verifying…",
   activating: "Activating…",
+  connecting: "Connecting AI…",
+  "client-sync-warning": "Review AI clients…",
   removing: "Uninstalling…",
   rollback: "Restoring…",
 };

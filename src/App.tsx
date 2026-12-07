@@ -204,6 +204,7 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [operations, setOperations] = useState<Record<string, McpAction>>({});
   const activeOperations = useRef(new Set<string>());
+  const connectionWarnings = useRef(new Set<string>());
   const dashboardRequest = useRef(0);
   const [progress, setProgress] = useState<Record<string, Progress>>({});
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(
@@ -248,6 +249,7 @@ export default function App() {
     void getDashboard();
     if (!native) return;
     const subscription = listen<Progress>("hub:progress", (e) => {
+      if (e.payload.stage === "client-sync-warning") connectionWarnings.current.add(e.payload.id);
       setProgress((p) => ({ ...p, [e.payload.id]: e.payload }));
       if (["complete", "done", "error", "failed"].includes(e.payload.stage))
         void getDashboard();
@@ -291,6 +293,7 @@ export default function App() {
     }
     if (isBusy(dashboard, id) || !beginOperation(activeOperations.current, id))
       return;
+    connectionWarnings.current.delete(id);
     setOperations((p) => ({ ...p, [id]: action }));
     setProgress((p) => ({
       ...p,
@@ -302,7 +305,8 @@ export default function App() {
       const syncEvents = result.activity.filter((event) =>
         event.mcpId === id && !previousEvents.has(event.id) &&
         ["client-sync", "client-sync-error"].includes(event.kind || ""));
-      const syncProblem = syncEvents.some((event) => event.kind === "client-sync-error");
+      const syncProblem = connectionWarnings.current.has(id) ||
+        syncEvents.some((event) => event.kind === "client-sync-error");
       setProgress((current) => ({
         ...current,
         [id]: { id, stage: "confirmed", message: "Operation completed", percent: 100 },
@@ -329,6 +333,7 @@ export default function App() {
       await getDashboard();
     } finally {
       activeOperations.current.delete(id);
+      connectionWarnings.current.delete(id);
       setOperations((p) => {
         const next = { ...p };
         delete next[id];
@@ -902,7 +907,7 @@ export default function App() {
                 : "Desktop features are available in the Tauri app."}
             </span>
             <span>
-              xim3k hub <span className="status-version">v0.3.0</span>
+              xim3k hub <span className="status-version">v0.4.0</span>
             </span>
           </footer>
         </main>
@@ -1695,7 +1700,7 @@ function Settings({
         </div>
         <div className="setting-row compact">
           <span>Hub version</span>
-          <strong>0.3.0</strong>
+          <strong>0.4.0</strong>
         </div>
         <button
           className="button light diagnostics-button"

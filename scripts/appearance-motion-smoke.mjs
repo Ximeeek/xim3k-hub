@@ -8,6 +8,7 @@ import { chromium } from "playwright-core";
 import { privateScreenshot, publicReport } from "./privacy.mjs";
 
 const executable = path.resolve(process.argv[2] || "artifacts/current-test/xim3k-hub.exe");
+const operationsOnly = process.argv.includes("--operations-only");
 const version = JSON.parse(await readFile("package.json", "utf8")).version;
 const screenshots = path.resolve(`artifacts/screenshots-v${version}`);
 await mkdir(screenshots, { recursive: true });
@@ -42,7 +43,8 @@ const env = { ...process.env, XIM3K_HUB_DATA_DIR: dataRoot, XIM3K_HUB_CLIENTS_RO
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const report = {
   testedAt: new Date().toISOString(), version, isolated: true,
-  seedInstallationsCopied: true, realNetworkInstallation: "elhacker", checks: [], pageErrors: [],
+  seedInstallationsCopied: true, realNetworkInstallation: "elhacker", operationsOnly,
+  checks: [], pageErrors: [],
 };
 function cli(args, timeout = 60_000) {
   return new Promise((resolve, reject) => {
@@ -72,7 +74,7 @@ await new Promise((resolve) => listener.close(resolve));
 const child = spawn(executable, [], {
   env: { ...env, WEBVIEW2_USER_DATA_FOLDER: path.join(root, "WebView"),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1` },
-  windowsHide: true, stdio: "ignore",
+  windowsHide: false, stdio: "ignore",
 });
 let browser;
 async function check(name, run) {
@@ -91,24 +93,31 @@ try {
     await pause(200);
   }
   assert.ok(page, "The real packaged app must expose a WebView");
+  await page.bringToFront();
   page.setDefaultTimeout(12_000);
   page.on("pageerror", (error) => report.pageErrors.push(error.message));
   const source = (id) => page.locator(`.mcp-card[data-mcp-id="${id}"]`);
   const settings = () => page.getByRole("button", { name: "Settings", exact: true }).click();
   const discover = () => page.getByRole("button", { name: "Discover", exact: true }).click();
+  const capture = async (name) => {
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await pause(260); // Capture the resting state, not a halfway navigation fade.
+    await privateScreenshot(page, { path: path.join(screenshots, name), fullPage: true });
+  };
   await page.locator(".mcp-card").first().waitFor();
 
+  if (!operationsOnly) {
   await check("black/light theme switches immediately and survives reload", async () => {
     assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
     const dark = await page.locator("body").evaluate((entry) => getComputedStyle(entry).backgroundColor);
     assert.ok(/^rgb\((?:[0-2]?\d), (?:[0-2]?\d), (?:[0-2]?\d)\)$/.test(dark), dark);
-    await privateScreenshot(page, { path: path.join(screenshots, "01-black-collection.png"), fullPage: true });
+    await capture("01-black-collection.png");
     await page.getByRole("button", { name: "Switch to light theme", exact: true }).click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
     await page.reload();
     await page.locator(".mcp-card").first().waitFor();
     assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
-    await privateScreenshot(page, { path: path.join(screenshots, "02-light-collection.png"), fullPage: true });
+    await capture("02-light-collection.png");
     await page.getByRole("button", { name: "Switch to black theme", exact: true }).click();
   });
 
@@ -132,24 +141,31 @@ try {
     await page.waitForFunction(() => document.documentElement.dataset.motion === "reduced");
     await page.getByLabel("Animations", { exact: true }).selectOption("full");
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await privateScreenshot(page, { path: path.join(screenshots, "03-appearance-settings.png"), fullPage: true });
+    await capture("03-appearance-settings.png");
     await discover();
   });
+  } else {
+    // Resume only the failed operation checks on the unchanged binary. The two
+    // completed appearance checks remain in the preserved first-session report.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+  }
 
   await check("a real install rotates its spinner and keeps its progress highlight moving between reports", async () => {
     await source("elhacker").getByRole("button", { name: "Install", exact: true }).click();
     const glyph = source("elhacker").locator(".busy-glyph");
     const sheen = source("elhacker").locator(".progress-sheen");
     await glyph.waitFor();
+    await page.bringToFront();
+    await pause(250);
     const a = await glyph.evaluate((e) => getComputedStyle(e).transform);
     const c = await sheen.evaluate((e) => getComputedStyle(e).transform);
-    await pause(150);
+    await pause(250);
     assert.notEqual(await glyph.evaluate((e) => getComputedStyle(e).transform), a);
     assert.notEqual(await sheen.evaluate((e) => getComputedStyle(e).transform), c);
     const bar = source("elhacker").getByRole("progressbar");
     const now = await bar.getAttribute("aria-valuenow");
     if (now !== null) assert.ok(Number(now) < 100);
-    await privateScreenshot(page, { path: path.join(screenshots, "04-live-install-motion.png"), fullPage: true });
+    await capture("04-live-install-motion.png");
     await source("elhacker").getByRole("button", { name: "Connect", exact: true }).waitFor({ timeout: 600_000 });
   });
 
@@ -164,11 +180,12 @@ try {
     assert.equal(await readFile(codexConfig, "utf8"), allInstalled);
     await page.getByRole("button", { name: "AI clients", exact: true }).click();
     await page.locator('[data-client-id="codex"]').waitFor();
-    await privateScreenshot(page, { path: path.join(screenshots, "05-automatic-client-sync.png"), fullPage: true });
+    await capture("05-automatic-client-sync.png");
   });
 
   await check("all local source-logo image assets decode without browser errors", async () => {
     await discover();
+    assert.equal(await page.locator(".source-logo img").count(), 2);
     const failures = await page.locator(".source-logo img").evaluateAll(async (images) => {
       const failed = [];
       for (const image of images) {

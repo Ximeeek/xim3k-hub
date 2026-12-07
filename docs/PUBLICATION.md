@@ -1,5 +1,21 @@
 # GitHub publication
 
+## v0.4.0 — black/light appearance and automatic new-MCP connections
+
+[Release v0.4.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.4.0)
+packages saved black/light appearance, Full/Reduced/System motion preferences,
+visible section transitions and loading indicators, smoothly measured progress,
+original source artwork, and automatic additive registration of new MCPs in
+previously connected AI clients. Client restarts or new sessions may still be
+required to reload settings.
+
+Implementation is split into `431e07a` (palette and artwork), `4cbe791` (appearance
+and motion), and `6f17a69` (automatic client additions), followed by release
+integration and evidence. See [v0.4.0 validation](V0.4.0-VALIDATION.md),
+[automatic client synchronization](AUTOMATIC-CLIENT-SYNC.md), and
+[source artwork provenance](SOURCE-ARTWORK.md). The release preserves the existing
+configuration backups, collision handling, guarded Undo and privacy gates.
+
 ## v0.3.0 — stable setup and parallel installations
 
 [Release v0.3.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.3.0) packages the matching custom title bar, the Hacking filter, coordinated parallel MCP installation, visible uninstall controls and stable automatic client setup. The code is split into three commits: `b0c5f6e` for installation/lifecycle, `14e7a98` for incremental connections and `47a981b` for the window/frontend controls. Documentation and final presentation verification are a separate follow-up.
