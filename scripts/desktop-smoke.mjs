@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import assert from "node:assert/strict";
+import { publicReport } from "./privacy.mjs";
 
 const executable = process.argv[2];
 if (!executable) throw new Error("Pass the compiled xim3k-hub executable.");
@@ -316,6 +317,6 @@ try {
   evidence.finishedAt = new Date().toISOString();
   await writeFile(
     `artifacts/desktop-smoke${managedRuntime ? "-managed" : ""}.json`,
-    JSON.stringify(evidence, null, 2) + "\n",
+    JSON.stringify(publicReport(evidence), null, 2) + "\n",
   );
 }

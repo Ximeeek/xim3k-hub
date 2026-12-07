@@ -186,14 +186,7 @@ pub fn run_process(mut cmd: Command, timeout: Duration) -> Result<String, String
     let text = String::from_utf8_lossy(&bytes).to_string();
     if !status.success() {
         return Err(format!(
-            "Installation process failed ({status}). {}",
-            text.chars()
-                .rev()
-                .take(4000)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect::<String>()
+            "Installation process failed ({status}). Process output is withheld because it can contain credentials or private paths. The current version is preserved."
         ));
     }
     Ok(text)
@@ -410,6 +403,15 @@ pub fn locked_file(path: &Path, exclusive: bool) -> Result<File, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_process_never_exposes_stdout_or_stderr() {
+        let mut node = command("node");
+        node.args(["-e", "console.log('private-stdout-canary'); console.error('private-stderr-canary'); process.exit(7);"]);
+        let error = run_process(node, Duration::from_secs(10)).unwrap_err();
+        assert!(error.contains("failed"));
+        assert!(error.contains("withheld"));
+        assert!(!error.contains("canary"));
+    }
     #[test]
     fn atomic_replaces_existing() {
         let d = tempfile::tempdir().unwrap();

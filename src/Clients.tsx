@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ClientMark } from "./ClientMark";
+import { displayLocalPath } from "./privacy";
 import {
   AlertCircle,
   ArrowDownToLine,
@@ -10,6 +11,8 @@ import {
   ChevronDown,
   Code2,
   Copy,
+  Eye,
+  EyeOff,
   FileJson,
   FolderOpen,
   Info,
@@ -145,7 +148,7 @@ function ClientCard({
         <div className="ai-client-details" id={detailsId}>
           <div className="ai-config-location">
             <span>{client.format} · User configuration</span>
-            <code>{client.configPath}</code>
+            <code>{displayLocalPath(client.configPath)}</code>
           </div>
           {client.problem && (
             <div className="ai-inline-problem" role="alert">
@@ -192,7 +195,7 @@ function ClientCard({
           </p>
           {client.evidence.length > 0 && (
             <p className="ai-detection-evidence">
-              Detected from {client.evidence.join(" · ")}
+              Detected from {displayLocalPath(client.evidence.join(" · "))}
             </p>
           )}
           <div className="ai-detail-actions">
@@ -596,6 +599,7 @@ function ManualSetup({
   const [value, setValue] = useState("");
   const [loading, setLoading] = useState(Boolean(installed.length) && native);
   const [copied, setCopied] = useState(false);
+  const [showLocalPaths, setShowLocalPaths] = useState(false);
   const [error, setError] = useState("");
   const [format, setFormat] = useState<"json" | "toml" | "vscode">("json");
   useEffect(() => {
@@ -631,8 +635,9 @@ function ManualSetup({
       setCopied(true);
       setTimeout(() => setCopied(false), 2200);
     } catch {
+      setShowLocalPaths(true);
       notify(
-        "Clipboard access is unavailable. Select the configuration and copy it manually.",
+        "Full paths are now visible. Select the configuration and copy it manually.",
         true,
       );
     }
@@ -669,7 +674,8 @@ function ManualSetup({
     <div className="ai-manual-setup">
       <p className="ai-manual-description">
         Use a custom location or another MCP client. Merge these entries into
-        your existing configuration and keep its other settings.
+        your existing configuration and keep its other settings. Account names
+        are hidden in this preview. Copy and export include full launch paths.
       </p>
       <div className="export-formats" aria-label="Configuration format">
         <button
@@ -706,6 +712,14 @@ function ManualSetup({
         <span>
           {installed.length} {installed.length === 1 ? "server" : "servers"}
         </span>
+        <button
+          className="ai-text-button"
+          aria-pressed={showLocalPaths}
+          onClick={() => setShowLocalPaths((shown) => !shown)}
+        >
+          {showLocalPaths ? <EyeOff size={13} /> : <Eye size={13} />}
+          {showLocalPaths ? "Hide local paths" : "Show local paths"}
+        </button>
       </div>
       {loading ? (
         <div className="loading-state">
@@ -720,7 +734,7 @@ function ManualSetup({
       ) : (
         <pre className="config-code" tabIndex={0}>
           <code>
-            {displayValue ||
+            {(showLocalPaths ? displayValue : displayLocalPath(displayValue)) ||
               "Open the desktop app to export your installed MCPs."}
           </code>
         </pre>

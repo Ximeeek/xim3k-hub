@@ -1,8 +1,10 @@
 /** Native Tauri UI checks. All writable client configs live in an isolated fixture home. */
 import { spawn } from "node:child_process";
+import { createServer } from "node:net";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 import path from "node:path";
+import { publicReport, privateScreenshot } from "./privacy.mjs";
 import { chromium } from "playwright-core";
 
 const executable = path.resolve(
@@ -14,7 +16,8 @@ const dataRoot = path.resolve(
 );
 await mkdir(".test-data", { recursive: true });
 const root = await mkdtemp(path.resolve(".test-data/client-ui-"));
-const screenshots = path.resolve("artifacts/screenshots-v0.2.0");
+const appVersion = JSON.parse(await readFile("package.json", "utf8")).version;
+const screenshots = path.resolve(`artifacts/screenshots-v${appVersion}`);
 await mkdir(screenshots, { recursive: true });
 const fixtureFiles = [
   [
@@ -39,6 +42,10 @@ const report = {
   checks: [],
   pageErrors: [],
 };
+const listener = createServer();
+await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+const debuggingPort = listener.address().port;
+await new Promise((resolve) => listener.close(resolve));
 const child = spawn(executable, [], {
   env: {
     ...process.env,
@@ -46,7 +53,7 @@ const child = spawn(executable, [], {
     XIM3K_HUB_CLIENTS_ROOT: root,
     WEBVIEW2_USER_DATA_FOLDER: path.join(root, "WebViewProfile"),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
-      "--remote-debugging-port=9335 --remote-debugging-address=127.0.0.1",
+      `--remote-debugging-port=${debuggingPort} --remote-debugging-address=127.0.0.1`,
   },
   windowsHide: true,
   stdio: "ignore",
@@ -62,7 +69,7 @@ async function check(name, task) {
 try {
   for (let attempt = 0; attempt < 40; attempt++) {
     try {
-      browser = await chromium.connectOverCDP("http://127.0.0.1:9335", {
+      browser = await chromium.connectOverCDP(`http://127.0.0.1:${debuggingPort}`, {
         timeout: 800,
       });
       break;
@@ -71,10 +78,13 @@ try {
       await pause(250);
     }
   }
-  const page = browser
-    .contexts()
-    .flatMap((context) => context.pages())
-    .find((page) => page.url().startsWith("http://tauri.localhost/"));
+  let page;
+  for (let attempt = 0; attempt < 40; attempt++) {
+    page = browser.contexts().flatMap((context) => context.pages())
+      .find((candidate) => candidate.url().startsWith("http://tauri.localhost/"));
+    if (page) break;
+    await pause(200);
+  }
   assert.ok(page, "Expected the real packaged Tauri WebView");
   report.url = page.url();
   page.setDefaultTimeout(8000);
@@ -117,9 +127,11 @@ try {
       await codex
         .getByRole("button", { name: "Undo last connection" })
         .waitFor();
+      assert.ok(!(await codex.innerText()).includes(root));
+      assert.match(await codex.locator(".ai-config-location code").innerText(), /%USERPROFILE%/);
       await codex.scrollIntoViewIfNeeded();
       await page.locator(".toast").waitFor({ state: "hidden", timeout: 9000 });
-      await page.screenshot({
+      await privateScreenshot(page, {
         path: path.join(screenshots, "02-connected-with-undo-test-config.png"),
         fullPage: true,
       });
@@ -218,7 +230,7 @@ try {
         "xim3k-reddit",
       ]);
       await page.locator(".toast").waitFor({ state: "hidden", timeout: 9000 });
-      await page.screenshot({
+      await privateScreenshot(page, {
         path: path.join(screenshots, "03-single-mcp-connect-test-config.png"),
       });
       await dialog
@@ -254,11 +266,17 @@ try {
         ).length,
         5,
       );
+      assert.ok(!(await page.locator("pre").innerText()).includes(process.cwd()));
+      await page.getByRole("button", { name: "Show local paths", exact: true }).click();
+      const original = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke("get_client_config", {}));
+      assert.equal(await page.locator("pre").innerText(), original);
+      await page.getByRole("button", { name: "Hide local paths", exact: true }).click();
+      assert.ok(!(await page.locator("pre").innerText()).includes(process.cwd()));
       await page.getByRole("button", { name: /Codex.*TOML/ }).click();
       assert.match(await page.locator("pre").innerText(), /\[mcp_servers\./);
       await page.locator(".toast").waitFor({ state: "hidden", timeout: 9000 });
       await page.evaluate(() => window.scrollTo(0, 0));
-      await page.screenshot({
+      await privateScreenshot(page, {
         path: path.join(screenshots, "04-manual-codex-setup.png"),
       });
       await page.getByRole("button", { name: /VS Code \(legacy\)/ }).click();
@@ -291,6 +309,20 @@ try {
       await session.detach();
     },
   );
+  await check("copyable diagnostics exclude local filesystem locations", async () => {
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("button", { name: /View diagnostics/ }).click();
+    const dialog = page.getByRole("dialog");
+    const text = await dialog.locator("pre").innerText();
+    const diagnostics = JSON.parse(text);
+    assert.equal(diagnostics.pathsRedacted, true);
+    assert.equal(diagnostics.secretsIncluded, false);
+    assert.ok(!("dataDirectory" in diagnostics));
+    assert.ok(!("path" in diagnostics.runtime));
+    assert.ok(!text.includes(root));
+    assert.ok(!text.includes(dataRoot));
+    await dialog.getByRole("button", { name: "Close dialog", exact: true }).click();
+  });
   assert.deepEqual(report.pageErrors, []);
   report.passed = true;
 } catch (error) {
@@ -303,6 +335,6 @@ try {
   child.kill();
   await writeFile(
     "artifacts/client-connections-webview.json",
-    JSON.stringify(report, null, 2) + "\n",
+    JSON.stringify(publicReport(report), null, 2) + "\n",
   );
 }

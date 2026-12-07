@@ -2,6 +2,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, writeFile, access } from "node:fs/promises";
 import path from "node:path";
+import { publicReport } from "./privacy.mjs";
 import assert from "node:assert/strict";
 
 const executable = path.resolve(
@@ -316,6 +317,6 @@ try {
   await mkdir("artifacts", { recursive: true });
   await writeFile(
     "artifacts/client-connections-smoke.json",
-    JSON.stringify(report, null, 2) + "\n",
+    JSON.stringify(publicReport(report), null, 2) + "\n",
   );
 }

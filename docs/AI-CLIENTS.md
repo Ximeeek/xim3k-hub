@@ -60,6 +60,8 @@ The first release's MCP launch/update behavior remains the same. No five-source 
 
 ## Developer verification
 
+Since v0.2.2, client details and the manual configuration preview hide ordinary user-home account names. **Copy configuration** and **Export** intentionally retain the real local executable/data paths so that launchers continue to work. **Show local paths** reveals the exact preview for manual selection; hide it before sharing a screenshot. Shareable diagnostics exclude absolute locations and saved settings. Do not publish a client configuration export: it is local connection information, not a support report. See [PRIVACY-AUDIT.md](PRIVACY-AUDIT.md).
+
 `client_config.rs` tests pure source-preserving parsing and merging. `client_registry.rs` tests path/override precedence and isolated detection. `clients.rs` tests actual filesystem writes, encrypted backup, guarded Undo, conflicts, read-only/hard-link refusal, competing writers, partial replacement failure, restrictive DACLs and NTFS streams.
 
 ```powershell

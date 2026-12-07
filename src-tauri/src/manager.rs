@@ -216,11 +216,23 @@ impl Manager {
         if bytes.len() > 4 * 1024 * 1024 {
             return Err("Saved hub state exceeds its size limit.".into());
         }
-        let state: State = serde_json::from_slice(&bytes).map_err(|e| {
+        let mut state: State = serde_json::from_slice(&bytes).map_err(|e| {
             format!("Saved hub state is damaged; no installations have been changed. {e}")
         })?;
         if state.schema_version != 1 {
             return Err("Saved hub state requires a newer hub.".into());
+        }
+        // Older hubs persisted arbitrary package-manager output in errors and
+        // activity. Suppress it on read; the next normal save removes it on disk.
+        for message in state.errors.values_mut().chain(
+            state
+                .activity
+                .iter_mut()
+                .map(|activity| &mut activity.message),
+        ) {
+            if message.contains("Installation process failed (") {
+                *message = "An installation process failed. Its output is withheld for privacy. Retry using the current hub.".into();
+            }
         }
         Ok(state)
     }
@@ -853,9 +865,24 @@ impl Manager {
     }
     pub fn diagnostics(&self) -> Result<Value, String> {
         let state = self.read_state()?;
-        Ok(
-            json!({"hubVersion":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,"dataDirectory":self.root,"runtime":self.runtime.lock().map_err(|_|"Runtime lock failed")?.clone(),"installedCount":state.installed.len(),"catalogOwner":"Ximeeek","updateSource":"GitHub main commits; exact revision downloads","secretsIncluded":false}),
-        )
+        let runtime = self.runtime.lock().map_err(|_| "Runtime lock failed")?;
+        // This allowlist is also the clipboard/export surface. Never serialize
+        // storage, executable paths, configuration, activity, or child output.
+        Ok(json!({
+            "hubVersion": env!("CARGO_PKG_VERSION"),
+            "platform": std::env::consts::OS,
+            "architecture": std::env::consts::ARCH,
+            "runtime": {
+                "ready": runtime.ready,
+                "nodeVersion": runtime.node_version,
+                "managed": runtime.managed
+            },
+            "installedCount": state.installed.len(),
+            "catalogOwner": "Ximeeek",
+            "updateSource": "GitHub main commits; exact revision downloads",
+            "secretsIncluded": false,
+            "pathsRedacted": true
+        }))
     }
     pub fn auto_cycle(&self) {
         self.cleanup();
@@ -942,6 +969,62 @@ pub fn open_external(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn diagnostics_excludes_paths_settings_and_error_content() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = Manager {
+            root: directory.path().to_path_buf(),
+            client: io::http_client().unwrap(),
+            busy: Default::default(),
+            runtime: Arc::new(Mutex::new(RuntimeInfo {
+                ready: true,
+                node_version: Some("v24.1.0".into()),
+                path: Some("private-executable-location".into()),
+                npm_cli: Some("private-package-manager-location".into()),
+                managed: true,
+            })),
+            reporter: Default::default(),
+        };
+        let mut state = State::default();
+        state
+            .errors
+            .insert("reddit".into(), "private-saved-credential".into());
+        state.add_activity(None, "error", "private-activity-content".into());
+        manager.save(&state).unwrap();
+        let value = manager.diagnostics().unwrap();
+        let text = value.to_string();
+        assert!(!text.contains("private-"));
+        assert!(!text.contains(&directory.path().to_string_lossy().to_string()));
+        assert!(value.get("dataDirectory").is_none());
+        assert!(value["runtime"].get("path").is_none());
+        assert_eq!(value["pathsRedacted"], true);
+        assert_eq!(value["runtime"]["nodeVersion"], "v24.1.0");
+    }
+
+    #[test]
+    fn legacy_process_output_is_not_returned_or_resaved() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = Manager {
+            root: directory.path().to_path_buf(),
+            client: io::http_client().unwrap(),
+            busy: Default::default(),
+            runtime: Default::default(),
+            reporter: Default::default(),
+        };
+        let raw = "Installation process failed (exit code: 1). private-old-output";
+        let mut state = State::default();
+        state.errors.insert("reddit".into(), raw.into());
+        state.add_activity(None, "error", raw.into());
+        manager.save(&state).unwrap();
+        let clean = manager.read_state().unwrap();
+        assert!(!serde_json::to_string(&clean)
+            .unwrap()
+            .contains("private-old-output"));
+        manager.save(&clean).unwrap();
+        assert!(!fs::read_to_string(directory.path().join("state.json"))
+            .unwrap()
+            .contains("private-old-output"));
+    }
     #[test]
     fn auto_update_enabled_by_default() {
         assert!(State::default().preferences.auto_update);

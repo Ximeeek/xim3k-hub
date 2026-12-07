@@ -1,6 +1,7 @@
 /** Attach only to a deliberately launched test instance's WebView2 CDP port. */
 import { createRequire } from "node:module";
 import { mkdir, writeFile } from "node:fs/promises";
+import { publicReport, privateScreenshot } from "./privacy.mjs";
 import assert from "node:assert/strict";
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 const browser = await chromium.connectOverCDP(
@@ -76,7 +77,7 @@ try {
         .getByRole("button", { name: "Save configuration", exact: true })
         .isEnabled(),
     );
-    await page.screenshot({ path: "artifacts/desktop-configuration.png" });
+    await privateScreenshot(page, { path: "artifacts/desktop-configuration.png" });
     await dialog.getByRole("button", { name: "Close dialog" }).click();
   });
   await check("stable JSON and Codex TOML connection exports", async () => {
@@ -99,7 +100,7 @@ try {
     await dialog.getByRole("button", { name: /Codex/ }).click();
     assert.match(await dialog.locator("pre").innerText(), /\[mcp_servers\./);
     assert.match(await dialog.locator("pre").innerText(), /--mcp/);
-    await page.screenshot({ path: "artifacts/desktop-connect.png" });
+    await privateScreenshot(page, { path: "artifacts/desktop-connect.png" });
     await dialog.getByRole("button", { name: "Close dialog" }).click();
   });
   await check("native settings IPC and diagnostics", async () => {
@@ -140,7 +141,7 @@ try {
   });
   await page.getByRole("button", { name: "Discover", exact: true }).click();
   await page.evaluate(() => window.scrollTo(0, 0));
-  await page.screenshot({ path: "artifacts/desktop-catalog.png" });
+  await privateScreenshot(page, { path: "artifacts/desktop-catalog.png" });
   assert.deepEqual(report.pageErrors, []);
   report.passed = true;
 } catch (error) {
@@ -151,7 +152,7 @@ try {
 } finally {
   await writeFile(
     "artifacts/webview-smoke.json",
-    JSON.stringify(report, null, 2) + "\n",
+    JSON.stringify(publicReport(report), null, 2) + "\n",
   );
   await browser.close();
 }

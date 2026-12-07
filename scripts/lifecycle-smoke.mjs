@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdir, writeFile, readFile, access } from "node:fs/promises";
 import { once } from "node:events";
 import path from "node:path";
+import { publicReport } from "./privacy.mjs";
 import assert from "node:assert/strict";
 const executable = path.resolve(
   process.argv[2] ||
@@ -252,6 +253,6 @@ try {
   await mkdir("artifacts", { recursive: true });
   await writeFile(
     "artifacts/lifecycle-smoke.json",
-    JSON.stringify(result, null, 2) + "\n",
+    JSON.stringify(publicReport(result), null, 2) + "\n",
   );
 }

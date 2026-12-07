@@ -13,7 +13,7 @@ Download the [Windows x64 installer from GitHub Releases](https://github.com/Xim
 Use Node.js 22 or newer, Rust stable and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/). On Windows, these include the Visual Studio C++ build tools and WebView2.
 
 ```powershell
-cd 'C:\Users\jakub\Documents\xim3k hub'
+cd 'path\to\xim3k-hub'
 npm ci
 npm run desktop
 ```
@@ -30,12 +30,14 @@ The browser preview supports browsing, search and source details. Installation r
 
 ```powershell
 npm test
+npm run test:privacy
+npm run check:privacy
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml
 npm run desktop:build
 ```
 
-Tauri writes platform bundles to `src-tauri/target/x86_64-pc-windows-msvc/release/bundle`. The Windows build produces an NSIS installer. Run the installed application before copying its client configuration, so the exported command points to its installed location. This first release pins the Windows MSVC target in `.cargo/config.toml` and `rust-toolchain.toml`; a future native macOS/Linux build should use that host's stable toolchain and target.
+Tauri writes platform bundles to `src-tauri/target/x86_64-pc-windows-msvc/release/bundle`. Use `npm run desktop:build` for distribution: its wrapper remaps Rust build paths and rejects account names, private paths and recognized credential formats in the executable. A direct `cargo build` or `tauri build` bypasses this publication gate. Run the installed application before copying its client configuration, so the exported command points to its installed location. This first release pins the Windows MSVC target in `.cargo/config.toml` and `rust-toolchain.toml`; a future native macOS/Linux build should use that host's stable toolchain and target.
 
 The real integration smoke runner uses a separate data directory and downloads the actual allowlisted GitHub source revisions:
 
@@ -75,5 +77,6 @@ The hub application itself is updated through a new desktop build. This release 
 - [AI client connection, backup and recovery](docs/AI-CLIENTS.md)
 - [AI client validation](docs/AI-CLIENT-VALIDATION.md)
 - [Client logo sources and presentation](docs/CLIENT-LOGOS.md)
+- [Privacy audit, corrections and remaining historical exposure](docs/PRIVACY-AUDIT.md)
 
 The application has no hosted account service or analytics. Downloads go directly to GitHub, the Node.js distribution service and the dependency registries used by the five projects. The MCPs continue to use the source transports documented in their own repositories.

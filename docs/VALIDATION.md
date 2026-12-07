@@ -2,7 +2,7 @@
 
 This file records the initial v0.1.0 delivery. For the current v0.2.0 AI-client detection and one-click connection checks, see [AI-CLIENT-VALIDATION.md](AI-CLIENT-VALIDATION.md).
 
-Date: 2026-12-07. Target: Windows x64, Tauri 2, MSVC, WebView2. Project: `C:\Users\jakub\Documents\xim3k hub`.
+Date: 2026-12-07. Target: Windows x64, Tauri 2, MSVC, WebView2. Project: the repository root.
 
 ## Delivered behavior
 

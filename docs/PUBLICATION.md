@@ -1,5 +1,11 @@
 # GitHub publication
 
+## v0.2.2 — privacy corrections
+
+[Release v0.2.2](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.2.2) removes machine-specific Rust source locations from the distributed executable, excludes local paths from shareable diagnostics, redacts account paths in client details and prevents installation output from reaching error/activity exports. The release build and CI now include privacy checks. See [PRIVACY-AUDIT.md](PRIVACY-AUDIT.md) for evidence, tests and limits.
+
+The original v0.1.0, v0.2.0 and v0.2.1 installer assets were withdrawn because they embedded build-account paths. The v0.2.0 screenshot ZIP was also withdrawn. Affected historical reports were redacted, notices were added and checksums regenerated. Earlier version descriptions below are a historical record; they do not indicate that withdrawn assets remain downloadable. Source commits and tags were preserved, so historical Git source still contains the old documentation paths.
+
 ## v0.2.1 — recognizable client artwork
 
 [Release v0.2.1](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.2.1) replaces placeholder client symbols with 13 locally bundled product marks styled for the hub. Cline and Roo use their own marks in editor hosts, and VS Code is visually distinct from Copilot. Source URLs, attribution notices and the scope of validation are recorded in [CLIENT-LOGOS.md](CLIENT-LOGOS.md).

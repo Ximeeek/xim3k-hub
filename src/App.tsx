@@ -49,6 +49,7 @@ import {
 } from "./model";
 import type { Dashboard, Filter, McpView, Page, Progress } from "./model";
 import { Connections } from "./Clients";
+import { displayLocalPath } from "./privacy";
 
 const native = isTauri();
 const accents: Record<string, string> = {
@@ -868,7 +869,7 @@ export default function App() {
                 : "Desktop features are available in the Tauri app."}
             </span>
             <span>
-              xim3k hub <span className="status-version">v0.2.1</span>
+              xim3k hub <span className="status-version">v0.2.2</span>
             </span>
           </footer>
         </main>
@@ -1638,7 +1639,7 @@ function Settings({
           </strong>
         </div>
         {dashboard.runtime.path && (
-          <div className="runtime-path">{dashboard.runtime.path}</div>
+          <div className="runtime-path">{displayLocalPath(dashboard.runtime.path)}</div>
         )}
         <div className="setting-row compact">
           <span>Collection owner</span>
@@ -1646,7 +1647,7 @@ function Settings({
         </div>
         <div className="setting-row compact">
           <span>Hub version</span>
-          <strong>0.2.1</strong>
+          <strong>0.2.2</strong>
         </div>
         <button
           className="button light diagnostics-button"
@@ -1664,7 +1665,7 @@ function Settings({
           onClose={() => setDiagnostics(null)}
         >
           <p className="modal-description">
-            Runtime and storage information for this installation.
+            Runtime information with local paths and saved credentials excluded.
           </p>
           <pre className="config-code" tabIndex={0}>
             <code>{diagnostics}</code>

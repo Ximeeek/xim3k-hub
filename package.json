@@ -1,6 +1,6 @@
 {
   "name": "xim3k-hub",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,10 @@
     "preview": "vite preview --host 127.0.0.1",
     "tauri": "tauri",
     "desktop": "tauri dev",
-    "desktop:build": "tauri build",
+    "desktop:build": "node scripts/desktop-build.mjs",
+    "check:privacy": "node scripts/privacy-check.mjs",
+    "test:privacy": "node --test scripts/privacy.test.mjs",
+    "test:privacy-desktop": "node scripts/privacy-smoke.mjs",
     "test": "vitest run",
     "test:desktop": "node scripts/desktop-smoke.mjs",
     "test:webview": "node scripts/webview-smoke.mjs",
