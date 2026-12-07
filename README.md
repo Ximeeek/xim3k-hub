@@ -1,8 +1,8 @@
 # xim3k hub
 
-A Tauri 2 desktop home for Ximeeek's five MCP research servers. Browse the **Hacking MCPs** collection, install servers locally, connect them to an MCP client and keep their source revisions up to date.
+A Tauri 2 desktop home for Ximeeek's MCP research servers. Browse the **Hacking MCPs** collection, install servers locally, connect them to an MCP client and keep their source revisions up to date.
 
-The initial collection is Underc0de, elhacker, bugbounty.forum, UnknownCheats and Reddit. Only the five allowlisted repositories are installable. Skills are reserved for a later release.
+The initial collection is Underc0de, elhacker, bugbounty.forum, UnknownCheats and Reddit. Only repositories in the hub's curated catalog are installable. Skills are reserved for a later release.
 
 ## Download
 
@@ -51,14 +51,14 @@ Its evidence is written to `artifacts/desktop-smoke.json`. It performs MCP disco
 
 1. Choose **Install** on a source card, or **Install all** for the current collection filter. Different MCPs install concurrently; each card and the transfer panel show its own stage. Shared runtime provisioning is coordinated without serializing the remaining downloads. The hub downloads the exact GitHub commit, installs frozen dependencies and builds the server.
 2. The server must pass MCP initialization and tool discovery before it becomes active.
-3. Open **AI clients**, then choose **Connect** beside a detected client. The hub adds missing installed servers, saves a backup, and leaves existing settings and colliding server names intact. A source card's Connect action limits the connection to that MCP.
+3. Open **AI clients**, then choose **Connect** beside a detected client. The hub adds missing installed servers, saves a backup, and leaves existing settings and colliding server names intact. You can connect before installing any MCP: this enables automatic additions without changing the client's configuration until a server is installed. A source card's Connect action limits the initial connection to that MCP.
 4. Add optional source settings through the server's configuration panel. Browser sessions and optional source services retain their original setup requirements.
 
 Client configuration uses the hub's stable `--mcp <id>` launcher. Future MCP updates change the active revision without requiring a new path in every client. Restart a client connection when you want it to use a newly activated revision; an already running MCP process keeps its original revision.
 
 **Undo last connection** restores the original bytes only while the file still exactly matches the hub's last write. If another application changes it, Undo stops and retains the backup. Windows backups use account-bound DPAPI encryption; temporary configuration files have a restrictive DACL from creation. Manual JSON, Codex TOML, and VS Code editor-managed JSON exports remain available.
 
-Installing another MCP does not replace the earlier connection: open **AI clients** again to add the missing server entries. Automatic setup keeps cards and keyboard focus in place during the write and rescan. An unchanged connection does not rewrite the configuration or discard the previous Undo receipt.
+A successful **Connect** enrolls that client destination for automatic additions when another MCP is installed. Earlier registrations and unrelated settings stay in place; edited or conflicting entries are retained for review. A client can require a restart or new session to load a newly added server. **Disconnect** stops automatic additions for that destination. Automatic setup keeps cards and keyboard focus in place during the write and rescan. An unchanged connection does not rewrite the configuration or discard the previous Undo receipt. See [automatic client synchronization](docs/AUTOMATIC-CLIENT-SYNC.md).
 
 Use a card's **Uninstall** button to remove its downloaded versions. Research data, saved settings and existing AI client registrations are preserved; reinstalling restores the stable launcher connection. Close active MCP sessions first. Automatic updates recheck eligibility under the package lock, so a stale scheduled update cannot reinstall a tool you just removed.
 
@@ -66,15 +66,16 @@ Detection supports documented local configurations for Claude Code CLI/IDE, Clau
 
 ## Updates and compatibility
 
-With automatic updates enabled, the running hub checks the five `main` branches and installs newer commits. Builds take place in separate revision directories. A failed download, build, manifest check or MCP handshake leaves the active version intact. The previous working version remains available for rollback. User configuration and source data are stored separately from installed code.
+With automatic updates enabled, the running hub checks the catalog repositories' `main` branches and installs newer commits. Builds take place in separate revision directories. A failed download, build, manifest check or MCP handshake leaves the active version intact. The previous working version remains available for rollback. User configuration and source data are stored separately from installed code.
 
 Arbitrary future breaking changes cannot be guaranteed compatible. Every MCP project receives a `xim3k-hub.json` manifest, a `HUB-COMPATIBILITY.md` maintenance guide and a CI discovery check. See [the contract](docs/COMPATIBILITY.md) for supported changes and the coordination required for a new runtime or schema. Source changes only reach users after they are published on the tracked GitHub branch.
 
-The hub application itself is updated through a new desktop build. This release implements automatic updates for the five managed MCPs, not a signed self-update service for the desktop binary.
+The hub application has a separate signed updater, available in **Updates** and **Settings**. A higher-version published release is verified before **Restart and update** is offered. A source commit alone is not an application update. See [signed application updates](docs/APP-UPDATES.md) for publishing, trust and platform limits.
 
 ## Project notes
 
 - [Compatibility contract](docs/COMPATIBILITY.md)
+- [Adding and maintaining a compatible MCP](docs/ADDING-MCPS.md)
 - [Design references](docs/DESIGN.md)
 - [Validation evidence](docs/VALIDATION.md)
 - [GitHub publication and compatibility PRs](docs/PUBLICATION.md)
