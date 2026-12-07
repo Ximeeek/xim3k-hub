@@ -38,6 +38,14 @@ pub fn http_client() -> Result<Client, String> {
         .map_err(|e| e.to_string())
 }
 pub fn download(client: &Client, url: &str, max: u64) -> Result<Vec<u8>, String> {
+    download_with_progress(client, url, max, |_, _| {})
+}
+pub fn download_with_progress(
+    client: &Client,
+    url: &str,
+    max: u64,
+    progress: impl FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, String> {
     let response = client
         .get(url)
         .send()
@@ -49,17 +57,40 @@ pub fn download(client: &Client, url: &str, max: u64) -> Result<Vec<u8>, String>
         }
         return Err(format!("Download source returned HTTP {status}."));
     }
-    if response.content_length().unwrap_or(0) > max {
+    let total = response.content_length();
+    if total.unwrap_or(0) > max {
         return Err("Download exceeds the size limit.".into());
     }
+    collect_download(response, max, total, progress)
+}
+fn collect_download(
+    response: impl Read,
+    max: u64,
+    total: Option<u64>,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, String> {
+    let mut response = response.take(max.saturating_add(1));
     let mut body = Vec::new();
-    response
-        .take(max + 1)
-        .read_to_end(&mut body)
-        .map_err(|e| format!("Download interrupted: {e}"))?;
-    if body.len() as u64 > max {
-        return Err("Download exceeds the size limit.".into());
+    let mut buffer = [0u8; 64 * 1024];
+    let mut last_report = Instant::now();
+    progress(0, total);
+    loop {
+        let count = response
+            .read(&mut buffer)
+            .map_err(|e| format!("Download interrupted: {e}"))?;
+        if count == 0 {
+            break;
+        }
+        if body.len() as u64 + count as u64 > max {
+            return Err("Download exceeds the size limit.".into());
+        }
+        body.extend_from_slice(&buffer[..count]);
+        if last_report.elapsed() >= Duration::from_millis(150) {
+            progress(body.len() as u64, total);
+            last_report = Instant::now();
+        }
     }
+    progress(body.len() as u64, total);
     Ok(body)
 }
 pub fn sha256(bytes: &[u8]) -> String {
@@ -400,9 +431,86 @@ pub fn locked_file(path: &Path, exclusive: bool) -> Result<File, String> {
     Ok(file)
 }
 
+/// Wait only for short, serialized metadata commits or shared provisioning.
+/// Package/session locks still use `locked_file` so duplicate operations fail fast.
+pub fn locked_file_wait(path: &Path, exclusive: bool, timeout: Duration) -> Result<File, String> {
+    fs::create_dir_all(path.parent().ok_or("Missing lock parent")?).map_err(|e| e.to_string())?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    loop {
+        let result = if exclusive {
+            fs2::FileExt::try_lock_exclusive(&file)
+        } else {
+            fs2::FileExt::try_lock_shared(&file)
+        };
+        match result {
+            Ok(()) => return Ok(file),
+            Err(error)
+                if error.kind() != std::io::ErrorKind::WouldBlock
+                    && error.raw_os_error() != fs2::lock_contended_error().raw_os_error() =>
+            {
+                return Err(format!("Cannot acquire the hub storage lock: {error}"));
+            }
+            Err(_) if started.elapsed() >= timeout => {
+                return Err(
+                    "Hub storage is still busy. Retry after the current operation finishes.".into(),
+                );
+            }
+            Err(_) => thread::sleep(Duration::from_millis(10)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn streamed_download_reports_actual_bytes_and_enforces_size_limit() {
+        let mut reports = Vec::new();
+        let bytes = collect_download(&b"verified bytes"[..], 100, Some(14), |bytes, total| {
+            reports.push((bytes, total));
+        })
+        .unwrap();
+        assert_eq!(bytes, b"verified bytes");
+        assert_eq!(reports.first(), Some(&(0, Some(14))));
+        assert_eq!(reports.last(), Some(&(14, Some(14))));
+        assert!(collect_download(&b"too many bytes"[..], 3, None, |_, _| {}).is_err());
+    }
+
+    #[test]
+    fn metadata_writer_waits_for_short_commit_then_succeeds() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("metadata.lock");
+        let first = locked_file(&path, true).unwrap();
+        let second_path = path.clone();
+        let ready = Arc::new(std::sync::Barrier::new(2));
+        let thread_ready = ready.clone();
+        let writer = thread::spawn(move || {
+            thread_ready.wait();
+            locked_file_wait(&second_path, true, Duration::from_secs(2))
+        });
+        ready.wait();
+        thread::sleep(Duration::from_millis(30));
+        drop(first);
+        assert!(writer.join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn metadata_lock_wait_has_a_deadline() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("metadata.lock");
+        let _first = locked_file(&path, true).unwrap();
+        let started = Instant::now();
+        assert!(locked_file_wait(&path, true, Duration::from_millis(30)).is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
     #[test]
     fn failed_process_never_exposes_stdout_or_stderr() {
         let mut node = command("node");

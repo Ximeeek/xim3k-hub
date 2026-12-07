@@ -61,7 +61,7 @@ pub struct Installation {
     #[serde(default)]
     pub blocked_commit: Option<String>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct RemoteRevision {
     pub commit: String,
     #[serde(default)]
@@ -147,6 +147,29 @@ pub struct Progress {
     pub percent: Option<u8>,
 }
 type Reporter = Arc<dyn Fn(Progress) + Send + Sync>;
+#[derive(Clone, Copy)]
+enum InstallMode<'a> {
+    Explicit,
+    Automatic(&'a str),
+}
+impl InstallMode<'_> {
+    fn applicable(self, state: &State, id: &str) -> bool {
+        match self {
+            Self::Explicit => true,
+            Self::Automatic(candidate) => {
+                state.preferences.auto_update
+                    && state
+                        .installed
+                        .get(id)
+                        .zip(state.latest.get(id))
+                        .map(|(installation, remote)| {
+                            remote.commit == candidate && should_auto_update(installation, remote)
+                        })
+                        .unwrap_or(false)
+            }
+        }
+    }
+}
 #[derive(Clone)]
 pub struct Manager {
     pub root: PathBuf,
@@ -158,6 +181,7 @@ pub struct Manager {
 struct BusyGuard {
     busy: Arc<Mutex<Vec<String>>>,
     id: String,
+    _operation: fs::File,
 }
 impl Drop for BusyGuard {
     fn drop(&mut self) {
@@ -240,17 +264,29 @@ impl Manager {
         io::atomic_json(&self.root.join("state.json"), state)
     }
     fn write_lock(&self) -> Result<fs::File, String> {
-        io::locked_file(&self.root.join("operation.lock"), true)
+        io::locked_file_wait(
+            &self.root.join("operation.lock"),
+            true,
+            Duration::from_secs(10),
+        )
     }
     fn busy_guard(&self, id: &str) -> Result<BusyGuard, String> {
         let mut busy = self.busy.lock().map_err(|_| "Operation lock failed")?;
-        if !busy.is_empty() {
-            return Err("Another hub operation is already in progress.".into());
+        if busy.iter().any(|current| current == id) {
+            return Err("This MCP already has an operation in progress.".into());
         }
+        let operation = io::locked_file(
+            &self
+                .root
+                .join("locks/operations")
+                .join(format!("{id}.lock")),
+            true,
+        )?;
         busy.push(id.into());
         Ok(BusyGuard {
             busy: self.busy.clone(),
             id: id.into(),
+            _operation: operation,
         })
     }
     pub fn dashboard(&self) -> Result<Dashboard, String> {
@@ -328,24 +364,41 @@ impl Manager {
     pub fn refresh(&self) -> Result<Dashboard, String> {
         {
             let _busy = self.busy_guard("catalog")?;
-            let _lock = self.write_lock()?;
-            let mut state = self.read_state()?;
+            let snapshot = self.read_state()?;
+            let mut results = Vec::new();
             let mut successful = 0;
             for (index, e) in catalog::catalog().iter().enumerate() {
                 self.progress(
-                    e.id,
+                    "catalog",
                     "checking",
                     "Checking GitHub for updates…",
                     (index * 20) as u8,
                 );
-                match self.remote(e, state.latest.get(e.id)) {
+                let result = self.remote(e, snapshot.latest.get(e.id));
+                if result.is_ok() {
+                    successful += 1;
+                }
+                results.push((e.id, result));
+            }
+            // Network requests never own the state lock. Merge against the latest
+            // state so a completed install or settings change cannot be overwritten.
+            let _lock = self.write_lock()?;
+            let mut state = self.read_state()?;
+            for (id, result) in results {
+                match result {
                     Ok(remote) => {
-                        state.latest.insert(e.id.into(), remote);
-                        state.errors.remove(e.id);
-                        successful += 1;
+                        // An install may have resolved a newer revision during
+                        // this scan. Do not replace that result with our snapshot.
+                        if state.latest.get(id) == snapshot.latest.get(id) {
+                            state.latest.insert(id.into(), remote);
+                        }
+                        if state.errors.get(id) == snapshot.errors.get(id) {
+                            state.errors.remove(id);
+                        }
                     }
                     Err(err) => {
-                        state.errors.insert(e.id.into(), err);
+                        // Keep a more specific installation failure if one exists.
+                        state.errors.entry(id.into()).or_insert(err);
                     }
                 }
             }
@@ -358,6 +411,7 @@ impl Manager {
                 format!("Checked {successful} of 5 repositories for updates."),
             );
             self.save(&state)?;
+            self.progress("catalog", "complete", "Update check finished.", 100);
         }
         self.dashboard()
     }
@@ -442,21 +496,56 @@ impl Manager {
             .join(format!("{commit}.lock"))
     }
     pub fn install(&self, id: &str) -> Result<Dashboard, String> {
+        self.install_with_mode(id, InstallMode::Explicit)
+    }
+    fn install_with_mode(&self, id: &str, mode: InstallMode<'_>) -> Result<Dashboard, String> {
         let entry = catalog::entry(id)?;
         {
-            let _busy = self.busy_guard(id)?;
-            let _lock = self.write_lock()?;
-            let mut state = self.read_state()?;
+            let busy = self.busy_guard(id)?;
+            let snapshot = self.read_state()?;
+            // The scheduler's candidate list can outlive an uninstall, rollback,
+            // preference change, or newer refresh. Validate only after owning
+            // the same per-MCP lock used by every lifecycle mutation.
+            if !mode.applicable(&snapshot, id) {
+                drop(busy);
+                return self.dashboard();
+            }
             self.progress(id, "checking", "Resolving the latest source revision…", 3);
-            let outcome = self.install_locked(&entry, &mut state);
+            let outcome: Result<Option<(RemoteRevision, Option<Revision>)>, String> = (|| {
+                let remote = self.remote(&entry, snapshot.latest.get(id))?;
+                if matches!(mode, InstallMode::Automatic(_))
+                    && !snapshot
+                        .installed
+                        .get(id)
+                        .map(|installation| should_auto_update(installation, &remote))
+                        .unwrap_or(false)
+                {
+                    return Ok(None);
+                }
+                let revision = self.prepare_install(&entry, &snapshot, &remote)?;
+                Ok(Some((remote, revision)))
+            })(
+            );
             match outcome {
-                Ok(()) => {
-                    state.errors.remove(id);
-                    self.save(&state)?;
-                    self.prune_versions(&state);
-                    self.progress(id, "complete", "MCP installed and verified.", 100);
+                Ok(Some((remote, revision))) => {
+                    let activated = self.activate_prepared(&entry, remote, revision, mode)?;
+                    self.progress(
+                        id,
+                        "complete",
+                        if activated {
+                            "MCP installed and verified."
+                        } else {
+                            "Automatic update skipped. Your current choices were kept."
+                        },
+                        100,
+                    );
+                }
+                Ok(None) => {
+                    self.progress(id, "complete", "No automatic update is needed.", 100);
                 }
                 Err(error) => {
+                    let _lock = self.write_lock()?;
+                    let mut state = self.read_state()?;
                     state.errors.insert(id.into(), error.clone());
                     state.add_activity(
                         Some(id),
@@ -469,19 +558,61 @@ impl Manager {
                 }
             }
         }
+        self.cleanup();
         self.dashboard()
     }
-    fn install_locked(&self, e: &CatalogEntry, state: &mut State) -> Result<(), String> {
-        let remote = self.remote(e, state.latest.get(e.id))?;
-        state.latest.insert(e.id.into(), remote.clone());
-        if state.installed.get(e.id).map(|i| &i.current.commit) == Some(&remote.commit) {
+    fn activate_prepared(
+        &self,
+        entry: &CatalogEntry,
+        remote: RemoteRevision,
+        revision: Option<Revision>,
+        mode: InstallMode<'_>,
+    ) -> Result<bool, String> {
+        let _lock = self.write_lock()?;
+        let mut state = self.read_state()?;
+        // Preferences can change during a download/build. Recheck inside the
+        // state commit as well, before making an automatic revision active.
+        if !mode.applicable(&state, entry.id) {
+            return Ok(false);
+        }
+        state.latest.insert(entry.id.into(), remote);
+        if let Some(revision) = revision {
+            let previous = state.installed.get(entry.id).map(|i| i.current.clone());
+            state.add_activity(
+                Some(entry.id),
+                "installed",
+                format!(
+                    "{} v{} activated after verifying {} MCP tools.",
+                    entry.name, revision.version, revision.tool_count
+                ),
+            );
+            state.installed.insert(
+                entry.id.into(),
+                Installation {
+                    current: revision,
+                    previous,
+                    blocked_commit: None,
+                },
+            );
+        }
+        state.errors.remove(entry.id);
+        self.save(&state)?;
+        Ok(true)
+    }
+    fn prepare_install(
+        &self,
+        e: &CatalogEntry,
+        snapshot: &State,
+        remote: &RemoteRevision,
+    ) -> Result<Option<Revision>, String> {
+        if snapshot.installed.get(e.id).map(|i| &i.current.commit) == Some(&remote.commit) {
             self.progress(
                 e.id,
                 "complete",
                 "Already on the latest verified revision.",
                 100,
             );
-            return Ok(());
+            return Ok(None);
         }
         let packages = self.root.join("packages").join(e.id);
         fs::create_dir_all(&packages).map_err(|e| e.to_string())?;
@@ -494,13 +625,31 @@ impl Manager {
                 "Downloading the exact GitHub source revision…",
                 12,
             );
-            let archive = io::download(
+            let archive = io::download_with_progress(
                 &self.client,
                 &format!(
                     "https://codeload.github.com/Ximeeek/{}/zip/{}",
                     e.repo, remote.commit
                 ),
                 64 * 1024 * 1024,
+                |received, total| {
+                    let percent = total
+                        .filter(|total| *total > 0)
+                        .map(|total| 12 + ((received.saturating_mul(12) / total).min(12) as u8))
+                        .unwrap_or(12);
+                    let message = match total {
+                        Some(total) => format!(
+                            "Downloading source… {:.1} / {:.1} MB",
+                            received as f64 / 1_048_576.0,
+                            total as f64 / 1_048_576.0
+                        ),
+                        None => format!(
+                            "Downloading source… {:.1} MB",
+                            received as f64 / 1_048_576.0
+                        ),
+                    };
+                    self.progress(e.id, "downloading", &message, percent);
+                },
             )?;
             io::extract_zip(&archive, &stage, true, 256 * 1024 * 1024)?;
             let manifest_path = stage.join("xim3k-hub.json");
@@ -644,24 +793,7 @@ impl Manager {
                     return Err(format!("Final installation verification failed: {error}"));
                 }
             }
-            let previous = state.installed.get(e.id).map(|i| i.current.clone());
-            state.installed.insert(
-                e.id.into(),
-                Installation {
-                    current: revision.clone(),
-                    previous,
-                    blocked_commit: None,
-                },
-            );
-            state.add_activity(
-                Some(e.id),
-                "installed",
-                format!(
-                    "{} v{} activated after verifying {tool_count} MCP tools.",
-                    e.name, revision.version
-                ),
-            );
-            Ok(())
+            Ok(Some(revision))
         })();
         if result.is_err() {
             let _ = fs::remove_dir_all(&stage);
@@ -692,9 +824,8 @@ impl Manager {
         let entry = catalog::entry(id)?;
         {
             let _busy = self.busy_guard(id)?;
-            let _lock = self.write_lock()?;
-            let mut state = self.read_state()?;
-            let mut install = state
+            let snapshot = self.read_state()?;
+            let mut install = snapshot
                 .installed
                 .get(id)
                 .cloned()
@@ -716,16 +847,34 @@ impl Manager {
             install.blocked_commit = Some(install.current.commit.clone());
             install.previous = Some(install.current);
             install.current = previous;
+            let _lock = self.write_lock()?;
+            let mut state = self.read_state()?;
             state.installed.insert(id.into(), install);
             state.errors.remove(id);
             state.add_activity(Some(id),"rollback",format!("{} restored to its previous verified revision. This rejected revision is excluded from automatic updates.",entry.name));
             self.save(&state)?;
-            self.prune_versions(&state);
         }
+        self.cleanup();
         self.dashboard()
     }
-    fn prune_versions(&self, state: &State) {
+    fn prune_versions(&self) {
         for entry in catalog::catalog() {
+            // A prepared revision may not be active yet. Never prune a package
+            // while another thread/process is staging, activating, or removing it.
+            let _operation = match io::locked_file(
+                &self
+                    .root
+                    .join("locks/operations")
+                    .join(format!("{}.lock", entry.id)),
+                true,
+            ) {
+                Ok(operation) => operation,
+                Err(_) => continue,
+            };
+            let state = match self.read_state() {
+                Ok(state) => state,
+                Err(_) => continue,
+            };
             let parent = self.root.join("packages").join(entry.id);
             let files = match fs::read_dir(&parent) {
                 Ok(files) => files,
@@ -765,22 +914,19 @@ impl Manager {
         }
     }
     fn cleanup(&self) {
-        if let Ok(_lock) = self.write_lock() {
-            if let Ok(state) = self.read_state() {
-                self.prune_versions(&state);
-            }
-        }
+        self.prune_versions();
     }
     pub fn uninstall(&self, id: &str) -> Result<Dashboard, String> {
         let entry = catalog::entry(id)?;
         {
             let _busy = self.busy_guard(id)?;
-            let _lock = self.write_lock()?;
-            let mut state = self.read_state()?;
-            if !state.installed.contains_key(id) {
-                return self.dashboard();
-            }
             let packages = self.root.join("packages").join(id);
+            if fs::symlink_metadata(&packages)
+                .map(|metadata| metadata.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                return Err("The package directory is redirected. It was left untouched.".into());
+            }
             let mut held = Vec::new();
             if packages.exists() {
                 for item in fs::read_dir(&packages).map_err(|e| e.to_string())? {
@@ -791,23 +937,32 @@ impl Manager {
                             .and_then(|n| n.to_str())
                             .filter(|c| catalog::valid_commit(c))
                         {
-                            held.push(io::locked_file(&self.usage_path(id, commit), true)?);
+                            held.push(
+                                io::locked_file(&self.usage_path(id, commit), true)
+                                    .map_err(|_| "This MCP is still running. Close its active AI client sessions before uninstalling; no files have been removed.".to_string())?,
+                            );
                         }
                     }
                 }
             }
             // Usage locks are outside packages and remain held through deletion. Launchers recheck the atomic pointer after acquiring one.
-            state.installed.remove(id);
-            state.errors.remove(id);
-            state.add_activity(
-                Some(id),
-                "uninstalled",
-                format!(
-                    "{} removed. Its data and configuration were preserved.",
-                    entry.name
-                ),
-            );
-            self.save(&state)?;
+            {
+                let _lock = self.write_lock()?;
+                let mut state = self.read_state()?;
+                let removed = state.installed.remove(id).is_some();
+                state.errors.remove(id);
+                if removed {
+                    state.add_activity(
+                        Some(id),
+                        "uninstalled",
+                        format!(
+                            "{} uninstalled. Data, settings, and AI client entries were kept; reinstall to use those entries again.",
+                            entry.name
+                        ),
+                    );
+                }
+                self.save(&state)?;
+            }
             if packages.exists() {
                 fs::remove_dir_all(&packages).map_err(|e| {
                     format!("MCP is disconnected, but some package files could not be removed: {e}")
@@ -896,7 +1051,7 @@ impl Manager {
         if !state.preferences.auto_update {
             return;
         }
-        let ids = state
+        let candidates = state
             .installed
             .iter()
             .filter(|(id, i)| {
@@ -906,10 +1061,15 @@ impl Manager {
                     .map(|r| should_auto_update(i, r))
                     .unwrap_or(false)
             })
-            .map(|(id, _)| id.clone())
+            .filter_map(|(id, _)| {
+                state
+                    .latest
+                    .get(id)
+                    .map(|remote| (id.clone(), remote.commit.clone()))
+            })
             .collect::<Vec<_>>();
-        for id in ids {
-            let _ = self.install(&id);
+        for (id, candidate) in candidates {
+            let _ = self.install_with_mode(&id, InstallMode::Automatic(&candidate));
         }
     }
     pub fn launch(&self, id: &str) -> Result<i32, String> {
@@ -969,6 +1129,311 @@ pub fn open_external(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture_manager(root: &Path) -> Manager {
+        Manager {
+            root: root.to_path_buf(),
+            client: io::http_client().unwrap(),
+            busy: Default::default(),
+            runtime: Default::default(),
+            reporter: Default::default(),
+        }
+    }
+
+    fn fixture_revision(id: &str, commit: char) -> Revision {
+        Revision {
+            commit: commit.to_string().repeat(40),
+            version: "1.0.0".into(),
+            installed_at: 1,
+            tool_count: 1,
+            node_path: "node".into(),
+            source_sha256: "0".repeat(64),
+            manifest: catalog::legacy_manifest(&catalog::entry(id).unwrap()),
+        }
+    }
+
+    #[test]
+    fn stale_automatic_candidates_never_reinstall_or_override_newer_choices() {
+        for change in [
+            "uninstall",
+            "disabled",
+            "newer",
+            "rollback",
+            "already-current",
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let manager = fixture_manager(directory.path());
+            let mut state = State::default();
+            state.installed.insert(
+                "reddit".into(),
+                Installation {
+                    current: fixture_revision("reddit", 'a'),
+                    previous: None,
+                    blocked_commit: None,
+                },
+            );
+            let candidate = "b".repeat(40);
+            state.latest.insert(
+                "reddit".into(),
+                RemoteRevision {
+                    commit: candidate.clone(),
+                    etag: None,
+                },
+            );
+            manager.save(&state).unwrap();
+            // The scheduler captured candidate B before these user changes.
+            match change {
+                "uninstall" => {
+                    manager.uninstall("reddit").unwrap();
+                }
+                "disabled" => {
+                    manager
+                        .preferences(Preferences { auto_update: false })
+                        .unwrap();
+                }
+                "newer" => {
+                    state.latest.get_mut("reddit").unwrap().commit = "c".repeat(40);
+                    manager.save(&state).unwrap();
+                }
+                "rollback" => {
+                    state.installed.get_mut("reddit").unwrap().blocked_commit =
+                        Some(candidate.clone());
+                    manager.save(&state).unwrap();
+                }
+                "already-current" => {
+                    state.installed.get_mut("reddit").unwrap().current.commit = candidate.clone();
+                    manager.save(&state).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let expected = fs::read(directory.path().join("state.json")).unwrap();
+            manager.set_reporter(Arc::new(|_| {
+                panic!("A stale automatic candidate must stop before network/progress work");
+            }));
+            let result = manager
+                .install_with_mode("reddit", InstallMode::Automatic(&candidate))
+                .unwrap();
+            assert!(result.busy.is_empty(), "{change}");
+            assert_eq!(
+                fs::read(directory.path().join("state.json")).unwrap(),
+                expected,
+                "{change}"
+            );
+            assert!(!directory.path().join("packages/reddit").exists());
+        }
+    }
+
+    #[test]
+    fn disabling_automatic_updates_during_preparation_blocks_activation() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let mut state = State::default();
+        state.installed.insert(
+            "reddit".into(),
+            Installation {
+                current: fixture_revision("reddit", 'a'),
+                previous: None,
+                blocked_commit: None,
+            },
+        );
+        let candidate = "b".repeat(40);
+        let remote = RemoteRevision {
+            commit: candidate.clone(),
+            etag: None,
+        };
+        state.latest.insert("reddit".into(), remote.clone());
+        manager.save(&state).unwrap();
+        let _operation = manager.busy_guard("reddit").unwrap();
+        assert!(InstallMode::Automatic(&candidate).applicable(&state, "reddit"));
+        // Preferences can change while the package's network/build work runs.
+        manager
+            .preferences(Preferences { auto_update: false })
+            .unwrap();
+        let expected = fs::read(directory.path().join("state.json")).unwrap();
+        assert!(!manager
+            .activate_prepared(
+                &catalog::entry("reddit").unwrap(),
+                remote.clone(),
+                Some(fixture_revision("reddit", 'b')),
+                InstallMode::Automatic(&candidate),
+            )
+            .unwrap());
+        assert_eq!(
+            fs::read(directory.path().join("state.json")).unwrap(),
+            expected
+        );
+        // An explicit user-requested update remains available with auto-update off.
+        assert!(manager
+            .activate_prepared(
+                &catalog::entry("reddit").unwrap(),
+                remote,
+                Some(fixture_revision("reddit", 'b')),
+                InstallMode::Explicit,
+            )
+            .unwrap());
+        assert_eq!(
+            manager.read_state().unwrap().installed["reddit"]
+                .current
+                .commit,
+            candidate
+        );
+    }
+
+    #[test]
+    fn independent_operations_overlap_and_duplicate_mcp_is_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let separate_process = fixture_manager(directory.path());
+        let reddit = manager.busy_guard("reddit").unwrap();
+        let elhacker = manager.busy_guard("elhacker").unwrap();
+        let catalog = manager.busy_guard("catalog").unwrap();
+        assert!(manager.busy_guard("reddit").is_err());
+        assert!(separate_process.busy_guard("reddit").is_err());
+        assert_eq!(manager.dashboard().unwrap().busy.len(), 3);
+        drop(reddit);
+        assert_eq!(manager.dashboard().unwrap().busy, ["elhacker", "catalog"]);
+        assert!(separate_process.busy_guard("reddit").is_ok());
+        drop(elhacker);
+        drop(catalog);
+        assert!(manager.dashboard().unwrap().busy.is_empty());
+    }
+
+    #[test]
+    fn simultaneous_activations_merge_latest_state_and_preferences() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let ready = Arc::new(std::sync::Barrier::new(3));
+        let mut operations = Vec::new();
+        for (id, commit) in [("reddit", 'a'), ("elhacker", 'b')] {
+            let manager = manager.clone();
+            let ready = ready.clone();
+            operations.push(std::thread::spawn(move || {
+                let entry = catalog::entry(id).unwrap();
+                let revision = fixture_revision(id, commit);
+                let _operation = manager.busy_guard(id).unwrap();
+                // Both jobs prepare using the same pre-install snapshot.
+                assert!(manager.read_state().unwrap().installed.is_empty());
+                ready.wait();
+                manager.activate_prepared(
+                    &entry,
+                    RemoteRevision {
+                        commit: revision.commit.clone(),
+                        etag: None,
+                    },
+                    Some(revision),
+                    InstallMode::Explicit,
+                )
+            }));
+        }
+        ready.wait();
+        manager
+            .preferences(Preferences { auto_update: false })
+            .unwrap();
+        for operation in operations {
+            operation.join().unwrap().unwrap();
+        }
+        let state = manager.read_state().unwrap();
+        assert_eq!(state.installed.len(), 2);
+        assert_eq!(state.latest.len(), 2);
+        assert_eq!(state.activity.len(), 2);
+        assert!(!state.preferences.auto_update);
+    }
+
+    #[test]
+    fn cleanup_never_removes_a_prepared_revision_from_an_active_job() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let revision = fixture_revision("reddit", 'a');
+        let prepared = manager.revision_dir("reddit", &revision).unwrap();
+        fs::create_dir_all(&prepared).unwrap();
+        let operation = manager.busy_guard("reddit").unwrap();
+        manager.cleanup();
+        assert!(prepared.exists());
+        drop(operation);
+        manager.cleanup();
+        assert!(!prepared.exists());
+    }
+
+    #[test]
+    fn uninstall_preserves_other_mcps_data_settings_and_client_entries() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let mut state = State::default();
+        for id in ["reddit", "elhacker"] {
+            let revision = fixture_revision(id, 'a');
+            let package = manager.revision_dir(id, &revision).unwrap();
+            fs::create_dir_all(&package).unwrap();
+            fs::write(package.join("entry.js"), "retained package").unwrap();
+            state.installed.insert(
+                id.into(),
+                Installation {
+                    current: revision,
+                    previous: None,
+                    blocked_commit: None,
+                },
+            );
+        }
+        manager.save(&state).unwrap();
+        let sentinels = [
+            "data/reddit/archive.db",
+            "config/reddit.json",
+            "client-connections/registrations.json",
+        ];
+        for relative in sentinels {
+            let path = directory.path().join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "preserve these exact bytes").unwrap();
+        }
+        let result = manager.uninstall("reddit").unwrap();
+        assert!(result.busy.is_empty());
+        assert!(!directory.path().join("packages/reddit").exists());
+        assert!(directory.path().join("packages/elhacker").exists());
+        let state = manager.read_state().unwrap();
+        assert!(!state.installed.contains_key("reddit"));
+        assert!(state.installed.contains_key("elhacker"));
+        for relative in sentinels {
+            assert_eq!(
+                fs::read_to_string(directory.path().join(relative)).unwrap(),
+                "preserve these exact bytes"
+            );
+        }
+        assert!(manager.uninstall("reddit").unwrap().busy.is_empty());
+        assert_eq!(manager.read_state().unwrap().activity.len(), 1);
+    }
+
+    #[test]
+    fn active_session_blocks_uninstall_before_state_or_files_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let revision = fixture_revision("reddit", 'a');
+        let package = manager.revision_dir("reddit", &revision).unwrap();
+        fs::create_dir_all(&package).unwrap();
+        let mut state = State::default();
+        state.installed.insert(
+            "reddit".into(),
+            Installation {
+                current: revision.clone(),
+                previous: None,
+                blocked_commit: None,
+            },
+        );
+        manager.save(&state).unwrap();
+        let original = fs::read(directory.path().join("state.json")).unwrap();
+        let session =
+            io::locked_file(&manager.usage_path("reddit", &revision.commit), false).unwrap();
+        let error = manager.uninstall("reddit").err().unwrap();
+        assert!(error.contains("still running"));
+        assert_eq!(
+            fs::read(directory.path().join("state.json")).unwrap(),
+            original
+        );
+        assert!(package.exists());
+        assert!(manager.dashboard().unwrap().busy.is_empty());
+        drop(session);
+        manager.uninstall("reddit").unwrap();
+        assert!(!package.exists());
+    }
+
     #[test]
     fn diagnostics_excludes_paths_settings_and_error_content() {
         let directory = tempfile::tempdir().unwrap();
@@ -1167,14 +1632,15 @@ mod tests {
                 blocked_commit: None,
             },
         );
-        manager.prune_versions(&state);
+        manager.save(&state).unwrap();
+        manager.prune_versions();
         assert!(manager.revision_dir("reddit", &current).unwrap().exists());
         assert!(manager.revision_dir("reddit", &previous).unwrap().exists());
         assert!(!manager.revision_dir("reddit", &stale).unwrap().exists());
         assert!(manager.revision_dir("reddit", &live).unwrap().exists());
         assert!(staged.exists());
         drop(live_lock);
-        manager.prune_versions(&state);
+        manager.prune_versions();
         assert!(!manager.revision_dir("reddit", &live).unwrap().exists());
     }
 }

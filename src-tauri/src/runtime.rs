@@ -93,6 +93,17 @@ pub fn ensure(
     if minimum > 24 {
         return Err(format!("This MCP requires Node {minimum}+. Install a compatible Node runtime and reopen the hub. The current MCP version is preserved."));
     }
+    progress("Preparing the shared Node.js runtime…");
+    let _setup = io::locked_file_wait(
+        &root.join("runtime/setup.lock"),
+        true,
+        Duration::from_secs(600),
+    )?;
+    // Other MCP installs can finish provisioning while this one is waiting.
+    let current = discover(root);
+    if current.ready && current.major() >= minimum {
+        return Ok(current);
+    }
     progress("Downloading a verified Node.js 24 runtime…");
     let checksums = String::from_utf8(io::download(
         client,
@@ -236,7 +247,19 @@ pub fn package_manager(
     version: &str,
 ) -> Result<PathBuf, String> {
     let _ = client;
+    if version.split('.').count() != 3
+        || !version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return Err("pnpm version must be an exact major.minor.patch version.".into());
+    }
     let directory = root.join("runtime").join(format!("pnpm-{version}"));
+    let _setup = io::locked_file_wait(
+        &root.join("runtime").join(format!("pnpm-{version}.lock")),
+        true,
+        Duration::from_secs(300),
+    )?;
     if let Some(entry) = pnpm_entry(&directory, version) {
         return Ok(entry);
     }

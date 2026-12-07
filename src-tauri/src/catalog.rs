@@ -67,7 +67,7 @@ pub fn catalog() -> Vec<CatalogEntry> {
         CatalogEntry { id: "underc0de", name: "Underc0de", repo: "underc0de-mcp", description: "Explore the Spanish-speaking security community. Live topics, exact citations, and layered forum access.", tags: vec!["Security research", "Spanish", "Forums"], prefix: "UNDERC0DE_" },
         CatalogEntry { id: "elhacker", name: "elhacker.net", repo: "elhacker-mcp", description: "A direct line to decades of technical discussion. Search threads, inspect messages, and follow original sources.", tags: vec!["Web security", "Spanish", "Forums"], prefix: "ELHACKER_" },
         CatalogEntry { id: "bugbounty-forum", name: "bugbounty.forum", repo: "bugbounty-forum-mcp", description: "Follow the conversation behind the finding. Public bug bounty posts, replies, author context, and references.", tags: vec!["Bug bounty", "Web security", "Community"], prefix: "BBF_" },
-        CatalogEntry { id: "unknowncheats", name: "UnknownCheats", repo: "unknowcheats-mcp", description: "Deep technical forum research with persistent browser sessions, structured threads, and offline search.", tags: vec!["Reverse engineering", "Kernel", "Forums"], prefix: "UC_" },
+        CatalogEntry { id: "unknowncheats", name: "UnknownCheats", repo: "unknowcheats-mcp", description: "Deep hacking and security research with persistent browser sessions, structured threads, and offline search.", tags: vec!["Hacking", "Kernel", "Forums"], prefix: "UC_" },
         CatalogEntry { id: "reddit", name: "Reddit Research", repo: "reddit-hacking-mcp", description: "Connect curated security communities, deep archive search, and local research in one MCP server.", tags: vec!["Security research", "Archives", "Reddit"], prefix: "REDDIT_" },
     ]
 }
