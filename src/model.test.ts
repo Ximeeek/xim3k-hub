@@ -132,6 +132,16 @@ describe("client configuration export", () => {
   });
 });
 describe("AI client connection state", () => {
+  it("keeps configuration and runtime readiness distinct until a restart is observed", () => {
+    const pending = { ...clientFixture, added: [], connected: ["xim3k-reddit"],
+      runtime: { running: true, restartRequired: true, canRestart: true, message: "Restart the application.", hosts: ["Codex"] } };
+    expect(aiClientStatus(pending, 1)).toEqual({ label: "Restart required", tone: "warning" });
+    expect(aiClientStatus({ ...pending, runtime: { ...pending.runtime, canRestart: false } }, 1).label).toBe("Restart required");
+    expect(aiClientStatus({ ...pending, runtime: { ...pending.runtime, restartRequired: false } }, 1).label).toBe("Configured");
+    expect(aiClientStatus({ ...pending, connected: [], added: ["xim3k-reddit"] }, 1).label).toBe("Ready to connect");
+    expect(aiClientStatus({ ...pending, conflicts: ["xim3k-reddit"] }, 1).label).toBe("Name conflict");
+    expect(aiClientStatus({ ...pending, problem: "Invalid configuration" }, 1).label).toBe("Needs attention");
+  });
   it("prioritizes blocked and conflicting configurations over a configured badge", () => {
     const configured = {
       ...clientFixture,

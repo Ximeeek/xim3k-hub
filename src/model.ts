@@ -64,6 +64,13 @@ export type Page =
   | "activity"
   | "clients"
   | "settings";
+export interface ClientRuntime {
+  running: boolean;
+  restartRequired: boolean;
+  canRestart: boolean;
+  message: string;
+  hosts: string[];
+}
 export interface AiClient {
   id: string;
   name: string;
@@ -85,6 +92,7 @@ export interface AiClient {
   disconnectAvailable?: boolean;
   disconnectProblem?: string | null;
   lastConnectedAt: number | null;
+  runtime?: ClientRuntime;
 }
 export interface ClientScan {
   clients: AiClient[];
@@ -98,11 +106,14 @@ export interface ClientConnectionResult {
   backupPath: string | null;
   operationId: string | null;
   message: string;
+  runtime?: ClientRuntime;
 }
 export function aiClientStatus(client: AiClient, installedCount: number) {
   if (client.problem) return { label: "Needs attention", tone: "warning" };
   if (client.conflicts.length)
     return { label: "Name conflict", tone: "warning" };
+  if (client.connected.length && client.runtime?.restartRequired)
+    return { label: "Restart required", tone: "warning" };
   if (!client.detected) return { label: "Not detected", tone: "muted" };
   if (!installedCount) return { label: "Detected", tone: "neutral" };
   if (client.connected.length && !client.added.length)

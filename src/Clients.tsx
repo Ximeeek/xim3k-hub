@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ClientMark } from "./ClientMark";
+import { ClientRestartDialog } from "./ClientRestartDialog";
+import type { RestartPrompt } from "./ClientRestartDialog";
 import { displayLocalPath } from "./privacy";
 import { connectionScopeKey, reconcileClientScan } from "./connectionView";
 import {
@@ -37,6 +39,7 @@ import type {
   AiClient,
   ClientConnectionResult,
   ClientScan,
+  ClientRuntime,
   McpView,
 } from "./model";
 
@@ -83,6 +86,7 @@ function ClientCard({
   onUndo,
   onDisconnect,
   onFolder,
+  onReviewRestart,
 }: {
   client: AiClient;
   installedCount: number;
@@ -95,6 +99,7 @@ function ClientCard({
   onUndo: () => void;
   onDisconnect: () => void;
   onFolder: () => void;
+  onReviewRestart: () => void;
 }) {
   const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
   const disconnectButton = useRef<HTMLButtonElement>(null);
@@ -115,6 +120,7 @@ function ClientCard({
     client.connected.length > 0 &&
     client.added.length === 0 &&
     !client.conflicts.length;
+  const restartRequired = configured && Boolean(client.runtime?.restartRequired);
   const detailsId = `${cardId}-details`;
   const disconnectId = `${cardId}-disconnect`;
   return (
@@ -142,15 +148,19 @@ function ClientCard({
         </div>
         <div className="ai-client-actions">
           <button
-            className={`button ${configured ? "ai-configured-button" : "dark"}`}
+            className={`button ${restartRequired ? "ai-restart-button" : configured ? "ai-configured-button" : "dark"}`}
             disabled={!ready && !configured && !writing}
-            aria-disabled={Boolean(busy) || refreshing || !ready}
+            aria-disabled={Boolean(busy) || refreshing || (!ready && !restartRequired)}
             onClick={() => {
-              if (!busy && !refreshing && ready) onConnect();
+              if (busy || refreshing) return;
+              if (restartRequired) onReviewRestart();
+              else if (ready) onConnect();
             }}
             aria-label={
               writing
                 ? `${operation === "undo" ? "Restoring" : operation === "disconnect" ? "Disconnecting" : "Connecting"} ${client.name}`
+                : restartRequired
+                  ? `${client.name} restart required`
                 : configured
                   ? `${client.name} configured`
                   : `Connect to ${client.name}`
@@ -158,6 +168,8 @@ function ClientCard({
           >
             {writing ? (
               <LoaderCircle className="spin" size={14} />
+            ) : restartRequired ? (
+              <RefreshCw size={14} />
             ) : configured ? (
               <CheckCheck size={14} />
             ) : (
@@ -167,6 +179,8 @@ function ClientCard({
               ? operation === "undo"
                 ? "Restoring…"
                 : operation === "disconnect" ? "Disconnecting…" : "Saving…"
+              : restartRequired
+                ? "Restart required"
               : configured
                 ? "Configured"
                 : "Connect"}
@@ -280,8 +294,13 @@ function ClientCard({
           )}
           <p className="ai-restart-hint">
             <Info size={13} />
-            {client.restartHint}
+            {client.runtime?.restartRequired ? client.runtime.message : client.restartHint}
           </p>
+          {!configured && client.runtime?.restartRequired && (
+            <button className="ai-text-button" onClick={onReviewRestart} disabled={Boolean(busy) || refreshing}>
+              <RefreshCw size={13} /> Review restart
+            </button>
+          )}
           {client.evidence.length > 0 && (
             <p className="ai-detection-evidence">
               Detected from {displayLocalPath(client.evidence.join(" · "))}
@@ -335,6 +354,9 @@ export function Connections({
   const [result, setResult] = useState<ClientConnectionResult | null>(null);
   const [notice, setNotice] = useState("");
   const [noticeWarning, setNoticeWarning] = useState(false);
+  const [restartPrompt, setRestartPrompt] = useState<RestartPrompt | null>(null);
+  const [restarting, setRestarting] = useState(false);
+  const [restartError, setRestartError] = useState("");
   const sequence = useRef(0);
   const writing = useRef(false);
   const listedClients = useRef(new Set<string>());
@@ -351,11 +373,13 @@ export function Connections({
     if (next === "manual") setManualVisited(true);
     setTab(next);
   };
-  const refresh = async () => {
+  const refresh = async (background = false) => {
     if (!native) return;
     const request = ++sequence.current;
-    setLoading(true);
-    setError("");
+    if (!background) {
+      setLoading(true);
+      setError("");
+    }
     try {
       const found = await invoke<ClientScan>("detect_ai_clients", { id });
       if (request === sequence.current) {
@@ -365,10 +389,29 @@ export function Connections({
         setScan((current) => reconcileClientScan(current, found));
       }
     } catch (e) {
-      if (request === sequence.current) setError(errorText(e));
+      if (request === sequence.current && !background) setError(errorText(e));
     } finally {
       if (request === sequence.current) setLoading(false);
     }
+  };
+  const refreshLatest = useRef(refresh);
+  refreshLatest.current = refresh;
+  const pendingRestart = Boolean(scan?.clients.some((client) => client.runtime?.restartRequired));
+  useEffect(() => {
+    const check = () => {
+      if (!writing.current && !document.hidden) void refreshLatest.current(true);
+    };
+    window.addEventListener("focus", check);
+    const timer = pendingRestart ? window.setInterval(check, 5000) : undefined;
+    return () => {
+      window.removeEventListener("focus", check);
+      window.clearInterval(timer);
+    };
+  }, [pendingRestart]);
+  const reviewRestart = (client: AiClient) => {
+    if (!client.runtime?.restartRequired) return;
+    setRestartError("");
+    setRestartPrompt({ id: client.id, name: client.name, runtime: client.runtime });
   };
   useEffect(() => {
     setResult(null);
@@ -395,6 +438,10 @@ export function Connections({
       setResult(connected);
       notify(connected.message, connected.conflicts.length > 0);
       await refresh();
+      if (connected.runtime?.restartRequired && connected.runtime.running) {
+        setRestartError("");
+        setRestartPrompt({ id: client.id, name: client.name, runtime: connected.runtime });
+      }
     } catch (e) {
       const message = errorText(e);
       setError(message);
@@ -405,6 +452,29 @@ export function Connections({
     } finally {
       writing.current = false;
       setBusy(null);
+    }
+  };
+  const restartClient = async () => {
+    if (!restartPrompt || restarting || writing.current) return;
+    writing.current = true;
+    setRestarting(true);
+    setRestartError("");
+    try {
+      const restarted = await invoke<{ message: string; runtime: ClientRuntime }>(
+        "restart_ai_client", { clientId: restartPrompt.id },
+      );
+      await refresh();
+      notify(restarted.message, restarted.runtime.restartRequired);
+      if (restarted.runtime.restartRequired) {
+        setRestartPrompt((current) => current && { ...current, runtime: restarted.runtime });
+        setRestartError(restarted.message);
+      } else setRestartPrompt(null);
+    } catch (e) {
+      setRestartError(errorText(e));
+      await refresh();
+    } finally {
+      writing.current = false;
+      setRestarting(false);
     }
   };
   const undo = async (client: AiClient) => {
@@ -496,6 +566,7 @@ export function Connections({
       onUndo={() => void undo(client)}
       onDisconnect={() => void disconnect(client)}
       onFolder={() => void folder(client)}
+      onReviewRestart={() => reviewRestart(client)}
     />
   );
   return (
@@ -503,6 +574,11 @@ export function Connections({
       className={`ai-connections ${compact ? "compact" : ""}`}
       aria-label="AI client connections"
     >
+      {restartPrompt && (
+        <ClientRestartDialog client={restartPrompt} busy={restarting} error={restartError}
+          onLater={() => { if (!restarting) setRestartPrompt(null); }}
+          onRestart={() => void restartClient()} />
+      )}
       <div className="ai-connection-intro">
         <div className="ai-intro-symbol">
           <Plug size={compact ? 20 : 23} strokeWidth={1.6} />

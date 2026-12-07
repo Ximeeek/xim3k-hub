@@ -1,0 +1,20 @@
+.client-restart-dialog { max-width: min(460px, calc(100% - 32px)); }
+.client-restart-dialog .modal-content { padding: 24px; }
+.client-restart-dialog .modal-heading { margin-bottom: 20px; }
+.client-restart-dialog h3 { color: var(--ink); font-size: 18px; font-weight: 570; letter-spacing: -.45px; margin: 16px 0 10px; }
+.client-restart-symbol { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 15px; background: #e7eddd; color: #62754c; }
+.client-restart-hosts { display: flex; gap: 6px; flex-wrap: wrap; margin: 16px 0; }
+.client-restart-hosts span { border: 1px solid var(--line); border-radius: 5px; padding: 5px 9px; font-size: 11px; color: var(--ink); }
+.client-restart-note { display: flex; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: #f0f2e9; margin-top: 18px; color: #647451; }
+.client-restart-note svg { flex-shrink: 0; margin-top: 2px; }
+.client-restart-note p { font-size: 11px; line-height: 1.8; margin: 0; }
+.client-restart-error { color: #a84e37; font-size: 11px; line-height: 1.7; margin-top: 14px; }
+.client-restart-footnote { font-size: 10px; color: #7a866d; line-height: 1.7; margin: 14px 0 0; }
+.ai-client-actions > .button.ai-restart-button { color: #8a6128; background: #f5ead3; border-color: #d7c6a2; cursor: pointer; }
+.ai-client-actions > .button.ai-restart-button:hover { background: #eddfbf; }
+html[data-theme="dark"] .client-restart-symbol { background: #26341d; color: #b7ca9d; }
+html[data-theme="dark"] .client-restart-note { background: #1b2216; color: #aabc94; }
+html[data-theme="dark"] .client-restart-footnote { color: #a0ad91; }
+html[data-theme="dark"] .client-restart-error { color: #f0ac93; }
+html[data-theme="dark"] .ai-client-actions > .button.ai-restart-button { color: #dcc69c; background: #302917; border-color: #645438; }
+html[data-theme="dark"] .ai-client-actions > .button.ai-restart-button:hover { background: #3d331e; }
