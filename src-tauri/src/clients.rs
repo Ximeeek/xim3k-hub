@@ -44,6 +44,7 @@ pub struct AiClient {
     last_connected_at: Option<u64>,
     disconnect_available: bool,
     disconnect_problem: Option<String>,
+    runtime: crate::client_runtime::ClientRuntime,
 }
 
 #[derive(Serialize)]
@@ -56,6 +57,7 @@ pub struct ConnectionResult {
     pub backup_path: Option<String>,
     pub operation_id: Option<String>,
     pub message: String,
+    pub runtime: crate::client_runtime::ClientRuntime,
 }
 
 #[derive(Serialize)]
@@ -139,7 +141,7 @@ fn now() -> u64 {
         .as_secs()
 }
 
-fn validate_path(path: &Path) -> Result<(), String> {
+pub(crate) fn validate_path(path: &Path) -> Result<(), String> {
     if !path.is_absolute()
         || path.file_name().is_none()
         || path.components().any(|p| matches!(p, Component::ParentDir))
@@ -633,7 +635,16 @@ fn prove_record_entries(
 }
 
 pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, String> {
+    // Mounting a connection view can overlap the dashboard's first refresh or
+    // another read-only scan. Serialize restart-receipt reconciliation instead
+    // of surfacing ordinary scan overlap as a failed client connection.
+    let _lock = io::locked_file_wait(
+        &root.join("client-connections/operation.lock"),
+        true,
+        Duration::from_secs(15),
+    )?;
     let targets = client_registry::discover_targets()?;
+    let runtime_snapshot = crate::client_runtime::capture();
     let mut clients = Vec::new();
     for target in targets {
         let current = snapshot(&target.config_path);
@@ -664,6 +675,7 @@ pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, Str
                 Err(error) => (false, Some(error)),
             };
         let can_connect = detected && problem.is_none() && !added.is_empty();
+        let runtime = crate::client_runtime::view(root, &target.id, &runtime_snapshot);
         clients.push(AiClient {
             id: target.id,
             name: target.name,
@@ -691,6 +703,7 @@ pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, Str
             last_connected_at,
             disconnect_available,
             disconnect_problem,
+            runtime,
         });
     }
     clients.sort_by(|a, b| {
@@ -1163,6 +1176,7 @@ fn connect_snapshot(
     servers: &Map<String, Value>,
     original: Snapshot,
 ) -> Result<ConnectionResult, String> {
+    let runtime_before = crate::client_runtime::capture();
     let output = merge(target, &original, servers)?;
     if output.added.is_empty() {
         let message = if output.conflicts.is_empty() {
@@ -1183,6 +1197,7 @@ fn connect_snapshot(
             backup_path: None,
             operation_id: None,
             message,
+            runtime: crate::client_runtime::view(root, &target.id, &runtime_before),
         });
     }
     let dir = connection_dir(root, &target.id);
@@ -1246,9 +1261,13 @@ fn connect_snapshot(
                     let _ = fs::remove_file(dir.join("latest.json"));
                 }
             }
+        } else {
+            // A post-replacement error must still remember running clients.
+            let _ = crate::client_runtime::changed(root, &target.id, &runtime_before);
         }
         return Err(error);
     }
+    let runtime = crate::client_runtime::changed(root, &target.id, &runtime_before);
     // Keep an encrypted exact ownership witness after a successful commit.
     // Legacy receipts remain schema 1; this sidecar cannot disclose client keys.
     // A missing sidecar only limits future disconnection proof, never invalidates
@@ -1290,6 +1309,7 @@ fn connect_snapshot(
         backup_path: backup_file.map(|name| dir.join(name).to_string_lossy().into()),
         operation_id: Some(operation_id),
         message,
+        runtime,
     })
 }
 

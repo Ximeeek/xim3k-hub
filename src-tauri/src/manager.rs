@@ -1151,6 +1151,38 @@ impl Manager {
     pub fn undo_ai_client(&self, client_id: &str) -> Result<crate::clients::UndoResult, String> {
         crate::clients::undo(&self.root, client_id)
     }
+    pub fn restart_ai_client(
+        &self,
+        client_id: &str,
+    ) -> Result<crate::client_runtime::RestartResult, String> {
+        if !crate::client_registry::discover_targets()?
+            .iter()
+            .any(|target| target.id == client_id)
+        {
+            return Err("Unknown AI client. Refresh detection and try again.".into());
+        }
+        let _config_lock =
+            io::locked_file(&self.root.join("client-connections/operation.lock"), true)?;
+        // Refuse already-running or untracked work. Release the short preflight
+        // gates before requesting app closure so a slow unsaved-work prompt
+        // cannot block other AI clients' MCP requests for the close timeout.
+        let mut gates = Vec::new();
+        for entry in catalog::catalog() {
+            gates.push(io::locked_file(&crate::mcp_usage::gate_path(&self.root, entry.id), true)
+                .map_err(|_| "An MCP request is in progress. Finish active work before restarting a client; no process was stopped.")?);
+        }
+        if self.mcp_usage()?.iter().any(|usage| {
+            usage.untracked_session
+                || usage
+                    .sessions
+                    .iter()
+                    .any(|session| session.active_requests > 0)
+        }) {
+            return Err("MCP activity is running or cannot be verified. Finish active work and restart the client manually; no process was stopped.".into());
+        }
+        drop(gates);
+        crate::client_runtime::restart(&self.root, client_id)
+    }
     pub fn disconnect_ai_client(
         &self,
         client_id: &str,
@@ -1478,6 +1510,7 @@ mod tests {
                             backup_path: None,
                             operation_id: None,
                             message: String::new(),
+                            runtime: crate::client_runtime::ClientRuntime::default(),
                         }),
                     }])
                 });

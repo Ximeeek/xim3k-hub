@@ -2,6 +2,7 @@ mod app_updates;
 mod catalog;
 mod client_config;
 mod client_registry;
+mod client_runtime;
 mod clients;
 mod health;
 mod io;
@@ -130,6 +131,14 @@ async fn connect_ai_client(
     blocking(move || manager.connect_ai_client(&client_id, id.as_deref())).await
 }
 #[tauri::command(rename_all = "camelCase")]
+async fn restart_ai_client(
+    client_id: String,
+    manager: tauri::State<'_, Manager>,
+) -> Result<client_runtime::RestartResult, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.restart_ai_client(&client_id)).await
+}
+#[tauri::command(rename_all = "camelCase")]
 async fn undo_ai_client(
     client_id: String,
     manager: tauri::State<'_, Manager>,
@@ -208,6 +217,7 @@ pub fn run() {
             get_client_config,
             detect_ai_clients,
             connect_ai_client,
+            restart_ai_client,
             undo_ai_client,
             disconnect_ai_client,
             open_ai_client_config,
