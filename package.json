@@ -22,7 +22,10 @@
     "test:clients": "node scripts/client-connections-smoke.mjs",
     "test:clients-ui": "node scripts/client-connections-webview.mjs",
     "test:ux": "node scripts/ux-polish-smoke.mjs",
-    "test:appearance": "node scripts/appearance-motion-smoke.mjs"
+    "test:appearance": "node scripts/appearance-motion-smoke.mjs",
+    "test:select-ui": "node scripts/select-ui-smoke.mjs",
+    "test:client-restart-ui": "node scripts/client-restart-ui-smoke.mjs",
+    "test:install-cancel-ui": "node scripts/install-cancellation-ui-smoke.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.8",

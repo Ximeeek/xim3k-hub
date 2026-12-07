@@ -1,7 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { beginOperation, operationLabel, progressFraction, smoothProgressStep } from "./operations";
+import { beginOperation, cancellationToken, installProgress, operationLabel, progressFraction, smoothProgressStep } from "./operations";
+import { PREVIEW } from "./model";
 
 describe("parallel tool operations", () => {
+  it("cancels only a live native generation and never activation or an unrelated newer job", () => {
+    const current = { id: "reddit", stage: "downloading", message: "Receiving bytes", operationId: "old", cancellable: true };
+    expect(cancellationToken(current)).toBe("old");
+    for (const stage of ["activating", "connecting", "cancelled", "cancelling", "confirmed", "error"]) {
+      expect(cancellationToken({ ...current, stage })).toBeUndefined();
+    }
+    expect(cancellationToken({ ...current, operationId: undefined })).toBeUndefined();
+    expect(cancellationToken({ ...current, cancelRequested: true })).toBeUndefined();
+    const fresh = installProgress("reddit", { ...current, cancelRequested: true }, {
+      ...PREVIEW, busy: [{ id: "reddit", stage: "queued", operationId: "new", cancellable: true }],
+    });
+    expect(cancellationToken(fresh)).toBe("new");
+    expect(fresh?.stage).toBe("queued");
+    expect(fresh?.cancelRequested).toBe(false);
+    expect(installProgress("reddit", current, PREVIEW)).toEqual(current);
+    const finishing = installProgress("reddit", { ...current, stage: "activating", cancellable: false }, {
+      ...PREVIEW, busy: [{ id: "reddit", operationId: "old", cancellable: true }],
+    });
+    expect(cancellationToken(finishing)).toBeUndefined();
+    const activated = installProgress("reddit", current, {
+      ...PREVIEW, busy: [{ id: "reddit", stage: "activating", operationId: "old", cancellable: false }],
+    });
+    expect(cancellationToken(activated)).toBeUndefined();
+  });
   it("admits different tools together and rejects duplicate in-flight clicks", () => {
     const active = new Set<string>();
     expect(beginOperation(active, "reddit")).toBe(true);

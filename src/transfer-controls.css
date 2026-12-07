@@ -1,0 +1,20 @@
+.transfer-item > span:first-child { flex: 1; }
+.transfer-item > [role="status"] { color: var(--muted, #8a957a); font-size: 10px; text-align: right; }
+.transfer-cancel, .card-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  gap: 4px;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  color: var(--muted, #788768);
+  background: transparent;
+  font-size: 10px;
+  transition: background-color var(--motion-fast), color var(--motion-fast), border-color var(--motion-fast);
+}
+.card-cancel { width: 27px; height: 27px; padding: 0; }
+.transfer-cancel:hover, .card-cancel:hover { color: #a74c31; background: #f4e9e2; border-color: #ddbeb0; }
+html[data-theme="dark"] .transfer-cancel:hover,
+html[data-theme="dark"] .card-cancel:hover { color: #f1b196; background: #35261f; border-color: #6e4938; }

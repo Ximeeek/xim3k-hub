@@ -52,7 +52,7 @@ import type { Dashboard, Filter, McpView, Page, Progress } from "./model";
 import { Connections } from "./Clients";
 import { displayLocalPath } from "./privacy";
 import { Titlebar } from "./Titlebar";
-import { beginOperation, operationLabel } from "./operations";
+import { beginOperation, cancellationToken, installProgress, operationLabel } from "./operations";
 import type { McpAction } from "./operations";
 import { useAppearance } from "./appearance";
 import { AppearanceSettings } from "./AppearanceSettings";
@@ -65,6 +65,7 @@ import { APP_VERSION } from "./version";
 import { McpUsage, useMcpUsage } from "./McpUsage";
 import type { McpUsageSnapshot } from "./mcpUsageModel";
 import { searchShortcut } from "./selectNavigation";
+import "./transfer-controls.css";
 
 const native = isTauri();
 const shortcutLabel = searchShortcut(navigator.platform);
@@ -215,6 +216,8 @@ export default function App() {
   const connectionWarnings = useRef(new Set<string>());
   const dashboardRequest = useRef(0);
   const [progress, setProgress] = useState<Record<string, Progress>>({});
+  const [cancelling, setCancelling] = useState<Record<string, string>>({});
+  const cancelRequests = useRef(new Set<string>());
   const [toast, setToast] = useState<{ text: string; error?: boolean } | null>(
     null,
   );
@@ -259,8 +262,16 @@ export default function App() {
     const subscription = listen<Progress>("hub:progress", (e) => {
       if (e.payload.stage === "client-sync-warning") connectionWarnings.current.add(e.payload.id);
       setProgress((p) => ({ ...p, [e.payload.id]: e.payload }));
-      if (["complete", "done", "error", "failed"].includes(e.payload.stage))
+      if (["complete", "done", "error", "failed", "cancelled"].includes(e.payload.stage)) {
+        setCancelling((current) => {
+          if (current[e.payload.id] !== e.payload.operationId) return current;
+          const next = { ...current }; delete next[e.payload.id]; return next;
+        });
+        // Terminal events precede the native job guard dropping. Re-read after
+        // that turn as well, so automatic jobs do not linger until the next poll.
         void getDashboard();
+        window.setTimeout(() => void getDashboard(), 350);
+      }
     });
     const interval = window.setInterval(() => void getDashboard(), 15000);
     return () => {
@@ -285,6 +296,34 @@ export default function App() {
     return () => window.removeEventListener("keydown", key);
   }, []);
   const busy = (id: string) => Boolean(operations[id]) || isBusy(dashboard, id);
+  const toolProgress = (id: string): Progress | undefined => {
+    const current = installProgress(id, progress[id], dashboard);
+    return current && cancelling[id] === current.operationId &&
+      !["confirmed", "complete", "done", "error", "failed", "cancelled"].includes(current.stage)
+      ? { ...current, stage: "cancelling", cancellable: false, cancelRequested: true } : current;
+  };
+  const cancelInstall = async (id: string) => {
+    const token = cancellationToken(toolProgress(id));
+    if (!native || !token) return;
+    const key = `${id}:${token}`;
+    if (cancelRequests.current.has(key)) return;
+    cancelRequests.current.add(key);
+    setCancelling((current) => ({ ...current, [id]: token }));
+    let accepted = false;
+    try {
+      const result = await invoke<{ accepted: boolean; message: string }>("cancel_mcp_install", { id, operationId: token });
+      accepted = result.accepted;
+      notify(result.message);
+      if (!accepted) await getDashboard();
+    } catch (error) { notify(errorText(error), true); }
+    finally {
+      cancelRequests.current.delete(key);
+      if (!accepted) setCancelling((current) => {
+        if (current[id] !== token) return current;
+        const next = { ...current }; delete next[id]; return next;
+      });
+    }
+  };
   const activeTools = ordered.filter((m) => busy(m.id));
   const installable = filtered.filter((m) => !m.installed && !busy(m.id));
   const navigate = (next: Page) => {
@@ -337,7 +376,8 @@ export default function App() {
       // Let the genuine completion reach the end before replacing its controls.
       await new Promise((resolve) => window.setTimeout(resolve, 350));
     } catch (e) {
-      notify(errorText(e), true);
+      const message = errorText(e);
+      notify(message, !message.startsWith("Installation cancelled."));
       await getDashboard();
     } finally {
       activeOperations.current.delete(id);
@@ -346,6 +386,9 @@ export default function App() {
         const next = { ...p };
         delete next[id];
         return next;
+      });
+      setCancelling((current) => {
+        const next = { ...current }; delete next[id]; return next;
       });
       setProgress((p) => {
         const next = { ...p };
@@ -727,7 +770,7 @@ export default function App() {
                         progress
                       </strong>
                       <span>
-                        You can install another tool while these finish.
+                        Downloads run in parallel. Cancel an installation before activation if you need to.
                       </span>
                     </div>
                     <div className="transfer-list">
@@ -738,11 +781,15 @@ export default function App() {
                             role="status"
                             aria-live="polite"
                             title={displayLocalPath(
-                              progress[m.id]?.message || "",
+                              toolProgress(m.id)?.message || "",
                             )}
                           >
-                            {operationLabel(progress[m.id], operations[m.id])}
+                            {operationLabel(toolProgress(m.id), operations[m.id])}
                           </span>
+                          {cancellationToken(toolProgress(m.id)) && (
+                            <button type="button" className="transfer-cancel" onClick={() => void cancelInstall(m.id)}
+                              aria-label={`Cancel ${m.name} installation`}><X size={12} />Cancel</button>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -764,7 +811,7 @@ export default function App() {
                           CATALOG.findIndex((c) => c.id === m.id) + 1 || i + 1
                         }
                         busy={busy(m.id)}
-                        progress={progress[m.id]}
+                        progress={toolProgress(m.id)}
                         action={operations[m.id]}
                         onDetail={() => setSelectedId(m.id)}
                         onInstall={() => primaryAction(m)}
@@ -772,6 +819,7 @@ export default function App() {
                         onUninstall={() =>
                           setConfirm({ id: m.id, action: "uninstall_mcp" })
                         }
+                        onCancel={() => void cancelInstall(m.id)}
                       />
                     ))}
                   </div>
@@ -1107,6 +1155,7 @@ function McpCard({
   onInstall,
   onConnect,
   onUninstall,
+  onCancel,
 }: {
   mcp: McpView;
   usage: McpUsageSnapshot;
@@ -1118,6 +1167,7 @@ function McpCard({
   onInstall: () => void;
   onConnect: () => void;
   onUninstall: () => void;
+  onCancel: () => void;
 }) {
   return (
     <article
@@ -1166,6 +1216,12 @@ function McpCard({
           )}
         </span>
         <div className="card-actions">
+          {busy && cancellationToken(progress) && (
+            <button type="button" className="card-cancel" onClick={onCancel}
+              aria-label={`Cancel ${m.name} installation`} title="Cancel installation. Your saved settings are kept.">
+              <X size={14} />
+            </button>
+          )}
           {m.installed && !busy && (
             <button
               className="card-uninstall"

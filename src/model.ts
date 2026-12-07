@@ -48,7 +48,7 @@ export interface Dashboard {
     path?: string | null;
   };
   activity: Activity[];
-  busy: (string | { id: string; stage?: string })[];
+  busy: (string | { id: string; stage?: string; operationId?: string; cancellable?: boolean; cancelRequested?: boolean })[];
   lastChecked?: string | number | null;
 }
 export interface Progress {
@@ -56,6 +56,9 @@ export interface Progress {
   stage: string;
   message: string;
   percent?: number;
+  operationId?: string;
+  cancellable?: boolean;
+  cancelRequested?: boolean;
 }
 export type Page =
   | "catalog"
