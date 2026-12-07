@@ -258,7 +258,6 @@ html[data-theme="dark"] .theme-toggle:hover { background: #272e24; }
 html[data-theme="dark"] .appearance-options { background: #0b0f09; }
 html[data-theme="dark"] .appearance-options button { color: #a4b690; }
 html[data-theme="dark"] .appearance-options button[aria-pressed="true"] { background: #2d3b23; color: #e1edcf; box-shadow: 0 1px 4px #0006; }
-html[data-theme="dark"] .appearance-select { background: #0d130a; border-color: #3d512d; color: #d9e9c7; }
 
 .source-logo img { display: block; width: 29px; height: 29px; object-fit: contain; }
 .source-logo.large img { width: 43px; height: 43px; }

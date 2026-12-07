@@ -122,7 +122,8 @@ try {
   // This legacy regression explicitly follows the OS. Full motion is now a saved
   // app override, and is covered separately by appearance-motion-smoke.mjs.
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByLabel("Animations", { exact: true }).selectOption("system");
+  await page.getByRole("combobox", { name: "Animations", exact: true }).click();
+  await page.getByRole("option", { name: "Follow system", exact: true }).click();
   await page.getByRole("button", { name: "Discover", exact: true }).click();
   const client = () => page.locator('[data-client-id="codex"]');
   const waitInstalled = async (id) => {

@@ -11,7 +11,6 @@ import {
   ChevronDown,
   ChevronRight,
   Code2,
-  Command,
   Copy,
   Download,
   ExternalLink,
@@ -65,8 +64,10 @@ import type { AppUpdates } from "./AppUpdates";
 import { APP_VERSION } from "./version";
 import { McpUsage, useMcpUsage } from "./McpUsage";
 import type { McpUsageSnapshot } from "./mcpUsageModel";
+import { searchShortcut } from "./selectNavigation";
 
 const native = isTauri();
+const shortcutLabel = searchShortcut(navigator.platform);
 const pageTitles: Record<Page, string> = {
   catalog: "Discover",
   installed: "Your library",
@@ -702,9 +703,12 @@ export default function App() {
                         <X size={13} />
                       </button>
                     ) : (
-                      <kbd>
-                        <Command size={10} />K
-                      </kbd>
+                      <button type="button" className="search-shortcut"
+                        title={`Focus search (${shortcutLabel})`}
+                        aria-label={`Focus search (${shortcutLabel})`}
+                        onClick={() => searchRef.current?.focus()}>
+                        <kbd>{shortcutLabel}</kbd>
+                      </button>
                     )}
                   </div>
                 </div>

@@ -94,17 +94,3 @@ html[data-motion="full"] .theme-toggle:active > svg { transform: rotate(18deg); 
   background: #fff;
   box-shadow: 0 1px 4px #20251b14;
 }
-.appearance-select {
-  padding: 8px 12px;
-  min-width: 144px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: #fafbf6;
-  color: var(--ink);
-  font: inherit;
-  font-size: 11px;
-}
-.appearance-select:focus-visible {
-  outline: 2px solid var(--orange);
-  outline-offset: 3px;
-}

@@ -1,5 +1,12 @@
 import { Moon, Sun } from "lucide-react";
 import type { Appearance, MotionPreference } from "./appearance";
+import { Select } from "./Select";
+
+const motionOptions: { value: MotionPreference; label: string }[] = [
+  { value: "full", label: "Full motion" },
+  { value: "system", label: "Follow system" },
+  { value: "reduced", label: "Reduced motion" },
+];
 
 export interface AppearanceProps {
   appearance: Appearance;
@@ -25,13 +32,8 @@ export function AppearanceSettings({ appearance, onAppearance }: AppearanceProps
         <div><label htmlFor="motion-preference">Animations</label>
           <p>Full motion keeps spinners and section transitions moving.<br />
             Reduced motion keeps operation status visible without movement.</p></div>
-        <select id="motion-preference" className="appearance-select"
-          value={appearance.motion}
-          onChange={(event) => onAppearance({ motion: event.target.value as MotionPreference })}>
-          <option value="full">Full motion</option>
-          <option value="system">Follow system</option>
-          <option value="reduced">Reduced motion</option>
-        </select>
+        <Select id="motion-preference" label="Animations" value={appearance.motion}
+          options={motionOptions} onChange={(motion) => onAppearance({ motion })} />
       </div>
     </section>
   );

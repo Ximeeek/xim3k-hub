@@ -82,7 +82,8 @@ try {
   page.on("pageerror", (error) => report.pageErrors.push(error.message));
   await page.locator(".mcp-card").first().waitFor();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
-  await page.getByLabel("Animations", { exact: true }).selectOption("system");
+  await page.getByRole("combobox", { name: "Animations", exact: true }).click();
+  await page.getByRole("option", { name: "Follow system", exact: true }).click();
   await page.getByRole("button", { name: "Discover", exact: true }).click();
   await page.emulateMedia({ reducedMotion: "no-preference" });
   // Only the CSS overlay is synthetic; it starts no MCP job or config write.
