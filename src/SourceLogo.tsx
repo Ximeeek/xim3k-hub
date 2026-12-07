@@ -1,10 +1,12 @@
+import "./source-logo.css";
+
 const accents: Record<string, string> = {
   "bugbounty-forum": "#d9d3eb",
   underc0de: "#d8dfae",
   elhacker: "#c6d9df",
 };
 
-/** Local source artwork, with the source's actual mark kept intact. */
+/** Bundled source identifiers; artwork provenance lives in SOURCE-ARTWORK.md. */
 export function SourceLogo({ id, size = "normal" }: {
   id: string;
   size?: "normal" | "large";
@@ -15,9 +17,11 @@ export function SourceLogo({ id, size = "normal" }: {
       style={original ? undefined : { background: accents[id] || "#ddd" }}
       aria-hidden="true">
       {original ? (
-        <img src={`/source-logos/${id}.png`} alt="" draggable={false}
-          width={id === "unknowncheats" ? 16 : 192}
-          height={id === "unknowncheats" ? 16 : 192} />
+        <img src={`/source-logos/${id}.${id === "unknowncheats" ? "svg" : "png"}`}
+          className={id === "unknowncheats" ? "source-vector-mark" : undefined}
+          alt="" draggable={false}
+          width={id === "unknowncheats" ? 64 : 192}
+          height={id === "unknowncheats" ? 64 : 192} />
       ) : id === "bugbounty-forum" ? (
         <svg viewBox="0 0 40 40" fill="none">
           <path d="M20 5l13 6v10c0 8-13 14-13 14S7 29 7 21V11z"

@@ -1,0 +1,12 @@
+/* The vector source mark stays sharp in detail tiles and at display scaling.
+   Specificity also supersedes the retired 16px favicon presentation. */
+.source-logo[data-source="unknowncheats"] img.source-vector-mark {
+  width: 29px;
+  height: 29px;
+  image-rendering: auto;
+}
+.source-logo.large[data-source="unknowncheats"] img.source-vector-mark {
+  width: 43px;
+  height: 43px;
+  image-rendering: auto;
+}
