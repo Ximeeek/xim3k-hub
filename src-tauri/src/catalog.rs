@@ -1,0 +1,377 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Component, Path};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Manifest {
+    pub schema_version: u32,
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub runtime: RuntimeSpec,
+    pub install: InstallSpec,
+    pub launch: LaunchSpec,
+    pub health: HealthSpec,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuntimeSpec {
+    pub kind: String,
+    pub minimum_major: u32,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InstallSpec {
+    pub package_manager: String,
+    #[serde(default)]
+    pub package_manager_version: Option<String>,
+    pub build_script: String,
+    pub frozen_lockfile: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchSpec {
+    pub entrypoint: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HealthSpec {
+    pub minimum_tools: usize,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigField {
+    pub key: String,
+    pub label: String,
+    pub description: String,
+    pub secret: bool,
+    pub placeholder: String,
+}
+#[derive(Clone)]
+pub struct CatalogEntry {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub repo: &'static str,
+    pub description: &'static str,
+    pub tags: Vec<&'static str>,
+    pub prefix: &'static str,
+}
+pub fn catalog() -> Vec<CatalogEntry> {
+    vec![
+        CatalogEntry { id: "underc0de", name: "Underc0de", repo: "underc0de-mcp", description: "Explore the Spanish-speaking security community. Live topics, exact citations, and layered forum access.", tags: vec!["Security research", "Spanish", "Forums"], prefix: "UNDERC0DE_" },
+        CatalogEntry { id: "elhacker", name: "elhacker.net", repo: "elhacker-mcp", description: "A direct line to decades of technical discussion. Search threads, inspect messages, and follow original sources.", tags: vec!["Web security", "Spanish", "Forums"], prefix: "ELHACKER_" },
+        CatalogEntry { id: "bugbounty-forum", name: "bugbounty.forum", repo: "bugbounty-forum-mcp", description: "Follow the conversation behind the finding. Public bug bounty posts, replies, author context, and references.", tags: vec!["Bug bounty", "Web security", "Community"], prefix: "BBF_" },
+        CatalogEntry { id: "unknowncheats", name: "UnknownCheats", repo: "unknowcheats-mcp", description: "Deep technical forum research with persistent browser sessions, structured threads, and offline search.", tags: vec!["Reverse engineering", "Kernel", "Forums"], prefix: "UC_" },
+        CatalogEntry { id: "reddit", name: "Reddit Research", repo: "reddit-hacking-mcp", description: "Connect curated security communities, deep archive search, and local research in one MCP server.", tags: vec!["Security research", "Archives", "Reddit"], prefix: "REDDIT_" },
+    ]
+}
+pub fn entry(id: &str) -> Result<CatalogEntry, String> {
+    catalog().into_iter().find(|e| e.id == id).ok_or_else(|| {
+        "Unknown MCP. This hub only installs the five verified Ximeeek repositories.".into()
+    })
+}
+pub fn safe_relative(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains('\\')
+        && !path.contains(':')
+        && !path.chars().any(|c| c.is_control())
+        && path
+            .split('/')
+            .all(|p| !p.is_empty() && p != "." && p != "..")
+        && Path::new(path)
+            .components()
+            .all(|p| matches!(p, Component::Normal(_)))
+}
+pub fn valid_commit(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+pub fn legacy_manifest(e: &CatalogEntry) -> Manifest {
+    let reddit = e.id == "reddit";
+    Manifest {
+        schema_version: 1,
+        id: e.id.into(),
+        name: e.name.into(),
+        category: "hacking-mcp".into(),
+        runtime: RuntimeSpec {
+            kind: "node".into(),
+            minimum_major: 22,
+        },
+        install: InstallSpec {
+            package_manager: if reddit { "pnpm" } else { "npm" }.into(),
+            package_manager_version: reddit.then(|| "12.15.0".into()),
+            build_script: "build".into(),
+            frozen_lockfile: true,
+        },
+        launch: LaunchSpec {
+            entrypoint: if reddit { "dist/bin.js" } else { "dist/cli.js" }.into(),
+            args: if reddit { vec![] } else { vec!["serve".into()] },
+            env: if reddit {
+                BTreeMap::from([("TRANSPORT_TYPE".into(), "stdio".into())])
+            } else {
+                BTreeMap::new()
+            },
+        },
+        health: HealthSpec { minimum_tools: 1 },
+    }
+}
+pub fn validate_manifest(m: &Manifest, e: &CatalogEntry) -> Result<(), String> {
+    if m.schema_version != 1 {
+        return Err(format!(
+            "Manifest schema {} requires a newer hub. The installed version has been preserved.",
+            m.schema_version
+        ));
+    }
+    if m.id != e.id || m.category != "hacking-mcp" {
+        return Err("Manifest identity/category does not match this catalog entry.".into());
+    }
+    if m.runtime.kind != "node" || !(22..=100).contains(&m.runtime.minimum_major) {
+        return Err("Unsupported manifest runtime.".into());
+    }
+    if !["npm", "pnpm"].contains(&m.install.package_manager.as_str())
+        || !m.install.frozen_lockfile
+        || m.install.build_script != "build"
+    {
+        return Err("Unsupported installation contract. Use npm/pnpm, a frozen lockfile, and the build script.".into());
+    }
+    if m.install.package_manager == "pnpm" {
+        let version = m
+            .install
+            .package_manager_version
+            .as_deref()
+            .ok_or("pnpm requires a pinned packageManagerVersion.")?;
+        if version.split('.').count() != 3
+            || !version
+                .split('.')
+                .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()))
+        {
+            return Err("pnpm version must be an exact major.minor.patch version.".into());
+        }
+    }
+    if !safe_relative(&m.launch.entrypoint)
+        || !m.launch.entrypoint.starts_with("dist/")
+        || !m.launch.entrypoint.ends_with(".js")
+    {
+        return Err("MCP entrypoint must be a relative dist/*.js file.".into());
+    }
+    if m.launch.args.len() > 20
+        || m.launch
+            .args
+            .iter()
+            .any(|a| a.len() > 1000 || a.chars().any(|c| c.is_control()))
+    {
+        return Err("Invalid manifest launch arguments.".into());
+    }
+    if m.health.minimum_tools == 0 || m.health.minimum_tools > 10000 {
+        return Err("Invalid minimumTools health threshold.".into());
+    }
+    for (key, value) in &m.launch.env {
+        if !allowed_env(e, key) || value.len() > 16384 || value.contains('\0') {
+            return Err(format!("Invalid manifest environment key: {key}"));
+        }
+        if key == "TRANSPORT_TYPE" && value != "stdio" {
+            return Err("Hub-managed MCP servers require stdio transport.".into());
+        }
+    }
+    Ok(())
+}
+pub fn allowed_env(e: &CatalogEntry, key: &str) -> bool {
+    (key.starts_with(e.prefix) || (e.id == "reddit" && key == "TRANSPORT_TYPE"))
+        && key.len() <= 128
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+pub fn config_fields(e: &CatalogEntry) -> Vec<ConfigField> {
+    let definitions: Vec<(&str, &str, &str, bool, &str)> = match e.id {
+        "underc0de" => vec![
+            (
+                "UNDERC0DE_TRANSPORT",
+                "Forum transport",
+                "auto, http, browser, or solver. Official API tools remain browser-free.",
+                false,
+                "auto",
+            ),
+            (
+                "UNDERC0DE_HTML_SOLVER_URL",
+                "HTML solver URL",
+                "Optional local FlareSolverr-compatible helper for challenged forum pages.",
+                false,
+                "http://127.0.0.1:8191",
+            ),
+            (
+                "UNDERC0DE_CHROME_PATH",
+                "Browser executable",
+                "Optional absolute path to your installed Chromium browser.",
+                false,
+                "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+            ),
+        ],
+        "unknowncheats" => vec![
+            (
+                "UC_BROWSER_ENGINE",
+                "Browser engine",
+                "Use chromium or camoufox. A browser/session may be needed for forum access.",
+                false,
+                "chromium",
+            ),
+            (
+                "UC_CHROME_PATH",
+                "Browser executable",
+                "Absolute path to an installed supported Chromium browser.",
+                false,
+                "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+            ),
+            (
+                "UC_HTML_SOLVER_URL",
+                "HTML solver URL",
+                "Optional local FlareSolverr-compatible helper.",
+                false,
+                "http://127.0.0.1:8191",
+            ),
+        ],
+        "reddit" => vec![
+            (
+                "REDDIT_AUTH_MODE",
+                "Authentication mode",
+                "auto supports keyless research. authenticated requires existing API access.",
+                false,
+                "auto",
+            ),
+            (
+                "REDDIT_ACCESS_TOKEN",
+                "OAuth access token",
+                "Optional existing Reddit OAuth bearer token. Stored only on this computer.",
+                true,
+                "Optional",
+            ),
+            (
+                "REDDIT_CLIENT_ID",
+                "Client ID",
+                "Optional credentials for existing approved Reddit API access.",
+                false,
+                "Optional",
+            ),
+            (
+                "REDDIT_CLIENT_SECRET",
+                "Client secret",
+                "Optional Reddit application secret. Stored only on this computer.",
+                true,
+                "Optional",
+            ),
+            (
+                "REDDIT_SEARCH_BACKEND",
+                "Search backend",
+                "auto, local, arctic, or reddit, depending on server support.",
+                false,
+                "auto",
+            ),
+        ],
+        "elhacker" => vec![(
+            "ELHACKER_TIMEOUT_MS",
+            "Request timeout",
+            "Optional request budget in milliseconds; the server default is used when empty.",
+            false,
+            "20000",
+        )],
+        _ => vec![(
+            "BBF_TIMEOUT_MS",
+            "Request timeout",
+            "Optional request budget in milliseconds; the server default is used when empty.",
+            false,
+            "20000",
+        )],
+    };
+    definitions
+        .into_iter()
+        .map(
+            |(key, label, description, secret, placeholder)| ConfigField {
+                key: key.into(),
+                label: label.into(),
+                description: description.into(),
+                secret,
+                placeholder: placeholder.into(),
+            },
+        )
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn confines_paths() {
+        for p in [
+            "../x",
+            "/x",
+            "C:/x",
+            "dist\\x.js",
+            "dist/../x",
+            "dist/./x",
+            "",
+            "dist/x\0.js",
+        ] {
+            assert!(!safe_relative(p), "{p}");
+        }
+        assert!(safe_relative("dist/cli.js"));
+    }
+    #[test]
+    fn rejects_new_contract_without_overwriting() {
+        let e = entry("reddit").unwrap();
+        let mut m = legacy_manifest(&e);
+        m.schema_version = 2;
+        assert!(validate_manifest(&m, &e).unwrap_err().contains("newer hub"));
+    }
+    #[test]
+    fn all_embedded_contracts_valid() {
+        for e in catalog() {
+            validate_manifest(&legacy_manifest(&e), &e).unwrap();
+        }
+    }
+    #[test]
+    fn reject_identity_and_manager_injection() {
+        let e = entry("reddit").unwrap();
+        let mut m = legacy_manifest(&e);
+        m.id = "other".into();
+        assert!(validate_manifest(&m, &e).is_err());
+        m.id = e.id.into();
+        m.install.package_manager_version = Some("1.0.0 --eval pwn".into());
+        assert!(validate_manifest(&m, &e).is_err());
+    }
+    #[test]
+    fn sha_is_exact() {
+        assert!(valid_commit(&"a".repeat(40)));
+        for s in ["main", "../x", &"g".repeat(40), &"a".repeat(41)] {
+            assert!(!valid_commit(s));
+        }
+    }
+    #[test]
+    fn environment_cannot_change_process_loader() {
+        let e = entry("reddit").unwrap();
+        for k in ["PATH", "NODE_OPTIONS", "REDDIT_bad", "REDDIT_FOO=BAR"] {
+            assert!(!allowed_env(&e, k));
+        }
+        assert!(allowed_env(&e, "REDDIT_ACCESS_TOKEN"));
+    }
+    #[test]
+    fn unknown_manifest_properties_are_not_silently_ignored() {
+        let e = entry("reddit").unwrap();
+        let mut value = serde_json::to_value(legacy_manifest(&e)).unwrap();
+        value["install"]["command"] = serde_json::json!("unrecognized");
+        assert!(serde_json::from_value::<Manifest>(value).is_err());
+    }
+    #[test]
+    fn manifest_cannot_request_http_transport() {
+        let e = entry("reddit").unwrap();
+        let mut m = legacy_manifest(&e);
+        m.launch
+            .env
+            .insert("TRANSPORT_TYPE".into(), "httpStream".into());
+        assert!(validate_manifest(&m, &e).is_err());
+    }
+}

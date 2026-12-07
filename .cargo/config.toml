@@ -1,0 +1,4 @@
+# The first distributed platform is Windows/MSVC. Keep dev, tests and Tauri
+# packaging on the same target, including systems whose Rust default is GNU.
+[build]
+target = "x86_64-pc-windows-msvc"

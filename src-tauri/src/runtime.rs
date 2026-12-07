@@ -1,0 +1,310 @@
+use crate::io::{self, command};
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeInfo {
+    pub ready: bool,
+    pub node_version: Option<String>,
+    pub path: Option<String>,
+    #[serde(skip_serializing)]
+    pub npm_cli: Option<String>,
+    pub managed: bool,
+}
+impl RuntimeInfo {
+    pub fn node(&self) -> Result<PathBuf, String> {
+        self.path
+            .as_ref()
+            .map(PathBuf::from)
+            .ok_or("Node runtime is not available".into())
+    }
+    pub fn npm(&self) -> Result<PathBuf, String> {
+        self.npm_cli
+            .as_ref()
+            .map(PathBuf::from)
+            .ok_or("npm runtime is not available".into())
+    }
+    pub fn major(&self) -> u32 {
+        self.node_version
+            .as_deref()
+            .and_then(|s| s.trim_start_matches('v').split('.').next())
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0)
+    }
+}
+fn inspect(path: &Path, managed: bool) -> Option<RuntimeInfo> {
+    let mut cmd = command(path);
+    cmd.args([
+        "-e",
+        "process.stdout.write(JSON.stringify({version:process.version,path:process.execPath}))",
+    ]);
+    let out = io::run_process(cmd, Duration::from_secs(10)).ok()?;
+    let info: serde_json::Value = serde_json::from_str(out.trim()).ok()?;
+    let executable = PathBuf::from(info.get("path")?.as_str()?);
+    let parent = executable.parent()?;
+    let npm = [
+        parent.join("node_modules/npm/bin/npm-cli.js"),
+        parent.join("../lib/node_modules/npm/bin/npm-cli.js"),
+    ]
+    .into_iter()
+    .find(|p| p.is_file())?;
+    Some(RuntimeInfo {
+        ready: true,
+        node_version: Some(info.get("version")?.as_str()?.into()),
+        path: Some(executable.to_string_lossy().into()),
+        npm_cli: Some(npm.to_string_lossy().into()),
+        managed,
+    })
+}
+pub fn discover(root: &Path) -> RuntimeInfo {
+    let managed = root.join("runtime/node").join(if cfg!(windows) {
+        "node.exe"
+    } else {
+        "bin/node"
+    });
+    if let Some(info) = inspect(&managed, true).filter(|r| r.major() >= 22) {
+        return info;
+    }
+    inspect(Path::new("node"), false)
+        .filter(|r| r.major() >= 22)
+        .unwrap_or_default()
+}
+pub fn ensure(
+    client: &Client,
+    root: &Path,
+    minimum: u32,
+    progress: impl Fn(&str),
+) -> Result<RuntimeInfo, String> {
+    let current = discover(root);
+    if current.ready && current.major() >= minimum {
+        return Ok(current);
+    }
+    // A newer system runtime can satisfy an upgraded manifest even when an
+    // older managed runtime remains available for existing MCP revisions.
+    if let Some(system) = inspect(Path::new("node"), false).filter(|r| r.major() >= minimum) {
+        return Ok(system);
+    }
+    if minimum > 24 {
+        return Err(format!("This MCP requires Node {minimum}+. Install a compatible Node runtime and reopen the hub. The current MCP version is preserved."));
+    }
+    progress("Downloading a verified Node.js 24 runtime…");
+    let checksums = String::from_utf8(io::download(
+        client,
+        "https://nodejs.org/dist/latest-v24.x/SHASUMS256.txt",
+        128 * 1024,
+    )?)
+    .map_err(|e| e.to_string())?;
+    let architecture = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => {
+            return Err(format!(
+                "Automatic runtime setup does not support {other}. Install Node 22+ with npm."
+            ))
+        }
+    };
+    let suffix = match std::env::consts::OS {
+        "windows" => format!("-win-{architecture}.zip"),
+        "linux" => format!("-linux-{architecture}.tar.gz"),
+        "macos" => format!("-darwin-{architecture}.tar.gz"),
+        other => {
+            return Err(format!(
+                "Automatic runtime setup is unavailable on {other}. Install Node 22+ with npm."
+            ))
+        }
+    };
+    let (expected, name) = checksums
+        .lines()
+        .filter_map(|line| {
+            let mut p = line.split_whitespace();
+            Some((p.next()?, p.next()?))
+        })
+        .find(|(_, name)| name.starts_with("node-v24.") && name.ends_with(&suffix))
+        .ok_or("Node download catalog did not contain a compatible runtime.")?;
+    if expected.len() != 64
+        || !expected.bytes().all(|b| b.is_ascii_hexdigit())
+        || name.contains('/')
+        || name.contains('\\')
+    {
+        return Err("Invalid Node checksum catalog.".into());
+    }
+    let archive = io::download(
+        client,
+        &format!("https://nodejs.org/dist/latest-v24.x/{name}"),
+        128 * 1024 * 1024,
+    )?;
+    if io::sha256(&archive) != expected.to_ascii_lowercase() {
+        return Err("Node download failed its SHA-256 integrity check.".into());
+    }
+    let staged = root
+        .join("runtime")
+        .join(format!(".stage-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&staged).map_err(|e| e.to_string())?;
+    let result = (|| {
+        if name.ends_with(".zip") {
+            io::extract_zip(&archive, &staged, true, 700 * 1024 * 1024)?;
+        } else {
+            extract_tar(&archive, &staged)?;
+        }
+        let node = staged.join(if cfg!(windows) {
+            "node.exe"
+        } else {
+            "bin/node"
+        });
+        let info =
+            inspect(&node, true).ok_or("Downloaded Node runtime did not start correctly.")?;
+        if info.major() < minimum {
+            return Err("Downloaded runtime does not satisfy the MCP requirement.".into());
+        }
+        let target = root.join("runtime/node");
+        if target.exists() {
+            return Err("A managed runtime already exists but is unusable. Inspect diagnostics before removing it.".into());
+        }
+        fs::rename(&staged, &target)
+            .map_err(|e| format!("Could not activate Node runtime: {e}"))?;
+        inspect(
+            &target.join(if cfg!(windows) {
+                "node.exe"
+            } else {
+                "bin/node"
+            }),
+            true,
+        )
+        .ok_or("Activated runtime is unavailable".into())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staged);
+    }
+    result
+}
+fn extract_tar(bytes: &[u8], destination: &Path) -> Result<(), String> {
+    let decoder = flate2::read::GzDecoder::new(bytes);
+    let mut archive = tar::Archive::new(decoder);
+    let mut total = 0u64;
+    let mut count = 0usize;
+    for item in archive.entries().map_err(|e| e.to_string())? {
+        let mut item = item.map_err(|e| e.to_string())?;
+        count += 1;
+        if count > 50000 {
+            return Err("Runtime contains too many files.".into());
+        }
+        let p = item.path().map_err(|e| e.to_string())?.to_path_buf();
+        let relative: PathBuf = p.components().skip(1).collect();
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        if !relative
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err("Unsafe runtime archive path".into());
+        }
+        let target = destination.join(relative);
+        let kind = item.header().entry_type();
+        if kind.is_symlink() || kind.is_hard_link() {
+            continue;
+        } // npm is launched through its JavaScript entrypoint; runtime symlinks are unnecessary.
+        if kind.is_dir() {
+            fs::create_dir_all(target).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if !kind.is_file() {
+            return Err("Unsupported runtime archive entry.".into());
+        }
+        total = total
+            .checked_add(item.size())
+            .ok_or("Runtime archive overflow")?;
+        if total > 700 * 1024 * 1024 {
+            return Err("Runtime archive is too large.".into());
+        }
+        fs::create_dir_all(target.parent().ok_or("Invalid runtime archive")?)
+            .map_err(|e| e.to_string())?;
+        item.unpack(target).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+pub fn package_manager(
+    client: &Client,
+    root: &Path,
+    runtime: &RuntimeInfo,
+    version: &str,
+) -> Result<PathBuf, String> {
+    let _ = client;
+    let directory = root.join("runtime").join(format!("pnpm-{version}"));
+    if let Some(entry) = pnpm_entry(&directory, version) {
+        return Ok(entry);
+    }
+    fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+    let mut cmd = command(runtime.node()?);
+    cmd.arg(runtime.npm()?)
+        .args([
+            "install",
+            "--no-audit",
+            "--no-fund",
+            "--ignore-scripts",
+            "--save-exact",
+            "--package-lock=false",
+            "--prefix",
+        ])
+        .arg(&directory)
+        .arg(format!("pnpm@{version}"));
+    with_node_path(&mut cmd, runtime)?;
+    io::run_process(cmd, Duration::from_secs(240))?;
+    pnpm_entry(&directory, version)
+        .ok_or("The pinned pnpm package did not provide a supported JavaScript entrypoint.".into())
+}
+fn pnpm_entry(directory: &Path, version: &str) -> Option<PathBuf> {
+    let package = directory.join("node_modules/pnpm");
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(package.join("package.json")).ok()?).ok()?;
+    if metadata.get("name")?.as_str()? != "pnpm" || metadata.get("version")?.as_str()? != version {
+        return None;
+    }
+    ["bin/pnpm.mjs", "bin/pnpm.cjs"]
+        .into_iter()
+        .map(|relative| package.join(relative))
+        .find(|path| path.is_file())
+}
+pub fn with_node_path(
+    cmd: &mut std::process::Command,
+    runtime: &RuntimeInfo,
+) -> Result<(), String> {
+    let node = runtime.node()?;
+    let parent = node.parent().ok_or("Invalid Node runtime path")?;
+    let mut paths = vec![parent.to_path_buf()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    cmd.env(
+        "PATH",
+        std::env::join_paths(paths).map_err(|e| e.to_string())?,
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn recognizes_pinned_pnpm_mjs_and_cjs_layouts() {
+        for entry in ["pnpm.cjs", "pnpm.mjs"] {
+            let directory = tempfile::tempdir().unwrap();
+            let package = directory.path().join("node_modules/pnpm");
+            fs::create_dir_all(package.join("bin")).unwrap();
+            fs::write(
+                package.join("package.json"),
+                r#"{"name":"pnpm","version":"12.15.0"}"#,
+            )
+            .unwrap();
+            fs::write(package.join("bin").join(entry), b"").unwrap();
+            assert!(pnpm_entry(directory.path(), "12.15.0").is_some());
+            assert!(pnpm_entry(directory.path(), "12.15.1").is_none());
+        }
+    }
+}

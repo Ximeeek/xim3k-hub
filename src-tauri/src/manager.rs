@@ -1,0 +1,1070 @@
+use crate::{
+    catalog::{self, CatalogEntry, ConfigField, Manifest},
+    health, io,
+    runtime::{self, RuntimeInfo},
+};
+use reqwest::{
+    blocking::Client,
+    header::{ETAG, IF_NONE_MATCH},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+fn timestamp() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preferences {
+    pub auto_update: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self { auto_update: true }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Activity {
+    pub id: String,
+    pub timestamp: u64,
+    pub kind: String,
+    pub message: String,
+    pub mcp_id: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Revision {
+    pub commit: String,
+    pub version: String,
+    pub installed_at: u64,
+    pub tool_count: usize,
+    pub node_path: String,
+    pub source_sha256: String,
+    pub manifest: Manifest,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Installation {
+    pub current: Revision,
+    pub previous: Option<Revision>,
+    #[serde(default)]
+    pub blocked_commit: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct RemoteRevision {
+    pub commit: String,
+    #[serde(default)]
+    pub etag: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct State {
+    pub schema_version: u32,
+    pub preferences: Preferences,
+    pub installed: BTreeMap<String, Installation>,
+    pub latest: BTreeMap<String, RemoteRevision>,
+    pub errors: BTreeMap<String, String>,
+    pub activity: Vec<Activity>,
+    pub last_checked: Option<u64>,
+}
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            preferences: Preferences::default(),
+            installed: BTreeMap::new(),
+            latest: BTreeMap::new(),
+            errors: BTreeMap::new(),
+            activity: Vec::new(),
+            last_checked: None,
+        }
+    }
+}
+impl State {
+    fn add_activity(&mut self, id: Option<&str>, kind: &str, message: String) {
+        self.activity.insert(
+            0,
+            Activity {
+                id: uuid::Uuid::new_v4().to_string(),
+                timestamp: timestamp(),
+                kind: kind.into(),
+                message,
+                mcp_id: id.map(str::to_owned),
+            },
+        );
+        self.activity.truncate(100);
+    }
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpView {
+    pub id: String,
+    pub name: String,
+    pub repository: String,
+    pub description: String,
+    pub category: String,
+    pub tags: Vec<String>,
+    pub transport: String,
+    pub installed: bool,
+    pub installed_version: Option<String>,
+    pub installed_commit: Option<String>,
+    pub latest_commit: Option<String>,
+    pub update_available: bool,
+    pub installed_at: Option<u64>,
+    pub tool_count: Option<usize>,
+    pub previous_commit: Option<String>,
+    pub can_rollback: bool,
+    pub config_fields: Vec<ConfigField>,
+    pub error: Option<String>,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Dashboard {
+    pub catalog: Vec<McpView>,
+    pub preferences: Preferences,
+    pub runtime: RuntimeInfo,
+    pub activity: Vec<Activity>,
+    pub busy: Vec<String>,
+    pub last_checked: Option<u64>,
+}
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub id: String,
+    pub stage: String,
+    pub message: String,
+    pub percent: Option<u8>,
+}
+type Reporter = Arc<dyn Fn(Progress) + Send + Sync>;
+#[derive(Clone)]
+pub struct Manager {
+    pub root: PathBuf,
+    pub client: Client,
+    busy: Arc<Mutex<Vec<String>>>,
+    runtime: Arc<Mutex<RuntimeInfo>>,
+    reporter: Arc<Mutex<Option<Reporter>>>,
+}
+struct BusyGuard {
+    busy: Arc<Mutex<Vec<String>>>,
+    id: String,
+}
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        if let Ok(mut busy) = self.busy.lock() {
+            busy.retain(|s| s != &self.id);
+        }
+    }
+}
+
+impl Manager {
+    pub fn new() -> Result<Self, String> {
+        let root = if let Some(path) = std::env::var_os("XIM3K_HUB_DATA_DIR") {
+            let path = PathBuf::from(path);
+            if !path.is_absolute() || path.parent().is_none() {
+                return Err("XIM3K_HUB_DATA_DIR must be an absolute, dedicated directory.".into());
+            }
+            path
+        } else {
+            dirs::data_local_dir()
+                .ok_or("Cannot find application data directory")?
+                .join("xim3k-hub")
+        };
+        fs::create_dir_all(&root).map_err(|e| format!("Cannot create application storage: {e}"))?;
+        let available = runtime::discover(&root);
+        Ok(Self {
+            root,
+            client: io::http_client()?,
+            busy: Default::default(),
+            runtime: Arc::new(Mutex::new(available)),
+            reporter: Default::default(),
+        })
+    }
+    pub fn set_reporter(&self, reporter: Reporter) {
+        if let Ok(mut value) = self.reporter.lock() {
+            *value = Some(reporter);
+        }
+    }
+    fn progress(&self, id: &str, stage: &str, message: &str, percent: u8) {
+        if let Ok(reporter) = self.reporter.lock() {
+            if let Some(reporter) = reporter.as_ref() {
+                reporter(Progress {
+                    id: id.into(),
+                    stage: stage.into(),
+                    message: message.into(),
+                    percent: Some(percent),
+                });
+            }
+        }
+    }
+    pub fn read_state(&self) -> Result<State, String> {
+        let path = self.root.join("state.json");
+        if !path.exists() {
+            return Ok(State::default());
+        }
+        let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+        if bytes.len() > 4 * 1024 * 1024 {
+            return Err("Saved hub state exceeds its size limit.".into());
+        }
+        let state: State = serde_json::from_slice(&bytes).map_err(|e| {
+            format!("Saved hub state is damaged; no installations have been changed. {e}")
+        })?;
+        if state.schema_version != 1 {
+            return Err("Saved hub state requires a newer hub.".into());
+        }
+        Ok(state)
+    }
+    fn save(&self, state: &State) -> Result<(), String> {
+        io::atomic_json(&self.root.join("state.json"), state)
+    }
+    fn write_lock(&self) -> Result<fs::File, String> {
+        io::locked_file(&self.root.join("operation.lock"), true)
+    }
+    fn busy_guard(&self, id: &str) -> Result<BusyGuard, String> {
+        let mut busy = self.busy.lock().map_err(|_| "Operation lock failed")?;
+        if !busy.is_empty() {
+            return Err("Another hub operation is already in progress.".into());
+        }
+        busy.push(id.into());
+        Ok(BusyGuard {
+            busy: self.busy.clone(),
+            id: id.into(),
+        })
+    }
+    pub fn dashboard(&self) -> Result<Dashboard, String> {
+        let state = self.read_state()?;
+        let catalog=catalog::catalog().into_iter().map(|e|{
+            let installed=state.installed.get(e.id);let current=installed.map(|i|&i.current);let latest=state.latest.get(e.id);let previous=installed.and_then(|i|i.previous.as_ref());
+            McpView{id:e.id.into(),name:e.name.into(),repository:format!("https://github.com/Ximeeek/{}",e.repo),description:e.description.into(),category:"hacking-mcp".into(),tags:e.tags.iter().map(|s|s.to_string()).collect(),transport:"stdio".into(),installed:current.is_some(),installed_version:current.map(|r|r.version.clone()),installed_commit:current.map(|r|r.commit.clone()),latest_commit:latest.map(|r|r.commit.clone()),update_available:matches!((current,latest),(Some(a),Some(b))if a.commit!=b.commit),installed_at:current.map(|r|r.installed_at),tool_count:current.map(|r|r.tool_count),previous_commit:previous.map(|r|r.commit.clone()),can_rollback:previous.is_some(),config_fields:catalog::config_fields(&e),error:state.errors.get(e.id).cloned()}
+        }).collect();
+        Ok(Dashboard {
+            catalog,
+            preferences: state.preferences,
+            runtime: self
+                .runtime
+                .lock()
+                .map_err(|_| "Runtime lock failed")?
+                .clone(),
+            activity: state.activity,
+            busy: self
+                .busy
+                .lock()
+                .map_err(|_| "Operation lock failed")?
+                .clone(),
+            last_checked: state.last_checked,
+        })
+    }
+    fn remote(
+        &self,
+        e: &CatalogEntry,
+        prior: Option<&RemoteRevision>,
+    ) -> Result<RemoteRevision, String> {
+        let mut request = self
+            .client
+            .get(format!(
+                "https://api.github.com/repos/Ximeeek/{}/commits/main",
+                e.repo
+            ))
+            .header("Accept", "application/vnd.github+json");
+        if let Some(etag) = prior.and_then(|p| p.etag.as_deref()) {
+            request = request.header(IF_NONE_MATCH, etag);
+        }
+        let response = request
+            .send()
+            .map_err(|e| format!("GitHub is unreachable: {e}"))?;
+        if response.status().as_u16() == 304 {
+            return prior
+                .cloned()
+                .ok_or("GitHub returned a cache hit without a cached revision.".into());
+        }
+        if !response.status().is_success() {
+            return Err(match response.status().as_u16(){403|429=>"GitHub API rate limit reached. Try again later; installed servers keep working.".into(),404=>"The repository or its main branch was not found on GitHub.".into(),other=>format!("GitHub returned HTTP {other}.")});
+        }
+        let etag = response
+            .headers()
+            .get(ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let mut bytes = Vec::new();
+        use std::io::Read;
+        response
+            .take(2 * 1024 * 1024)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        let info: Value = serde_json::from_slice(&bytes)
+            .map_err(|_| "GitHub returned invalid commit metadata.")?;
+        let commit = info
+            .get("sha")
+            .and_then(Value::as_str)
+            .filter(|s| catalog::valid_commit(s))
+            .ok_or("GitHub returned an invalid revision identifier.")?;
+        Ok(RemoteRevision {
+            commit: commit.into(),
+            etag,
+        })
+    }
+    pub fn refresh(&self) -> Result<Dashboard, String> {
+        {
+            let _busy = self.busy_guard("catalog")?;
+            let _lock = self.write_lock()?;
+            let mut state = self.read_state()?;
+            let mut successful = 0;
+            for (index, e) in catalog::catalog().iter().enumerate() {
+                self.progress(
+                    e.id,
+                    "checking",
+                    "Checking GitHub for updates…",
+                    (index * 20) as u8,
+                );
+                match self.remote(e, state.latest.get(e.id)) {
+                    Ok(remote) => {
+                        state.latest.insert(e.id.into(), remote);
+                        state.errors.remove(e.id);
+                        successful += 1;
+                    }
+                    Err(err) => {
+                        state.errors.insert(e.id.into(), err);
+                    }
+                }
+            }
+            if successful > 0 {
+                state.last_checked = Some(timestamp());
+            }
+            state.add_activity(
+                None,
+                if successful == 5 { "check" } else { "warning" },
+                format!("Checked {successful} of 5 repositories for updates."),
+            );
+            self.save(&state)?;
+        }
+        self.dashboard()
+    }
+    pub fn get_config(&self, id: &str) -> Result<BTreeMap<String, String>, String> {
+        catalog::entry(id)?;
+        let path = self.root.join("config").join(format!("{id}.json"));
+        if !path.exists() {
+            return Ok(BTreeMap::new());
+        }
+        let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        if bytes.len() > 512 * 1024 {
+            return Err("MCP environment configuration exceeds its size limit.".into());
+        }
+        crate::secrets::decode(&bytes)
+    }
+    pub fn save_config(
+        &self,
+        id: &str,
+        env: BTreeMap<String, String>,
+    ) -> Result<Dashboard, String> {
+        let entry = catalog::entry(id)?;
+        if env.len() > 100 {
+            return Err("Too many environment settings.".into());
+        }
+        for (key, value) in &env {
+            if !catalog::allowed_env(&entry, key) || value.len() > 16384 || value.contains('\0') {
+                return Err(format!("Invalid environment setting: {key}"));
+            }
+            if key == "TRANSPORT_TYPE" && value != "stdio" {
+                return Err("Hub-managed MCP servers always use stdio transport.".into());
+            }
+        }
+        {
+            let _lock = self.write_lock()?;
+            let cleaned = env
+                .into_iter()
+                .filter(|(_, v)| !v.is_empty())
+                .collect::<BTreeMap<_, _>>();
+            health::effective_env(
+                &self.root,
+                &entry,
+                &catalog::legacy_manifest(&entry),
+                &cleaned,
+            )?;
+            io::atomic_write(
+                &self.root.join("config").join(format!("{id}.json")),
+                &crate::secrets::encode(&cleaned)?,
+            )?;
+            let mut state = self.read_state()?;
+            state.add_activity(
+                Some(id),
+                "configuration",
+                format!(
+                    "Saved {} configuration. New MCP sessions use these settings.",
+                    entry.name
+                ),
+            );
+            self.save(&state)?;
+        }
+        self.dashboard()
+    }
+    pub fn preferences(&self, preferences: Preferences) -> Result<Dashboard, String> {
+        {
+            let _lock = self.write_lock()?;
+            let mut state = self.read_state()?;
+            state.preferences = preferences;
+            self.save(&state)?;
+        }
+        self.dashboard()
+    }
+    fn revision_dir(&self, id: &str, revision: &Revision) -> Result<PathBuf, String> {
+        catalog::entry(id)?;
+        if !catalog::valid_commit(&revision.commit) {
+            return Err("Saved MCP revision is invalid.".into());
+        }
+        Ok(self.root.join("packages").join(id).join(&revision.commit))
+    }
+    fn usage_path(&self, id: &str, commit: &str) -> PathBuf {
+        self.root
+            .join("locks")
+            .join(id)
+            .join(format!("{commit}.lock"))
+    }
+    pub fn install(&self, id: &str) -> Result<Dashboard, String> {
+        let entry = catalog::entry(id)?;
+        {
+            let _busy = self.busy_guard(id)?;
+            let _lock = self.write_lock()?;
+            let mut state = self.read_state()?;
+            self.progress(id, "checking", "Resolving the latest source revision…", 3);
+            let outcome = self.install_locked(&entry, &mut state);
+            match outcome {
+                Ok(()) => {
+                    state.errors.remove(id);
+                    self.save(&state)?;
+                    self.prune_versions(&state);
+                    self.progress(id, "complete", "MCP installed and verified.", 100);
+                }
+                Err(error) => {
+                    state.errors.insert(id.into(), error.clone());
+                    state.add_activity(
+                        Some(id),
+                        "error",
+                        format!("{} installation was not activated. {error}", entry.name),
+                    );
+                    self.save(&state)?;
+                    self.progress(id, "error", &error, 0);
+                    return Err(error);
+                }
+            }
+        }
+        self.dashboard()
+    }
+    fn install_locked(&self, e: &CatalogEntry, state: &mut State) -> Result<(), String> {
+        let remote = self.remote(e, state.latest.get(e.id))?;
+        state.latest.insert(e.id.into(), remote.clone());
+        if state.installed.get(e.id).map(|i| &i.current.commit) == Some(&remote.commit) {
+            self.progress(
+                e.id,
+                "complete",
+                "Already on the latest verified revision.",
+                100,
+            );
+            return Ok(());
+        }
+        let packages = self.root.join("packages").join(e.id);
+        fs::create_dir_all(&packages).map_err(|e| e.to_string())?;
+        let stage = packages.join(format!(".stage-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&stage).map_err(|e| e.to_string())?;
+        let result = (|| {
+            self.progress(
+                e.id,
+                "downloading",
+                "Downloading the exact GitHub source revision…",
+                12,
+            );
+            let archive = io::download(
+                &self.client,
+                &format!(
+                    "https://codeload.github.com/Ximeeek/{}/zip/{}",
+                    e.repo, remote.commit
+                ),
+                64 * 1024 * 1024,
+            )?;
+            io::extract_zip(&archive, &stage, true, 256 * 1024 * 1024)?;
+            let manifest_path = stage.join("xim3k-hub.json");
+            let manifest: Manifest = if manifest_path.exists() {
+                let data = fs::read(&manifest_path).map_err(|e| e.to_string())?;
+                if data.len() > 128 * 1024 {
+                    return Err("Repository manifest exceeds size limit.".into());
+                }
+                serde_json::from_slice(&data).map_err(|e| format!("Invalid xim3k-hub.json: {e}"))?
+            } else {
+                catalog::legacy_manifest(e)
+            };
+            catalog::validate_manifest(&manifest, e)?;
+            let package: Value = serde_json::from_slice(
+                &fs::read(stage.join("package.json"))
+                    .map_err(|_| "Repository is missing package.json.")?,
+            )
+            .map_err(|_| "Repository package.json is invalid.")?;
+            let version = package
+                .get("version")
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty() && v.len() < 100)
+                .ok_or("Repository package version is missing.")?
+                .to_string();
+            let runtime = runtime::ensure(
+                &self.client,
+                &self.root,
+                manifest.runtime.minimum_major,
+                |message| self.progress(e.id, "runtime", message, 25),
+            )?;
+            *self.runtime.lock().map_err(|_| "Runtime lock failed")? = runtime.clone();
+            self.progress(
+                e.id,
+                "installing",
+                "Installing locked dependencies into an isolated version…",
+                35,
+            );
+            let mut install = io::command(runtime.node()?);
+            if manifest.install.package_manager == "npm" {
+                if !stage.join("package-lock.json").is_file() {
+                    return Err(
+                        "A frozen npm installation requires package-lock.json in GitHub.".into(),
+                    );
+                }
+                install.arg(runtime.npm()?).args([
+                    "ci",
+                    "--include=dev",
+                    "--no-audit",
+                    "--no-fund",
+                ]);
+            } else {
+                if !stage.join("pnpm-lock.yaml").is_file() {
+                    return Err(
+                        "A frozen pnpm installation requires pnpm-lock.yaml in GitHub.".into(),
+                    );
+                }
+                let manager = runtime::package_manager(
+                    &self.client,
+                    &self.root,
+                    &runtime,
+                    manifest
+                        .install
+                        .package_manager_version
+                        .as_deref()
+                        .ok_or("pnpm version is missing")?,
+                )?;
+                install
+                    .arg(manager)
+                    .args(["install", "--frozen-lockfile", "--prod=false"]);
+            }
+            runtime::with_node_path(&mut install, &runtime)?;
+            install
+                .current_dir(&stage)
+                .env_remove("NODE_ENV")
+                .env("CI", "true");
+            io::run_process(install, Duration::from_secs(900))?;
+            self.progress(e.id, "building", "Building the MCP server…", 65);
+            let mut build = io::command(runtime.node()?);
+            build
+                .arg(runtime.npm()?)
+                .args(["run", &manifest.install.build_script])
+                .current_dir(&stage)
+                .env_remove("NODE_ENV");
+            runtime::with_node_path(&mut build, &runtime)?;
+            io::run_process(build, Duration::from_secs(600))?;
+            self.progress(
+                e.id,
+                "verifying",
+                "Verifying MCP initialization and the tool catalog…",
+                85,
+            );
+            let env = self.get_config(e.id)?;
+            let tool_count =
+                health::probe(&self.root, e, &manifest, &stage, &runtime.node()?, &env)?;
+            let revision = Revision {
+                commit: remote.commit.clone(),
+                version,
+                installed_at: timestamp(),
+                tool_count,
+                node_path: runtime.node()?.to_string_lossy().into(),
+                source_sha256: io::sha256(&archive),
+                manifest,
+            };
+            let destination = packages.join(&remote.commit);
+            if destination.exists() {
+                // A retained immutable revision can be used only after independently verifying its entrypoint.
+                let _usage = io::locked_file(&self.usage_path(e.id, &remote.commit), false)?;
+                let existing_manifest = fs::read(destination.join(".hub-revision.json"))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<Revision>(&b).ok());
+                if existing_manifest.as_ref().map(|r| r.source_sha256.as_str())
+                    != Some(revision.source_sha256.as_str())
+                {
+                    return Err("An existing revision directory does not match the verified download. It was left untouched.".into());
+                }
+                health::probe(
+                    &self.root,
+                    e,
+                    &revision.manifest,
+                    &destination,
+                    Path::new(&revision.node_path),
+                    &env,
+                )?;
+                fs::remove_dir_all(&stage).map_err(|e| e.to_string())?;
+            } else {
+                io::atomic_json(&stage.join(".hub-revision.json"), &revision)?;
+                fs::rename(&stage, &destination)
+                    .map_err(|e| format!("Cannot finalize staged installation: {e}"))?;
+                // Verify the final location: package managers and build tools can embed
+                // absolute staging paths. The active pointer still references the old version.
+                let _usage = io::locked_file(&self.usage_path(e.id, &remote.commit), true)?;
+                if let Err(error) = health::probe(
+                    &self.root,
+                    e,
+                    &revision.manifest,
+                    &destination,
+                    Path::new(&revision.node_path),
+                    &env,
+                ) {
+                    let _ = fs::remove_dir_all(&destination);
+                    return Err(format!("Final installation verification failed: {error}"));
+                }
+            }
+            let previous = state.installed.get(e.id).map(|i| i.current.clone());
+            state.installed.insert(
+                e.id.into(),
+                Installation {
+                    current: revision.clone(),
+                    previous,
+                    blocked_commit: None,
+                },
+            );
+            state.add_activity(
+                Some(e.id),
+                "installed",
+                format!(
+                    "{} v{} activated after verifying {tool_count} MCP tools.",
+                    e.name, revision.version
+                ),
+            );
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&stage);
+        }
+        result
+    }
+    pub fn probe(&self, id: &str) -> Result<Value, String> {
+        let entry = catalog::entry(id)?;
+        let state = self.read_state()?;
+        let installation = state.installed.get(id).ok_or("Install this MCP first.")?;
+        let revision = &installation.current;
+        let directory = self.revision_dir(id, revision)?;
+        let _usage = io::locked_file(&self.usage_path(id, &revision.commit), false)?;
+        if !self.read_state()?.installed.contains_key(id) {
+            return Err("This MCP has been uninstalled.".into());
+        }
+        let count = health::probe(
+            &self.root,
+            &entry,
+            &revision.manifest,
+            &directory,
+            Path::new(&revision.node_path),
+            &self.get_config(id)?,
+        )?;
+        Ok(json!({"id":id,"ok":true,"toolCount":count,"commit":revision.commit}))
+    }
+    pub fn rollback(&self, id: &str) -> Result<Dashboard, String> {
+        let entry = catalog::entry(id)?;
+        {
+            let _busy = self.busy_guard(id)?;
+            let _lock = self.write_lock()?;
+            let mut state = self.read_state()?;
+            let mut install = state
+                .installed
+                .get(id)
+                .cloned()
+                .ok_or("This MCP is not installed.")?;
+            let previous = install
+                .previous
+                .take()
+                .ok_or("No previous verified revision is available.")?;
+            let directory = self.revision_dir(id, &previous)?;
+            let _usage = io::locked_file(&self.usage_path(id, &previous.commit), false)?;
+            health::probe(
+                &self.root,
+                &entry,
+                &previous.manifest,
+                &directory,
+                Path::new(&previous.node_path),
+                &self.get_config(id)?,
+            )?;
+            install.blocked_commit = Some(install.current.commit.clone());
+            install.previous = Some(install.current);
+            install.current = previous;
+            state.installed.insert(id.into(), install);
+            state.errors.remove(id);
+            state.add_activity(Some(id),"rollback",format!("{} restored to its previous verified revision. This rejected revision is excluded from automatic updates.",entry.name));
+            self.save(&state)?;
+            self.prune_versions(&state);
+        }
+        self.dashboard()
+    }
+    fn prune_versions(&self, state: &State) {
+        for entry in catalog::catalog() {
+            let parent = self.root.join("packages").join(entry.id);
+            let files = match fs::read_dir(&parent) {
+                Ok(files) => files,
+                Err(_) => continue,
+            };
+            for file in files.flatten() {
+                let kind = match file.file_type() {
+                    Ok(kind) => kind,
+                    Err(_) => continue,
+                };
+                if !kind.is_dir() || kind.is_symlink() {
+                    continue;
+                }
+                let commit = match file.file_name().to_str() {
+                    Some(value) if catalog::valid_commit(value) => value.to_owned(),
+                    _ => continue,
+                };
+                if state
+                    .installed
+                    .get(entry.id)
+                    .map(|i| {
+                        i.current.commit == commit
+                            || i.previous
+                                .as_ref()
+                                .map(|r| r.commit == commit)
+                                .unwrap_or(false)
+                    })
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                // An older MCP session can still be using this revision. Never interrupt it.
+                if let Ok(_unused) = io::locked_file(&self.usage_path(entry.id, &commit), true) {
+                    let _ = fs::remove_dir_all(file.path());
+                }
+            }
+        }
+    }
+    fn cleanup(&self) {
+        if let Ok(_lock) = self.write_lock() {
+            if let Ok(state) = self.read_state() {
+                self.prune_versions(&state);
+            }
+        }
+    }
+    pub fn uninstall(&self, id: &str) -> Result<Dashboard, String> {
+        let entry = catalog::entry(id)?;
+        {
+            let _busy = self.busy_guard(id)?;
+            let _lock = self.write_lock()?;
+            let mut state = self.read_state()?;
+            if !state.installed.contains_key(id) {
+                return self.dashboard();
+            }
+            let packages = self.root.join("packages").join(id);
+            let mut held = Vec::new();
+            if packages.exists() {
+                for item in fs::read_dir(&packages).map_err(|e| e.to_string())? {
+                    let path = item.map_err(|e| e.to_string())?.path();
+                    if path.is_dir() {
+                        if let Some(commit) = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .filter(|c| catalog::valid_commit(c))
+                        {
+                            held.push(io::locked_file(&self.usage_path(id, commit), true)?);
+                        }
+                    }
+                }
+            }
+            // Usage locks are outside packages and remain held through deletion. Launchers recheck the atomic pointer after acquiring one.
+            state.installed.remove(id);
+            state.errors.remove(id);
+            state.add_activity(
+                Some(id),
+                "uninstalled",
+                format!(
+                    "{} removed. Its data and configuration were preserved.",
+                    entry.name
+                ),
+            );
+            self.save(&state)?;
+            if packages.exists() {
+                fs::remove_dir_all(&packages).map_err(|e| {
+                    format!("MCP is disconnected, but some package files could not be removed: {e}")
+                })?;
+            }
+            drop(held);
+        }
+        self.dashboard()
+    }
+    pub fn client_config(&self, id: Option<&str>) -> Result<String, String> {
+        if let Some(id) = id {
+            catalog::entry(id)?;
+        }
+        let state = self.read_state()?;
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut servers = serde_json::Map::new();
+        for e in catalog::catalog() {
+            if id.map(|i| i != e.id).unwrap_or(false) || !state.installed.contains_key(e.id) {
+                continue;
+            }
+            let mut server = json!({"command":exe.to_string_lossy(),"args":["--mcp",e.id]});
+            if std::env::var_os("XIM3K_HUB_DATA_DIR").is_some() {
+                server["env"] = json!({"XIM3K_HUB_DATA_DIR":self.root.to_string_lossy()});
+            }
+            servers.insert(format!("xim3k-{}", e.id), server);
+        }
+        serde_json::to_string_pretty(&json!({"mcpServers":servers})).map_err(|e| e.to_string())
+    }
+    pub fn diagnostics(&self) -> Result<Value, String> {
+        let state = self.read_state()?;
+        Ok(
+            json!({"hubVersion":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,"dataDirectory":self.root,"runtime":self.runtime.lock().map_err(|_|"Runtime lock failed")?.clone(),"installedCount":state.installed.len(),"catalogOwner":"Ximeeek","updateSource":"GitHub main commits; exact revision downloads","secretsIncluded":false}),
+        )
+    }
+    pub fn auto_cycle(&self) {
+        self.cleanup();
+        if self.refresh().is_err() {
+            return;
+        }
+        let state = match self.read_state() {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        if !state.preferences.auto_update {
+            return;
+        }
+        let ids = state
+            .installed
+            .iter()
+            .filter(|(id, i)| {
+                state
+                    .latest
+                    .get(*id)
+                    .map(|r| should_auto_update(i, r))
+                    .unwrap_or(false)
+            })
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for id in ids {
+            let _ = self.install(&id);
+        }
+    }
+    pub fn launch(&self, id: &str) -> Result<i32, String> {
+        let entry = catalog::entry(id)?;
+        let state = self.read_state()?;
+        let revision = state
+            .installed
+            .get(id)
+            .ok_or("This MCP is not installed. Open xim3k hub to install it.")?
+            .current
+            .clone();
+        let directory = self.revision_dir(id, &revision)?;
+        let _usage = io::locked_file(&self.usage_path(id, &revision.commit), false)?;
+        if !self.read_state()?.installed.contains_key(id) {
+            return Err(
+                "This MCP has been uninstalled. Open xim3k hub to install it again.".into(),
+            );
+        }
+        let mut cmd = health::launch_command(
+            &self.root,
+            &entry,
+            &revision.manifest,
+            &directory,
+            Path::new(&revision.node_path),
+            &self.get_config(id)?,
+        )?;
+        let mut child = cmd
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| format!("MCP could not start: {e}"))?;
+        let _job = io::ProcessJob::attach(&child)?;
+        let status = child
+            .wait()
+            .map_err(|e| format!("MCP process failed: {e}"))?;
+        Ok(status.code().unwrap_or(1))
+    }
+}
+
+fn should_auto_update(installation: &Installation, remote: &RemoteRevision) -> bool {
+    remote.commit != installation.current.commit
+        && installation.blocked_commit.as_deref() != Some(&remote.commit)
+}
+
+pub fn open_external(url: &str) -> Result<(), String> {
+    let allowed = catalog::catalog()
+        .iter()
+        .any(|e| url == format!("https://github.com/Ximeeek/{}", e.repo))
+        || url == "https://github.com/Ximeeek";
+    if !allowed {
+        return Err("Only verified catalog GitHub pages can be opened from the hub.".into());
+    }
+    open::that(url).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn auto_update_enabled_by_default() {
+        assert!(State::default().preferences.auto_update);
+    }
+    #[test]
+    fn state_round_trip_preserves_previous() {
+        let e = catalog::entry("reddit").unwrap();
+        let r = Revision {
+            commit: "a".repeat(40),
+            version: "1.0.0".into(),
+            installed_at: 123,
+            tool_count: 20,
+            node_path: "node".into(),
+            source_sha256: "b".repeat(64),
+            manifest: catalog::legacy_manifest(&e),
+        };
+        let mut s = State::default();
+        s.installed.insert(
+            "reddit".into(),
+            Installation {
+                current: r.clone(),
+                previous: Some(r),
+                blocked_commit: Some("b".repeat(40)),
+            },
+        );
+        let restored: State = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert_eq!(
+            restored.installed["reddit"]
+                .previous
+                .as_ref()
+                .unwrap()
+                .tool_count,
+            20
+        );
+        assert_eq!(
+            restored.installed["reddit"].blocked_commit,
+            Some("b".repeat(40))
+        );
+    }
+    #[test]
+    fn rollback_hold_excludes_only_rejected_revision() {
+        let entry = catalog::entry("reddit").unwrap();
+        let current = Revision {
+            commit: "a".repeat(40),
+            version: "1.0.0".into(),
+            installed_at: 1,
+            tool_count: 1,
+            node_path: "node".into(),
+            source_sha256: "0".repeat(64),
+            manifest: catalog::legacy_manifest(&entry),
+        };
+        let install = Installation {
+            current,
+            previous: None,
+            blocked_commit: Some("b".repeat(40)),
+        };
+        assert!(!should_auto_update(
+            &install,
+            &RemoteRevision {
+                commit: "a".repeat(40),
+                etag: None
+            }
+        ));
+        assert!(!should_auto_update(
+            &install,
+            &RemoteRevision {
+                commit: "b".repeat(40),
+                etag: None
+            }
+        ));
+        assert!(should_auto_update(
+            &install,
+            &RemoteRevision {
+                commit: "c".repeat(40),
+                etag: None
+            }
+        ));
+    }
+    #[test]
+    fn activity_is_bounded() {
+        let mut s = State::default();
+        for _ in 0..200 {
+            s.add_activity(None, "check", "checked".into());
+        }
+        assert_eq!(s.activity.len(), 100);
+    }
+    #[test]
+    fn env_and_data_survive_version_locations() {
+        let d = tempfile::tempdir().unwrap();
+        let e = catalog::entry("reddit").unwrap();
+        let env = health::effective_env(
+            d.path(),
+            &e,
+            &catalog::legacy_manifest(&e),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(
+            Path::new(&env["REDDIT_LOCAL_ARCHIVE_DB"]).starts_with(d.path().join("data/reddit"))
+        );
+        assert_eq!(env["TRANSPORT_TYPE"], "stdio");
+    }
+    #[test]
+    fn cleanup_preserves_current_previous_and_live_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = Manager {
+            root: root.path().to_path_buf(),
+            client: io::http_client().unwrap(),
+            busy: Default::default(),
+            runtime: Default::default(),
+            reporter: Default::default(),
+        };
+        let entry = catalog::entry("reddit").unwrap();
+        let revision = |commit: char| Revision {
+            commit: commit.to_string().repeat(40),
+            version: "1.0.0".into(),
+            installed_at: 0,
+            tool_count: 1,
+            node_path: "node".into(),
+            source_sha256: "0".repeat(64),
+            manifest: catalog::legacy_manifest(&entry),
+        };
+        let current = revision('a');
+        let previous = revision('b');
+        let stale = revision('c');
+        let live = revision('d');
+        for r in [&current, &previous, &stale, &live] {
+            fs::create_dir_all(manager.revision_dir("reddit", r).unwrap()).unwrap();
+        }
+        let staged = root.path().join("packages/reddit/.stage-working");
+        fs::create_dir_all(&staged).unwrap();
+        let live_lock =
+            io::locked_file(&manager.usage_path("reddit", &live.commit), false).unwrap();
+        let mut state = State::default();
+        state.installed.insert(
+            "reddit".into(),
+            Installation {
+                current: current.clone(),
+                previous: Some(previous.clone()),
+                blocked_commit: None,
+            },
+        );
+        manager.prune_versions(&state);
+        assert!(manager.revision_dir("reddit", &current).unwrap().exists());
+        assert!(manager.revision_dir("reddit", &previous).unwrap().exists());
+        assert!(!manager.revision_dir("reddit", &stale).unwrap().exists());
+        assert!(manager.revision_dir("reddit", &live).unwrap().exists());
+        assert!(staged.exists());
+        drop(live_lock);
+        manager.prune_versions(&state);
+        assert!(!manager.revision_dir("reddit", &live).unwrap().exists());
+    }
+}

@@ -1,0 +1,5 @@
+# Windows desktop release: use MSVC even when the system default is GNU.
+# For a native macOS/Linux port, use that host's stable toolchain.
+[toolchain]
+channel = "stable-x86_64-pc-windows-msvc"
+profile = "minimal"

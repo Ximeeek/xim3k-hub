@@ -1,0 +1,71 @@
+# xim3k hub
+
+A Tauri 2 desktop home for Ximeeek's five MCP research servers. Browse the **Hacking MCPs** collection, install servers locally, connect them to an MCP client and keep their source revisions up to date.
+
+The initial collection is Underc0de, elhacker, bugbounty.forum, UnknownCheats and Reddit. Only the five allowlisted repositories are installable. Skills are reserved for a later release.
+
+## Download
+
+Download the [Windows x64 installer from GitHub Releases](https://github.com/Ximeeek/xim3k-hub/releases/latest). Install and open the desktop application, then choose the MCP servers to install. SHA-256 checksums accompany the release assets.
+
+## Development
+
+Use Node.js 22 or newer, Rust stable and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/). On Windows, these include the Visual Studio C++ build tools and WebView2.
+
+```powershell
+cd 'C:\Users\jakub\Documents\xim3k hub'
+npm ci
+npm run desktop
+```
+
+For the frontend by itself:
+
+```powershell
+npm run dev
+```
+
+The browser preview supports browsing, search and source details. Installation requires the native desktop application; preview mode never simulates a successful installation.
+
+## Build and verify
+
+```powershell
+npm test
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
+npm run desktop:build
+```
+
+Tauri writes platform bundles to `src-tauri/target/x86_64-pc-windows-msvc/release/bundle`. The Windows build produces an NSIS installer. Run the installed application before copying its client configuration, so the exported command points to its installed location. This first release pins the Windows MSVC target in `.cargo/config.toml` and `rust-toolchain.toml`; a future native macOS/Linux build should use that host's stable toolchain and target.
+
+The real integration smoke runner uses a separate data directory and downloads the actual allowlisted GitHub source revisions:
+
+```powershell
+node scripts/desktop-smoke.mjs src-tauri/target/x86_64-pc-windows-msvc/release/xim3k-hub.exe --install
+```
+
+Its evidence is written to `artifacts/desktop-smoke.json`. It performs MCP discovery only; it does not execute forum research tools or change external accounts.
+
+## Installing and connecting
+
+1. Choose **Install** on a source card. The hub provisions a usable Node runtime if needed, downloads the exact GitHub commit, installs frozen dependencies and builds the server.
+2. The server must pass MCP initialization and tool discovery before it becomes active.
+3. Open its connection configuration and copy the generated Claude/Cursor `mcpServers` JSON or Codex TOML into your MCP client's configuration.
+4. Add optional source settings through the server's configuration panel. Browser sessions and optional source services retain their original setup requirements.
+
+Client configuration uses the hub's stable `--mcp <id>` launcher. Future MCP updates change the active revision without requiring a new path in every client. Restart a client connection when you want it to use a newly activated revision; an already running MCP process keeps its original revision.
+
+## Updates and compatibility
+
+With automatic updates enabled, the running hub checks the five `main` branches and installs newer commits. Builds take place in separate revision directories. A failed download, build, manifest check or MCP handshake leaves the active version intact. The previous working version remains available for rollback. User configuration and source data are stored separately from installed code.
+
+Arbitrary future breaking changes cannot be guaranteed compatible. Every MCP project receives a `xim3k-hub.json` manifest, a `HUB-COMPATIBILITY.md` maintenance guide and a CI discovery check. See [the contract](docs/COMPATIBILITY.md) for supported changes and the coordination required for a new runtime or schema. Source changes only reach users after they are published on the tracked GitHub branch.
+
+The hub application itself is updated through a new desktop build. This release implements automatic updates for the five managed MCPs, not a signed self-update service for the desktop binary.
+
+## Project notes
+
+- [Compatibility contract](docs/COMPATIBILITY.md)
+- [Design references](docs/DESIGN.md)
+- [Validation evidence](docs/VALIDATION.md)
+
+The application has no hosted account service or analytics. Downloads go directly to GitHub, the Node.js distribution service and the dependency registries used by the five projects. The MCPs continue to use the source transports documented in their own repositories.

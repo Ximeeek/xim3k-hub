@@ -1,0 +1,270 @@
+export interface ConfigField {
+  key: string;
+  label: string;
+  description: string;
+  secret?: boolean;
+  placeholder?: string;
+  defaultValue?: string;
+}
+export interface McpView {
+  id: string;
+  name: string;
+  repository: string;
+  description: string;
+  category: string;
+  tags: string[];
+  transport: string;
+  installed: boolean;
+  installedVersion?: string | null;
+  installedCommit?: string | null;
+  latestCommit?: string | null;
+  updateAvailable: boolean;
+  installedAt?: string | null;
+  toolCount?: number | null;
+  configFields: ConfigField[];
+  error?: string | null;
+  previousCommit?: string | null;
+  canRollback?: boolean;
+}
+export interface Activity {
+  id?: string;
+  timestamp?: string | number;
+  time?: string | number;
+  at?: string | number;
+  kind?: string;
+  action?: string;
+  message?: string;
+  title?: string;
+  mcpId?: string;
+  level?: string;
+  status?: string;
+}
+export interface Dashboard {
+  catalog: McpView[];
+  preferences: { autoUpdate: boolean };
+  runtime: {
+    ready: boolean;
+    nodeVersion?: string | null;
+    path?: string | null;
+  };
+  activity: Activity[];
+  busy: (string | { id: string; stage?: string })[];
+  lastChecked?: string | number | null;
+}
+export interface Progress {
+  id: string;
+  stage: string;
+  message: string;
+  percent?: number;
+}
+export type Page =
+  | "catalog"
+  | "installed"
+  | "updates"
+  | "activity"
+  | "settings";
+export type Filter = "all" | "bounty" | "reversing";
+export const CATALOG: McpView[] = [
+  {
+    id: "unknowncheats",
+    name: "UnknownCheats",
+    repository: "https://github.com/Ximeeek/unknowcheats-mcp",
+    description:
+      "Go deeper into reverse engineering. Structured forum research, persistent browser sessions, and an offline index.",
+    category: "hacking-mcp",
+    tags: ["Reverse engineering", "Game security", "Forums"],
+    transport: "stdio",
+    installed: false,
+    updateAvailable: false,
+    configFields: [],
+  },
+  {
+    id: "reddit",
+    name: "Reddit",
+    repository: "https://github.com/Ximeeek/reddit-hacking-mcp",
+    description:
+      "Follow the conversation. Curated security communities, deep archive search, and research with context.",
+    category: "hacking-mcp",
+    tags: ["Communities", "Security research", "Archives"],
+    transport: "stdio",
+    installed: false,
+    updateAvailable: false,
+    configFields: [],
+  },
+  {
+    id: "bugbounty-forum",
+    name: "bugbounty.forum",
+    repository: "https://github.com/Ximeeek/bugbounty-forum-mcp",
+    description:
+      "Connect the dots across bug bounty discussions, original reports, and the people behind them.",
+    category: "hacking-mcp",
+    tags: ["Bug bounty", "Web security", "Forums"],
+    transport: "stdio",
+    installed: false,
+    updateAvailable: false,
+    configFields: [],
+  },
+  {
+    id: "underc0de",
+    name: "Underc0de",
+    repository: "https://github.com/Ximeeek/underc0de-mcp",
+    description:
+      "Explore a different perspective. Live forum sources, exact citations, and Spanish-language security research.",
+    category: "hacking-mcp",
+    tags: ["Web security", "Spanish", "Forums"],
+    transport: "stdio",
+    installed: false,
+    updateAvailable: false,
+    configFields: [],
+  },
+  {
+    id: "elhacker",
+    name: "elhacker.net",
+    repository: "https://github.com/Ximeeek/elhacker-mcp",
+    description:
+      "Find the original thread. Native search, exact messages, topic history, and references from elhacker.net.",
+    category: "hacking-mcp",
+    tags: ["Web security", "Spanish", "Forums"],
+    transport: "stdio",
+    installed: false,
+    updateAvailable: false,
+    configFields: [],
+  },
+];
+export const PREVIEW: Dashboard = {
+  catalog: CATALOG,
+  preferences: { autoUpdate: true },
+  runtime: { ready: false },
+  activity: [],
+  busy: [],
+};
+export function selectCatalog(
+  catalog: McpView[],
+  page: Page,
+  filter: Filter,
+  query: string,
+): McpView[] {
+  const normalized = query.trim().toLocaleLowerCase();
+  return catalog.filter((m) => {
+    if (page === "installed" && !m.installed) return false;
+    if (page === "updates" && (!m.installed || !m.updateAvailable))
+      return false;
+    if (
+      filter === "bounty" &&
+      !["bugbounty-forum", "underc0de", "elhacker", "reddit"].includes(m.id)
+    )
+      return false;
+    if (filter === "reversing" && !["unknowncheats", "reddit"].includes(m.id))
+      return false;
+    return (
+      !normalized ||
+      [m.name, m.description, m.repository, ...m.tags]
+        .join(" ")
+        .toLocaleLowerCase()
+        .includes(normalized)
+    );
+  });
+}
+export function shortCommit(value?: string | null) {
+  return value?.slice(0, 7) || "—";
+}
+export function envPrefix(id: string) {
+  return (
+    (
+      {
+        unknowncheats: "UC_",
+        underc0de: "UNDERC0DE_",
+        elhacker: "ELHACKER_",
+        "bugbounty-forum": "BBF_",
+        reddit: "REDDIT_",
+      } as Record<string, string>
+    )[id] || ""
+  );
+}
+export function allowedEnvKey(id: string, key: string) {
+  return (
+    key.length <= 128 &&
+    /^[A-Z][A-Z0-9_]*$/.test(key) &&
+    Boolean(envPrefix(id)) &&
+    key.startsWith(envPrefix(id))
+  );
+}
+export function errorText(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.message;
+  return "Something went wrong. Please try again.";
+}
+export function isBusy(dashboard: Dashboard, id: string) {
+  return dashboard.busy.some((item) =>
+    typeof item === "string" ? item === id : item.id === id,
+  );
+}
+export function niceDate(value?: string | number | null) {
+  if (value == null) return "Not checked yet";
+  const d = new Date(
+    typeof value === "number" && value < 1e12 ? value * 1000 : value,
+  );
+  return Number.isNaN(d.valueOf())
+    ? "Just now"
+    : d.toLocaleString(undefined, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+}
+export function clientConfigToml(json: string): string {
+  const value: unknown = JSON.parse(json);
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("mcpServers" in value) ||
+    !value.mcpServers ||
+    typeof value.mcpServers !== "object"
+  )
+    throw new Error("The hub returned an unsupported MCP configuration.");
+  return (
+    Object.entries(value.mcpServers)
+      .map(([id, server]: [string, unknown]) => {
+        if (
+          !server ||
+          typeof server !== "object" ||
+          !("command" in server) ||
+          typeof server.command !== "string"
+        )
+          throw new Error(
+            "The hub returned a server without a launch command.",
+          );
+        const target = `mcp_servers.${JSON.stringify(id)}`;
+        const rows = [
+          `[${target}]`,
+          `command = ${JSON.stringify(server.command)}`,
+        ];
+        if ("args" in server) {
+          if (
+            !Array.isArray(server.args) ||
+            !server.args.every((arg) => typeof arg === "string")
+          )
+            throw new Error("The hub returned invalid launch arguments.");
+          rows.push(`args = ${JSON.stringify(server.args)}`);
+        }
+        if (
+          "env" in server &&
+          server.env &&
+          typeof server.env === "object" &&
+          Object.keys(server.env).length
+        ) {
+          rows.push("", `[${target}.env]`);
+          for (const [key, entry] of Object.entries(server.env)) {
+            if (typeof entry !== "string")
+              throw new Error(
+                "The hub returned a non-string environment value.",
+              );
+            rows.push(`${JSON.stringify(key)} = ${JSON.stringify(entry)}`);
+          }
+        }
+        return rows.join("\n");
+      })
+      .join("\n\n") + "\n"
+  );
+}

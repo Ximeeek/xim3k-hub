@@ -1,0 +1,217 @@
+mod catalog;
+mod health;
+mod io;
+mod manager;
+mod runtime;
+mod secrets;
+
+use manager::{Dashboard, Manager, Preferences};
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use tauri::Emitter;
+
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| format!("Hub operation failed: {e}"))?
+}
+#[tauri::command]
+async fn get_dashboard(manager: tauri::State<'_, Manager>) -> Result<Dashboard, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.dashboard()).await
+}
+#[tauri::command]
+async fn refresh_catalog(manager: tauri::State<'_, Manager>) -> Result<Dashboard, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.refresh()).await
+}
+#[tauri::command]
+async fn install_mcp(id: String, manager: tauri::State<'_, Manager>) -> Result<Dashboard, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.install(&id)).await
+}
+#[tauri::command]
+async fn update_mcp(id: String, manager: tauri::State<'_, Manager>) -> Result<Dashboard, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.install(&id)).await
+}
+#[tauri::command]
+async fn rollback_mcp(id: String, manager: tauri::State<'_, Manager>) -> Result<Dashboard, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.rollback(&id)).await
+}
+#[tauri::command]
+async fn uninstall_mcp(
+    id: String,
+    manager: tauri::State<'_, Manager>,
+) -> Result<Dashboard, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.uninstall(&id)).await
+}
+#[tauri::command(rename_all = "camelCase")]
+async fn set_preferences(
+    auto_update: bool,
+    manager: tauri::State<'_, Manager>,
+) -> Result<Dashboard, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.preferences(Preferences { auto_update })).await
+}
+#[tauri::command]
+async fn save_mcp_config(
+    id: String,
+    env: BTreeMap<String, String>,
+    manager: tauri::State<'_, Manager>,
+) -> Result<Dashboard, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.save_config(&id, env)).await
+}
+#[tauri::command]
+async fn get_mcp_config(
+    id: String,
+    manager: tauri::State<'_, Manager>,
+) -> Result<BTreeMap<String, String>, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.get_config(&id)).await
+}
+#[tauri::command]
+async fn get_client_config(
+    id: Option<String>,
+    manager: tauri::State<'_, Manager>,
+) -> Result<String, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.client_config(id.as_deref())).await
+}
+#[tauri::command]
+async fn get_diagnostics(manager: tauri::State<'_, Manager>) -> Result<Value, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.diagnostics()).await
+}
+#[tauri::command]
+async fn open_external(url: String) -> Result<(), String> {
+    blocking(move || manager::open_external(&url)).await
+}
+#[tauri::command]
+async fn probe_mcp(id: String, manager: tauri::State<'_, Manager>) -> Result<Value, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.probe(&id)).await
+}
+
+pub fn run() {
+    let manager = match Manager::new() {
+        Ok(manager) => manager,
+        Err(error) => {
+            eprintln!("xim3k hub: {error}");
+            return;
+        }
+    };
+    let background = manager.clone();
+    tauri::Builder::default()
+        .manage(manager)
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            background.set_reporter(std::sync::Arc::new(move |progress| {
+                let _ = handle.emit("hub:progress", progress);
+            }));
+            std::thread::Builder::new()
+                .name("hub-update-check".into())
+                .spawn(move || loop {
+                    background.auto_cycle();
+                    std::thread::sleep(std::time::Duration::from_secs(30 * 60));
+                })?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_dashboard,
+            refresh_catalog,
+            install_mcp,
+            update_mcp,
+            rollback_mcp,
+            uninstall_mcp,
+            set_preferences,
+            save_mcp_config,
+            get_mcp_config,
+            get_client_config,
+            get_diagnostics,
+            open_external,
+            probe_mcp
+        ])
+        .run(tauri::generate_context!())
+        .expect("Tauri could not start xim3k hub");
+}
+
+fn as_value(value: impl Serialize) -> Result<Value, String> {
+    serde_json::to_value(value).map_err(|e| e.to_string())
+}
+pub fn run_cli() -> Option<i32> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let mode = args.first().map(String::as_str)?;
+    if mode != "--mcp" && mode != "--hub-cli" {
+        return None;
+    }
+    let result = (|| -> Result<Value, String> {
+        let manager = Manager::new()?;
+        if mode == "--mcp" {
+            let id = args.get(1).ok_or("Usage: xim3k-hub --mcp <id>")?;
+            let code = manager.launch(id)?;
+            return Ok(json!({"exitCode":code}));
+        }
+        let action = args
+            .get(1)
+            .map(String::as_str)
+            .ok_or("Usage: xim3k-hub --hub-cli <action> [id] [JSON]")?;
+        let id = || {
+            args.get(2)
+                .map(String::as_str)
+                .ok_or("This action requires an MCP id.")
+        };
+        match action {
+            "dashboard" => as_value(manager.dashboard()?),
+            "refresh" => as_value(manager.refresh()?),
+            "install" | "update" => as_value(manager.install(id()?)?),
+            "rollback" => as_value(manager.rollback(id()?)?),
+            "uninstall" => as_value(manager.uninstall(id()?)?),
+            "probe" => manager.probe(id()?),
+            "client-config" => {
+                serde_json::from_str(&manager.client_config(args.get(2).map(String::as_str))?)
+                    .map_err(|e| e.to_string())
+            }
+            "get-config" => as_value(manager.get_config(id()?)?),
+            "diagnostics" => manager.diagnostics(),
+            "preferences" => {
+                let p: Preferences =
+                    serde_json::from_str(args.get(2).ok_or("preferences requires a JSON object")?)
+                        .map_err(|e| e.to_string())?;
+                as_value(manager.preferences(p)?)
+            }
+            "config" => {
+                let env: BTreeMap<String, String> = serde_json::from_str(
+                    args.get(3)
+                        .ok_or("config requires id and a JSON environment map")?,
+                )
+                .map_err(|e| e.to_string())?;
+                as_value(manager.save_config(id()?, env)?)
+            }
+            _ => Err("Unknown CLI action.".into()),
+        }
+    })();
+    Some(match result {
+        Ok(value) => {
+            if mode == "--mcp" {
+                value.get("exitCode").and_then(Value::as_i64).unwrap_or(1) as i32
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string(&value).unwrap_or_else(|_| "{}".into())
+                );
+                0
+            }
+        }
+        Err(error) => {
+            eprintln!("xim3k hub: {error}");
+            1
+        }
+    })
+}

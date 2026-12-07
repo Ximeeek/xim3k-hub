@@ -1,0 +1,10 @@
+:root {
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --paper: #f5f5ef;
+  --ink: #30382a;
+  --sidebar: #22251e;
+  --line: #e1e6d6;
+  --orange: #ed804f;
+  color-scheme: light;
+}
