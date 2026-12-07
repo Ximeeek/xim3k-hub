@@ -85,6 +85,7 @@ try {
       .getByRole("button", { name: "Connect to your AI", exact: true })
       .click();
     const dialog = page.getByRole("dialog");
+    await dialog.getByRole("tab", { name: "Manual setup" }).click();
     await page.waitForFunction(() =>
       document.querySelector("dialog pre")?.textContent?.includes("mcpServers"),
     );

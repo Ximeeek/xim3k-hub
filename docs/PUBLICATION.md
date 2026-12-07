@@ -1,5 +1,13 @@
 # GitHub publication
 
+## v0.2.0 — AI client connections
+
+[Release v0.2.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.2.0) adds detected local AI-client destinations, additive one-click MCP connection and guarded Undo. Native configuration handling and the interface are separate commits, followed by documentation and repeatable integration checks. No existing commits were rewritten.
+
+Installer: `xim3k-hub_0.2.0_x64-setup.exe` (2,968,729 bytes). SHA-256: `ce68687ebc055aa958bfbdfc6d677a16d0978b633c803540e23a37f940a37d24`.
+
+The release includes checksums, a build manifest, the feature validation report, executable/UI evidence and screenshots. See [AI client validation](AI-CLIENT-VALIDATION.md) for the exact coverage and its limits. The earlier MCP compatibility PRs below remain a separate publication and were not modified by this feature.
+
 Published on 2026-12-07 to [Ximeeek/xim3k-hub](https://github.com/Ximeeek/xim3k-hub), a public repository. The initial implementation commit is `cfd2246395206924f61b7c585d57945368c7bbeb`. Commits were created from the actual local changes using the configured Git identity and current timestamps.
 
 ## Windows release

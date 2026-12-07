@@ -49,10 +49,14 @@ Its evidence is written to `artifacts/desktop-smoke.json`. It performs MCP disco
 
 1. Choose **Install** on a source card. The hub provisions a usable Node runtime if needed, downloads the exact GitHub commit, installs frozen dependencies and builds the server.
 2. The server must pass MCP initialization and tool discovery before it becomes active.
-3. Open its connection configuration and copy the generated Claude/Cursor `mcpServers` JSON or Codex TOML into your MCP client's configuration.
+3. Open **AI clients**, then choose **Connect** beside a detected client. The hub adds missing installed servers, saves a backup, and leaves existing settings and colliding server names intact. A source card's Connect action limits the connection to that MCP.
 4. Add optional source settings through the server's configuration panel. Browser sessions and optional source services retain their original setup requirements.
 
 Client configuration uses the hub's stable `--mcp <id>` launcher. Future MCP updates change the active revision without requiring a new path in every client. Restart a client connection when you want it to use a newly activated revision; an already running MCP process keeps its original revision.
+
+**Undo last connection** restores the original bytes only while the file still exactly matches the hub's last write. If another application changes it, Undo stops and retains the backup. Windows backups use account-bound DPAPI encryption; temporary configuration files have a restrictive DACL from creation. Manual JSON, Codex TOML, and VS Code editor-managed JSON exports remain available.
+
+Detection supports documented local configurations for Claude Code CLI/IDE, Claude Desktop, Codex CLI/IDE/app, Antigravity CLI/IDE/app, Cursor, GitHub Copilot, Windsurf, Gemini CLI, Cline, Roo Code, Zed and Devin Local. Existing legacy/Insiders/Store files appear separately when their destination can be established. Remote/WSL/cloud hosts, arbitrary custom profiles, and Continue's global YAML require manual setup. Client trust prompts and administrator restrictions still apply. See [client integration and recovery](docs/AI-CLIENTS.md) for exact paths and limits.
 
 ## Updates and compatibility
 
@@ -68,5 +72,7 @@ The hub application itself is updated through a new desktop build. This release 
 - [Design references](docs/DESIGN.md)
 - [Validation evidence](docs/VALIDATION.md)
 - [GitHub publication and compatibility PRs](docs/PUBLICATION.md)
+- [AI client connection, backup and recovery](docs/AI-CLIENTS.md)
+- [AI client validation](docs/AI-CLIENT-VALIDATION.md)
 
 The application has no hosted account service or analytics. Downloads go directly to GitHub, the Node.js distribution service and the dependency registries used by the five projects. The MCPs continue to use the source transports documented in their own repositories.
