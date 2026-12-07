@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ClientMark } from "./ClientMark";
 import { displayLocalPath } from "./privacy";
@@ -20,6 +20,7 @@ import {
   LoaderCircle,
   Monitor,
   Plug,
+  PlugZap,
   RefreshCw,
   ScanLine,
   ShieldCheck,
@@ -49,16 +50,23 @@ type Props = {
   compact?: boolean;
 };
 
+export function surfaceLabel(name: string): { label: string; description?: string } {
+  return name === "IDE"
+    ? { label: "ADP", description: "Agentic Development Platform integration" }
+    : { label: name };
+}
+
 function Surface({ name }: { name: string }) {
+  const { label, description } = surfaceLabel(name);
   const Icon = /CLI|terminal/i.test(name)
     ? Terminal
     : /IDE|code|editor/i.test(name)
       ? Code2
       : Monitor;
   return (
-    <span className="ai-surface">
-      <Icon size={10} />
-      {name}
+    <span className="ai-surface" title={description} aria-label={description}>
+      <Icon size={10} aria-hidden="true" />
+      {label}
     </span>
   );
 }
@@ -67,25 +75,38 @@ function ClientCard({
   client,
   installedCount,
   busy,
-  restoring,
+  operation,
   refreshing,
   expanded,
   onToggle,
   onConnect,
   onUndo,
+  onDisconnect,
   onFolder,
 }: {
   client: AiClient;
   installedCount: number;
   busy: string | null;
-  restoring: boolean;
+  operation: "connect" | "undo" | "disconnect";
   refreshing: boolean;
   expanded: boolean;
   onToggle: () => void;
   onConnect: () => void;
   onUndo: () => void;
+  onDisconnect: () => void;
   onFolder: () => void;
 }) {
+  const [confirmingDisconnect, setConfirmingDisconnect] = useState(false);
+  const disconnectButton = useRef<HTMLButtonElement>(null);
+  const confirmButton = useRef<HTMLButtonElement>(null);
+  const detailsButton = useRef<HTMLButtonElement>(null);
+  const cardId = useId().replace(/:/g, "");
+  useEffect(() => {
+    if (confirmingDisconnect) confirmButton.current?.focus();
+  }, [confirmingDisconnect]);
+  useEffect(() => {
+    if (!client.disconnectAvailable) setConfirmingDisconnect(false);
+  }, [client.disconnectAvailable]);
   const status = aiClientStatus(client, installedCount);
   const writing = busy === client.id;
   const ready =
@@ -94,7 +115,8 @@ function ClientCard({
     client.connected.length > 0 &&
     client.added.length === 0 &&
     !client.conflicts.length;
-  const detailsId = `client-details-${client.id.replace(/[^a-z0-9-]/gi, "-")}`;
+  const detailsId = `${cardId}-details`;
+  const disconnectId = `${cardId}-disconnect`;
   return (
     <div
       className={`ai-client-card ${expanded ? "is-expanded" : ""} ${client.detected ? "is-detected" : ""}`}
@@ -128,7 +150,7 @@ function ClientCard({
             }}
             aria-label={
               writing
-                ? `${restoring ? "Restoring" : "Connecting"} ${client.name}`
+                ? `${operation === "undo" ? "Restoring" : operation === "disconnect" ? "Disconnecting" : "Connecting"} ${client.name}`
                 : configured
                   ? `${client.name} configured`
                   : `Connect to ${client.name}`
@@ -142,25 +164,69 @@ function ClientCard({
               <Plug size={14} />
             )}
             {writing
-              ? restoring
+              ? operation === "undo"
                 ? "Restoring…"
-                : "Saving…"
+                : operation === "disconnect" ? "Disconnecting…" : "Saving…"
               : configured
                 ? "Configured"
                 : "Connect"}
             {!writing && !configured && <ArrowRight size={13} />}
           </button>
-          <button
-            className="ai-details-toggle"
-            aria-expanded={expanded}
-            aria-controls={detailsId}
-            onClick={onToggle}
-          >
-            Details
-            <ChevronDown size={12} />
-          </button>
+          <div className="ai-secondary-actions">
+            <button
+              ref={detailsButton}
+              className="ai-details-toggle"
+              aria-expanded={expanded}
+              aria-controls={detailsId}
+              onClick={onToggle}
+            >
+              Details
+              <ChevronDown size={12} />
+            </button>
+            {client.disconnectAvailable && (
+              <button
+                ref={disconnectButton}
+                className="ai-disconnect-button"
+                onClick={() => setConfirmingDisconnect(true)}
+                disabled={Boolean(busy) || refreshing}
+                aria-label={`Disconnect hub MCPs from ${client.name}`}
+                aria-expanded={confirmingDisconnect}
+                aria-controls={disconnectId}
+              >
+                Disconnect
+              </button>
+            )}
+          </div>
         </div>
       </div>
+      {confirmingDisconnect && (
+        <div className="ai-disconnect-confirm" id={disconnectId} role="group" aria-label={`Confirm disconnection from ${client.name}`}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            event.stopPropagation();
+            setConfirmingDisconnect(false);
+            disconnectButton.current?.focus();
+          }}>
+          <div>
+            <strong>Disconnect all hub MCPs from {client.name}?</strong>
+            <p>Only unchanged entries added by this hub are removed. Entries you edited and other settings stay in place. Automatic additions stop for this client.</p>
+          </div>
+          <div className="ai-disconnect-confirm-actions">
+            <button className="button light" onClick={() => {
+              setConfirmingDisconnect(false);
+              disconnectButton.current?.focus();
+            }} disabled={Boolean(busy)}>Cancel</button>
+            <button ref={confirmButton} className="button danger" onClick={() => {
+              detailsButton.current?.focus();
+              setConfirmingDisconnect(false);
+              onDisconnect();
+            }} disabled={Boolean(busy) || refreshing}>
+              <PlugZap size={13} aria-hidden="true" />
+              Disconnect hub MCPs
+            </button>
+          </div>
+        </div>
+      )}
       {expanded && (
         <div className="ai-client-details" id={detailsId}>
           <div className="ai-config-location">
@@ -177,6 +243,12 @@ function ClientCard({
             <div className="ai-inline-problem">
               <Undo2 size={14} />
               <p>{client.undoProblem}</p>
+            </div>
+          )}
+          {client.disconnectProblem && (
+            <div className="ai-inline-problem">
+              <ShieldCheck size={14} />
+              <p>{client.disconnectProblem}</p>
             </div>
           )}
           {client.conflicts.length > 0 && (
@@ -248,16 +320,21 @@ export function Connections({
   onExplore,
   compact = false,
 }: Props) {
+  const connectionId = useId().replace(/:/g, "");
   const [tab, setTab] = useState<"automatic" | "manual">("automatic");
+  const [manualVisited, setManualVisited] = useState(false);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const panelsRef = useRef<HTMLDivElement>(null);
   const [scan, setScan] = useState<ClientScan | null>(null);
   const [loading, setLoading] = useState(native);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const [restoring, setRestoring] = useState(false);
+  const [operation, setOperation] = useState<"connect" | "undo" | "disconnect">("connect");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [showOther, setShowOther] = useState(false);
   const [result, setResult] = useState<ClientConnectionResult | null>(null);
   const [notice, setNotice] = useState("");
+  const [noticeWarning, setNoticeWarning] = useState(false);
   const sequence = useRef(0);
   const writing = useRef(false);
   const listedClients = useRef(new Set<string>());
@@ -266,6 +343,14 @@ export function Connections({
   const scopeName = id
     ? scope[0]?.name || "Selected MCP"
     : "All installed MCPs";
+  const selectTab = (next: "automatic" | "manual") => {
+    // Move focus before the old panel becomes inert, including its inline links.
+    if (panelsRef.current?.contains(document.activeElement)) {
+      tabsRef.current?.querySelector<HTMLButtonElement>(`[data-setup-tab="${next}"]`)?.focus();
+    }
+    if (next === "manual") setManualVisited(true);
+    setTab(next);
+  };
   const refresh = async () => {
     if (!native) return;
     const request = ++sequence.current;
@@ -296,11 +381,12 @@ export function Connections({
   const connect = async (client: AiClient) => {
     if (!native || writing.current || loading) return;
     writing.current = true;
-    setRestoring(false);
+    setOperation("connect");
     setBusy(client.id);
     setError("");
     setResult(null);
     setNotice("");
+    setNoticeWarning(false);
     try {
       const connected = await invoke<ClientConnectionResult>(
         "connect_ai_client",
@@ -324,11 +410,12 @@ export function Connections({
   const undo = async (client: AiClient) => {
     if (!native || writing.current || loading) return;
     writing.current = true;
-    setRestoring(true);
+    setOperation("undo");
     setBusy(client.id);
     setError("");
     setResult(null);
     setNotice("");
+    setNoticeWarning(false);
     try {
       const undone = await invoke<{ clientId: string; message: string }>(
         "undo_ai_client",
@@ -336,6 +423,36 @@ export function Connections({
       );
       setNotice(undone.message);
       notify(undone.message);
+      await refresh();
+    } catch (e) {
+      const message = errorText(e);
+      await refresh();
+      setError(message);
+      notify(message, true);
+    } finally {
+      writing.current = false;
+      setBusy(null);
+    }
+  };
+  const disconnect = async (client: AiClient) => {
+    if (!native || writing.current || loading) return;
+    writing.current = true;
+    setOperation("disconnect");
+    setBusy(client.id);
+    setError("");
+    setResult(null);
+    setNotice("");
+    setNoticeWarning(false);
+    try {
+      const disconnected = await invoke<{
+        clientId: string;
+        removed: string[];
+        retained: string[];
+        message: string;
+      }>("disconnect_ai_client", { clientId: client.id });
+      setNotice(disconnected.message);
+      setNoticeWarning(disconnected.retained.length > 0);
+      notify(disconnected.message, disconnected.retained.length > 0);
       await refresh();
     } catch (e) {
       const message = errorText(e);
@@ -369,7 +486,7 @@ export function Connections({
       client={client}
       installedCount={count}
       busy={busy}
-      restoring={restoring}
+      operation={operation}
       refreshing={loading}
       expanded={expanded === client.id}
       onToggle={() =>
@@ -377,6 +494,7 @@ export function Connections({
       }
       onConnect={() => void connect(client)}
       onUndo={() => void undo(client)}
+      onDisconnect={() => void disconnect(client)}
       onFolder={() => void folder(client)}
     />
   );
@@ -405,6 +523,7 @@ export function Connections({
         )}
       </div>
       <div
+        ref={tabsRef}
         className="ai-connection-tabs"
         role="tablist"
         aria-label="Connection method"
@@ -420,9 +539,9 @@ export function Connections({
                 : tab === "automatic"
                   ? "manual"
                   : "automatic";
-          setTab(next);
+          selectTab(next);
           event.currentTarget
-            .querySelector<HTMLButtonElement>(`#${next}-client-tab`)
+            .querySelector<HTMLButtonElement>(`[data-setup-tab="${next}"]`)
             ?.focus();
         }}
       >
@@ -430,9 +549,10 @@ export function Connections({
           role="tab"
           tabIndex={tab === "automatic" ? 0 : -1}
           aria-selected={tab === "automatic"}
-          aria-controls="automatic-client-panel"
-          id="automatic-client-tab"
-          onClick={() => setTab("automatic")}
+          aria-controls={`${connectionId}-automatic-client-panel`}
+          id={`${connectionId}-automatic-client-tab`}
+          data-setup-tab="automatic"
+          onClick={() => selectTab("automatic")}
         >
           <ScanLine size={14} />
           Automatic setup{detectedCount > 0 && <span>{detectedCount}</span>}
@@ -441,19 +561,24 @@ export function Connections({
           role="tab"
           tabIndex={tab === "manual" ? 0 : -1}
           aria-selected={tab === "manual"}
-          aria-controls="manual-client-panel"
-          id="manual-client-tab"
-          onClick={() => setTab("manual")}
+          aria-controls={`${connectionId}-manual-client-panel`}
+          id={`${connectionId}-manual-client-tab`}
+          data-setup-tab="manual"
+          onClick={() => selectTab("manual")}
         >
           <Code2 size={14} />
           Manual setup
         </button>
       </div>
-      {tab === "automatic" ? (
+      <div className="ai-setup-panels" ref={panelsRef}>
         <div
           role="tabpanel"
-          id="automatic-client-panel"
-          aria-labelledby="automatic-client-tab"
+          id={`${connectionId}-automatic-client-panel`}
+          aria-labelledby={`${connectionId}-automatic-client-tab`}
+          data-active={tab === "automatic"}
+          aria-hidden={tab !== "automatic"}
+          inert={tab !== "automatic"}
+          tabIndex={tab === "automatic" ? 0 : -1}
         >
           <div className="ai-connection-scope">
             <span>
@@ -527,7 +652,7 @@ export function Connections({
                     </p>
                     <button
                       className="ai-text-button"
-                      onClick={() => setTab("manual")}
+                      onClick={() => selectTab("manual")}
                     >
                       Open manual setup
                       <ArrowRight size={13} />
@@ -606,8 +731,8 @@ export function Connections({
                     </div>
                   </div>
                 ) : notice ? (
-                  <div className="ai-feedback success" role="status">
-                    <Undo2 size={17} />
+                  <div className={`ai-feedback ${noticeWarning ? "error" : "success"}`} role="status">
+                    {noticeWarning ? <ShieldCheck size={17} /> : <CheckCheck size={17} />}
                     <p>{notice}</p>
                   </div>
                 ) : null}
@@ -616,25 +741,29 @@ export function Connections({
                 <Info size={12} />
                 Local user configurations only. Remote, WSL and custom profiles
                 can use manual setup. Connecting enables automatic additions for future installs;
-                Undo pauses them. Restart your AI client to load new servers when required.
+                Undo pauses them; Disconnect removes unchanged hub entries and pauses future additions.
+                Restart your AI client to load configuration changes when required.
               </p>
             </>
           )}
         </div>
-      ) : (
         <div
           role="tabpanel"
-          id="manual-client-panel"
-          aria-labelledby="manual-client-tab"
+          id={`${connectionId}-manual-client-panel`}
+          aria-labelledby={`${connectionId}-manual-client-tab`}
+          data-active={tab === "manual"}
+          aria-hidden={tab !== "manual"}
+          inert={tab !== "manual"}
+          tabIndex={tab === "manual" ? 0 : -1}
         >
-          <ManualSetup
+          {manualVisited && <ManualSetup
             installed={scope}
             id={id}
             notify={notify}
             onExplore={onExplore}
-          />
+          />}
         </div>
-      )}
+      </div>
     </section>
   );
 }

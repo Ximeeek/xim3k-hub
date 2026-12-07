@@ -230,6 +230,13 @@ html[data-theme="dark"] .ai-detection-evidence { color: #a0b98a; }
 html[data-theme="dark"] .ai-config-location > code { color: #c0dba5; }
 html[data-theme="dark"] .ai-count.plus { color: #f0b68b; }
 html[data-theme="dark"] .ai-detail-actions .undo { color: #d9b48b; }
+html[data-theme="dark"] .ai-disconnect-button { color: #d9b48b; }
+html[data-theme="dark"] .ai-disconnect-button:hover:not(:disabled) { color: #ffd3ae; }
+html[data-theme="dark"] .ai-disconnect-confirm {
+  background: #292018;
+  border-color: #504032;
+  color: #dfc1a5;
+}
 html[data-theme="dark"] .ai-inline-problem { background: #3a2b1b; color: #dfbb8c; }
 html[data-theme="dark"] .ai-feedback { background: #22351a; color: #b7d49c; border-color: #496333; }
 html[data-theme="dark"] .ai-feedback strong { color: #d1e9b8; }
