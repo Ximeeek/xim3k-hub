@@ -59,7 +59,7 @@ const state = {
 };
 const fixture = `const readline=require('node:readline');
 const input=readline.createInterface({input:process.stdin});
-input.on('line',line=>{ const m=JSON.parse(line); if(m.id==null)return; const result=m.method==='initialize'?{protocolVersion:'2024-11-05',serverInfo:{name:'fixture',version:'1.0.0'},capabilities:{tools:{}}}:{tools:[{name:'fixture_read',description:'Fixture only',inputSchema:{type:'object',properties:{}}}]}; process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n'); });
+input.on('line',line=>{ const m=JSON.parse(line); if(m.id==null)return; const result=m.method==='initialize'?{protocolVersion:'2024-11-05',serverInfo:{name:'fixture',version:'1.0.0'},capabilities:{tools:{}}}:{tools:[{name:'fixture_read',description:'Fixture only',inputSchema:{type:'object',properties:{}}}]}; const reply=()=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result})+'\\n'); if(m.method==='tools/call')setTimeout(reply,1500);else reply(); });
 input.on('close',()=>process.exit(0));
 `;
 for (const commit of [oldCommit, newCommit]) {
@@ -169,7 +169,7 @@ try {
     },
   );
   await check(
-    "uninstall protects a running stable-launcher session",
+    "uninstall protects an unfinished stable-launcher request",
     async () => {
       live = spawn(executable, ["--mcp", id], {
         env,
@@ -203,15 +203,25 @@ try {
       } finally {
         clearTimeout(startTimer);
       }
+      const completed = once(live.stdout, "data");
+      live.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "fixture_read", arguments: {} } }) + "\n");
+      const deadline = Date.now() + 5000;
+      while (true) {
+        const usage = (await command(["usage"])).find((m) => m.id === id);
+        if (usage.sessions.some((session) => session.activeRequests > 0)) break;
+        assert.ok(Date.now() < deadline, "Fixture request must become active.");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
       await assert.rejects(
         command(["uninstall", id]),
-        /in use|using this installation|busy|active|running/i,
+        /unfinished request/i,
       );
       assert.equal(
         (await command(["dashboard"])).catalog.find((m) => m.id === id)
           .installedCommit,
         oldCommit,
       );
+      await completed;
       const ended = once(live, "close");
       live.stdin.end();
       await ended;

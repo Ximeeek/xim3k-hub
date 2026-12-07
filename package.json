@@ -17,6 +17,8 @@
     "test:desktop": "node scripts/desktop-smoke.mjs",
     "test:webview": "node scripts/webview-smoke.mjs",
     "test:lifecycle": "node scripts/lifecycle-smoke.mjs",
+    "test:mcp-usage": "node scripts/mcp-usage-smoke.mjs",
+    "test:mcp-usage-ui": "node scripts/mcp-usage-ui-smoke.mjs",
     "test:clients": "node scripts/client-connections-smoke.mjs",
     "test:clients-ui": "node scripts/client-connections-webview.mjs",
     "test:ux": "node scripts/ux-polish-smoke.mjs",
