@@ -39,6 +39,7 @@ pub struct AiClient {
     conflicts: Vec<String>,
     problem: Option<String>,
     can_connect: bool,
+    auto_sync_enabled: bool,
     undo_available: bool,
     undo_problem: Option<String>,
     last_connected_at: Option<u64>,
@@ -122,6 +123,19 @@ struct ConnectionRecord {
     added: Vec<String>,
     created_at: u64,
     undone: bool,
+}
+
+/// Explicit consent before any server exists. It is not an ownership receipt:
+/// no entry or configuration file is created merely by enrolling a client.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EnrollmentRecord {
+    schema: u32,
+    client_id: String,
+    config_path: PathBuf,
+    config_existed: bool,
+    after_operation_id: Option<String>,
+    created_at: u64,
 }
 
 struct Snapshot {
@@ -291,6 +305,59 @@ fn latest_record(root: &Path, target: &TargetSpec) -> Result<Option<ConnectionRe
     Ok(Some(record))
 }
 
+fn enrollment_record(root: &Path, target: &TargetSpec) -> Result<Option<EnrollmentRecord>, String> {
+    let path = connection_dir(root, &target.id).join("enrollment.json");
+    validate_path(&path)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let record: EnrollmentRecord = serde_json::from_slice(&bounded_read(&path, 128 * 1024)?)
+        .map_err(|_| {
+            "The saved automatic connection consent is damaged. No client settings were changed."
+        })?;
+    if record.schema != 1
+        || record.client_id != target.id
+        || record.config_path != target.config_path
+        || record
+            .after_operation_id
+            .as_ref()
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_err())
+    {
+        return Err("The automatic connection destination changed or its consent could not be verified. No client settings were changed.".into());
+    }
+    Ok(Some(record))
+}
+
+fn awaiting_first_addition(
+    enrollment: &EnrollmentRecord,
+    latest: Option<&ConnectionRecord>,
+) -> bool {
+    // A new successful addition consumes this initial consent without another
+    // write. Later installs use that addition's normal launcher anchors.
+    enrollment.after_operation_id.as_deref() == latest.map(|record| record.operation_id.as_str())
+}
+
+fn auto_sync_enabled(root: &Path, target: &TargetSpec) -> Result<bool, String> {
+    if connection_dir(root, &target.id)
+        .join("auto-additions-paused")
+        .exists()
+    {
+        return Ok(false);
+    }
+    let latest = latest_record(root, target)?;
+    let enrollment = enrollment_record(root, target)?;
+    if enrollment
+        .as_ref()
+        .is_some_and(|consent| awaiting_first_addition(consent, latest.as_ref()))
+    {
+        // A removed latest pointer must not make previously consumed initial
+        // consent appear unused again. Validate the bounded ownership ledger.
+        ownership_history(root, target, None)?;
+        return Ok(true);
+    }
+    Ok(latest.is_some_and(|record| !record.undone))
+}
+
 fn undo_status(
     root: &Path,
     target: &TargetSpec,
@@ -458,7 +525,10 @@ fn ownership_history(
         if !name.ends_with(".json")
             || matches!(
                 name,
-                "latest.json" | "disconnect-state.json" | "disconnect-pending.json"
+                "latest.json"
+                    | "disconnect-state.json"
+                    | "disconnect-pending.json"
+                    | "enrollment.json"
             )
         {
             continue;
@@ -652,15 +722,19 @@ pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, Str
             .as_ref()
             .map_err(Clone::clone)
             .and_then(|s| merge(&target, s, servers));
+        let enrollment = auto_sync_enabled(root, &target);
         let problem = target
             .unsupported
             .clone()
-            .or_else(|| output.as_ref().err().cloned());
+            .or_else(|| output.as_ref().err().cloned())
+            .or_else(|| enrollment.as_ref().err().cloned());
         let (added, connected, conflicts) = match output {
             Ok(output) => (output.added, output.unchanged, output.conflicts),
             Err(_) => (vec![], vec![], vec![]),
         };
-        let detected = !target.evidence.is_empty();
+        let runtime = crate::client_runtime::view(root, &target.id, &runtime_snapshot);
+        let detected = !target.evidence.is_empty() || runtime.running;
+        let auto_sync_enabled = enrollment.unwrap_or(false);
         let (undo_available, undo_problem, last_connected_at) =
             undo_status(root, &target, current.as_ref().ok());
         let (disconnect_available, disconnect_problem) =
@@ -674,8 +748,11 @@ pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, Str
                 ),
                 Err(error) => (false, Some(error)),
             };
-        let can_connect = detected && problem.is_none() && !added.is_empty();
-        let runtime = crate::client_runtime::view(root, &target.id, &runtime_snapshot);
+        let disconnect_available =
+            disconnect_available || (disconnect_problem.is_none() && auto_sync_enabled);
+        let can_connect = detected
+            && problem.is_none()
+            && (!added.is_empty() || (servers.is_empty() && !auto_sync_enabled));
         clients.push(AiClient {
             id: target.id,
             name: target.name,
@@ -698,6 +775,7 @@ pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, Str
             conflicts,
             problem,
             can_connect,
+            auto_sync_enabled,
             undo_available,
             undo_problem,
             last_connected_at,
@@ -1080,10 +1158,17 @@ fn sync_connected_target(
         "The saved connection could not be verified. Reconnect this client to confirm its destination."
             .to_string()
     })?;
-    let Some(record) = record.filter(|record| !record.undone) else {
+    let enrollment = enrollment_record(root, target).map_err(|_| {
+        "The saved automatic connection consent could not be verified. Review this client in AI clients."
+            .to_string()
+    })?;
+    let initial_consent = enrollment
+        .as_ref()
+        .filter(|consent| awaiting_first_addition(consent, record.as_ref()));
+    if record.as_ref().is_none_or(|record| record.undone) && initial_consent.is_none() {
         return Ok(None);
-    };
-    validate_connection(target, servers).map_err(|_| {
+    }
+    validate_connection(root, target).map_err(|_| {
         "The previously connected client is unavailable or its destination is unsupported. Review it in AI clients."
             .to_string()
     })?;
@@ -1091,20 +1176,26 @@ fn sync_connected_target(
         "The client configuration could not be safely read. Review it in AI clients before reconnecting."
             .to_string()
     })?;
-    if original.bytes.is_none() {
+    if initial_consent.is_some() {
+        ownership_history(root, target, Some(&original)).map_err(|_| {
+            "Initial automatic connection consent has inconsistent ownership history. Review this client before reconnecting.".to_string()
+        })?;
+    }
+    if original.bytes.is_none() && initial_consent.is_none_or(|consent| consent.config_existed) {
         return Err("The previously connected configuration was removed. Automatic connection has not recreated it; reconnect explicitly to confirm.".into());
     }
     // The exact post-connect hash also verifies legacy enrollment if the hub
     // executable has moved. It authorizes only this addition; existing launcher
     // commands remain byte-for-byte untouched. No receipt migration is needed.
-    if record.added.is_empty() {
-        return Err("The saved connection has no verified launcher. Reconnect this client to enable automatic additions.".into());
-    }
-    if original.hash().as_deref() != Some(&record.after_hash) {
-        // Unrelated user edits need not revoke enrollment. Reconstruct every
-        // recorded addition from the allowlisted current launchers instead.
-        // Removed/edited launchers or an unprovable moved-executable case pause.
-        let anchors = record
+    if let Some(record) = record.filter(|_| initial_consent.is_none()) {
+        if record.added.is_empty() {
+            return Err("The saved connection has no verified launcher. Reconnect this client to enable automatic additions.".into());
+        }
+        if original.hash().as_deref() != Some(&record.after_hash) {
+            // Unrelated user edits need not revoke enrollment. Reconstruct every
+            // recorded addition from the allowlisted current launchers instead.
+            // Removed/edited launchers or an unprovable moved-executable case pause.
+            let anchors = record
             .added
             .iter()
             .map(|name| {
@@ -1115,12 +1206,13 @@ fn sync_connected_target(
                     .ok_or_else(|| "A saved launcher is no longer recognized. Reconnect this client to confirm its setup.".to_string())
             })
             .collect::<Result<Map<_, _>, _>>()?;
-        let verification = merge(target, &original, &anchors).map_err(|_| {
+            let verification = merge(target, &original, &anchors).map_err(|_| {
             "The existing client settings could not be verified. Review them in AI clients before reconnecting."
                 .to_string()
         })?;
-        if !verification.added.is_empty() || !verification.conflicts.is_empty() {
-            return Err("A previously connected launcher was edited or removed. Automatic additions are paused; reconnect explicitly to confirm your choices.".into());
+            if !verification.added.is_empty() || !verification.conflicts.is_empty() {
+                return Err("A previously connected launcher was edited or removed. Automatic additions are paused; reconnect explicitly to confirm your choices.".into());
+            }
         }
     }
     // Use the exact snapshot whose enrollment anchors were checked. The normal
@@ -1152,22 +1244,69 @@ fn connect_target(
     target: &TargetSpec,
     servers: &Map<String, Value>,
 ) -> Result<ConnectionResult, String> {
-    validate_connection(target, servers)?;
+    validate_connection(root, target)?;
     let original = snapshot(&target.config_path)?;
+    if servers.is_empty() {
+        return enroll_empty_target(root, target, original);
+    }
     connect_snapshot(root, target, servers, original)
 }
 
-fn validate_connection(target: &TargetSpec, servers: &Map<String, Value>) -> Result<(), String> {
+fn validate_connection(root: &Path, target: &TargetSpec) -> Result<(), String> {
     if let Some(reason) = &target.unsupported {
         return Err(reason.clone());
     }
-    if target.evidence.is_empty() {
+    if target.evidence.is_empty()
+        && !crate::client_runtime::view(root, &target.id, &crate::client_runtime::capture()).running
+    {
         return Err("This client was not detected. Install or open it once, then refresh detection, or use manual setup.".into());
     }
-    if servers.is_empty() {
-        return Err("Install an MCP in the hub before connecting a client.".into());
-    }
     Ok(())
+}
+
+fn enroll_empty_target(
+    root: &Path,
+    target: &TargetSpec,
+    original: Snapshot,
+) -> Result<ConnectionResult, String> {
+    // Parse existing settings even though no merge is needed. Enrollment must
+    // never hide a malformed/read-only/redirected configuration from the UI.
+    merge(target, &original, &Map::new())?;
+    ownership_history(root, target, Some(&original))?;
+    let enabled = auto_sync_enabled(root, target)?;
+    if !enabled {
+        // Re-check before storing consent; no AI configuration is written.
+        if snapshot(&target.config_path)?.hash() != original.hash() {
+            return Err("Client settings changed while connecting. No settings were changed; retry Connect.".into());
+        }
+        let latest = latest_record(root, target)?;
+        enrollment_record(root, target)?;
+        let dir = connection_dir(root, &target.id);
+        validate_path(&dir.join("enrollment.json"))?;
+        fs::create_dir_all(&dir).map_err(|_| "Cannot save automatic connection consent.")?;
+        io::atomic_json(
+            &dir.join("enrollment.json"),
+            &EnrollmentRecord {
+                schema: 1,
+                client_id: target.id.clone(),
+                config_path: target.config_path.clone(),
+                config_existed: original.bytes.is_some(),
+                after_operation_id: latest.map(|record| record.operation_id),
+                created_at: now(),
+            },
+        )?;
+        let pause = dir.join("auto-additions-paused");
+        if pause.exists() {
+            fs::remove_file(pause).map_err(|_| "Automatic connection consent was saved, but additions remain paused. Retry Connect.")?;
+        }
+    }
+    Ok(ConnectionResult {
+        client_id: target.id.clone(),
+        added: vec![], unchanged: vec![], conflicts: vec![],
+        backup_path: None, operation_id: None,
+        message: "Connected to the hub. Newly installed MCPs will be added automatically. No client settings were changed.".into(),
+        runtime: crate::client_runtime::view(root, &target.id, &crate::client_runtime::capture()),
+    })
 }
 
 fn connect_snapshot(
@@ -1397,12 +1536,15 @@ fn disconnect_target(
         .collect();
     let dir = connection_dir(root, &target.id);
     if active.is_empty() {
+        if auto_sync_enabled(root, target)? {
+            io::atomic_write(&dir.join("auto-additions-paused"), b"1\n")?;
+        }
         return Ok(DisconnectResult {
             client_id: target.id.clone(),
             removed: vec![],
             retained,
             message:
-                "This client has no active hub-owned connections. No configuration was changed."
+                "Automatic additions are paused. This client has no active hub-owned connections. No configuration was changed."
                     .into(),
         });
     }
@@ -1501,6 +1643,11 @@ fn undo_target(root: &Path, target: &TargetSpec) -> Result<UndoResult, String> {
     if current.hash().as_deref() != Some(&record.after_hash) {
         return Err("Configuration changed after connection. Undo stopped to preserve those edits. The original encrypted backup is still available.".into());
     }
+    // Undo must opt out initial consent too, before changing any config bytes.
+    io::atomic_write(
+        &connection_dir(root, &target.id).join("auto-additions-paused"),
+        b"1\n",
+    )?;
     match &record.backup_file {
         Some(name) => {
             let encoded = bounded_read(
@@ -1599,6 +1746,291 @@ mod tests {
         let mut value = servers()["xim3k-reddit"].clone();
         value["args"] = serde_json::json!(["--mcp", id]);
         Map::from_iter([(format!("xim3k-{id}"), value)])
+    }
+
+    #[test]
+    fn empty_connect_enrolls_without_creating_or_rewriting_client_config() {
+        for initial in [
+            None,
+            Some(
+                b"{\r\n // exact personal comment\r\n \"theme\":\"personal\",\r\n}\r\n".as_slice(),
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("client.json");
+            let spec = target(path.clone());
+            if let Some(bytes) = initial {
+                fs::write(&path, bytes).unwrap();
+            }
+            let result = connect_target_locked(dir.path(), &spec, &Map::new()).unwrap();
+            assert!(result.added.is_empty());
+            assert!(result.operation_id.is_none());
+            assert!(!result.runtime.restart_required);
+            assert_eq!(fs::read(&path).ok().as_deref(), initial);
+            assert!(auto_sync_enabled(dir.path(), &spec).unwrap());
+            assert!(latest_record(dir.path(), &spec).unwrap().is_none());
+            let consent =
+                fs::read(connection_dir(dir.path(), &spec.id).join("enrollment.json")).unwrap();
+            connect_target_locked(dir.path(), &spec, &Map::new()).unwrap();
+            assert_eq!(
+                fs::read(connection_dir(dir.path(), &spec.id).join("enrollment.json")).unwrap(),
+                consent
+            );
+        }
+    }
+
+    #[test]
+    fn first_and_later_installs_follow_empty_consent_in_every_config_format() {
+        let fixtures = [
+            (
+                ConfigFormat::Json {
+                    server_key: "mcpServers".into(),
+                    vscode: false,
+                },
+                "{\"theme\":\"personal\"}\n",
+            ),
+            (
+                ConfigFormat::Jsonc {
+                    server_key: "servers".into(),
+                    vscode: true,
+                },
+                "{\n // keep comment\n \"theme\":\"personal\",\n}\n",
+            ),
+            (
+                ConfigFormat::JsonComments {
+                    server_key: "mcpServers".into(),
+                    vscode: false,
+                },
+                "{\n // keep comment\n \"theme\":\"personal\"\n}\n",
+            ),
+            (
+                ConfigFormat::Toml,
+                "# keep comment\r\nmodel='personal' # exact spacing\r\n",
+            ),
+        ];
+        for (format, initial) in fixtures {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("client-config");
+            let mut spec = target(path.clone());
+            spec.format = format;
+            fs::write(&path, initial).unwrap();
+            connect_target_locked(dir.path(), &spec, &Map::new()).unwrap();
+            let edited = initial.replace("personal", "external-edit");
+            fs::write(&path, &edited).unwrap();
+            let mut known = servers();
+            known.extend(launcher("elhacker"));
+            let first =
+                sync_connected_targets(dir.path(), std::slice::from_ref(&spec), &servers(), &known)
+                    .unwrap();
+            assert_eq!(first.len(), 1);
+            assert_eq!(first[0].result.as_ref().unwrap().added, ["xim3k-reddit"]);
+            assert!(fs::read_to_string(&path).unwrap().contains("external-edit"));
+            let second = sync_connected_targets(
+                dir.path(),
+                std::slice::from_ref(&spec),
+                &launcher("elhacker"),
+                &known,
+            )
+            .unwrap();
+            assert_eq!(second[0].result.as_ref().unwrap().added, ["xim3k-elhacker"]);
+            let disconnected = disconnect_target_locked(dir.path(), &spec, &known).unwrap();
+            assert_eq!(disconnected.removed, ["xim3k-elhacker", "xim3k-reddit"]);
+            assert!(fs::read_to_string(&path).unwrap().contains("external-edit"));
+            assert!(!auto_sync_enabled(dir.path(), &spec).unwrap());
+        }
+    }
+
+    #[test]
+    fn empty_consent_can_create_first_config_but_never_recreate_an_existing_deleted_one() {
+        for existed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("client.json");
+            let spec = target(path.clone());
+            if existed {
+                fs::write(&path, b"{}").unwrap();
+            }
+            connect_target_locked(dir.path(), &spec, &Map::new()).unwrap();
+            if existed {
+                fs::remove_file(&path).unwrap();
+            }
+            let outcomes =
+                sync_connected_targets(dir.path(), &[spec], &servers(), &servers()).unwrap();
+            assert_eq!(outcomes.len(), 1);
+            assert_eq!(outcomes[0].result.is_ok(), !existed);
+            assert_eq!(path.exists(), !existed);
+        }
+    }
+
+    #[test]
+    fn disconnect_empty_consent_and_explicit_reenrollment_work_without_config_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        let spec = target(path.clone());
+        connect_target_locked(dir.path(), &spec, &Map::new()).unwrap();
+        let off = disconnect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        assert!(off.removed.is_empty());
+        assert!(!path.exists());
+        assert!(!auto_sync_enabled(dir.path(), &spec).unwrap());
+        assert!(sync_connected_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &servers(),
+            &servers()
+        )
+        .unwrap()
+        .is_empty());
+        connect_target_locked(dir.path(), &spec, &Map::new()).unwrap();
+        assert!(auto_sync_enabled(dir.path(), &spec).unwrap());
+        assert!(!path.exists());
+        let result = sync_connected_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &servers(),
+            &servers(),
+        )
+        .unwrap();
+        assert!(result[0].result.is_ok());
+        disconnect_target_locked(dir.path(), &spec, &servers()).unwrap();
+        // Latest ownership is retired, but fresh explicit empty consent can
+        // authorize the next installation without adopting a retired entry.
+        connect_target_locked(dir.path(), &spec, &Map::new()).unwrap();
+        let result = sync_connected_targets(
+            dir.path(),
+            &[spec],
+            &launcher("elhacker"),
+            &launcher("elhacker"),
+        )
+        .unwrap();
+        assert_eq!(result[0].result.as_ref().unwrap().added, ["xim3k-elhacker"]);
+    }
+
+    #[test]
+    fn undo_first_install_opts_out_empty_consent_until_explicit_reconnect() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        let spec = target(path.clone());
+        connect_target_locked(dir.path(), &spec, &Map::new()).unwrap();
+        sync_connected_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &servers(),
+            &servers(),
+        )
+        .unwrap();
+        undo_target(dir.path(), &spec).unwrap();
+        assert!(!path.exists());
+        assert!(!auto_sync_enabled(dir.path(), &spec).unwrap());
+        assert!(sync_connected_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &launcher("elhacker"),
+            &servers()
+        )
+        .unwrap()
+        .is_empty());
+        connect_target_locked(dir.path(), &spec, &Map::new()).unwrap();
+        let result = sync_connected_targets(
+            dir.path(),
+            &[spec],
+            &launcher("elhacker"),
+            &launcher("elhacker"),
+        )
+        .unwrap();
+        assert!(result[0].result.is_ok());
+    }
+
+    #[test]
+    fn initial_consent_does_not_bypass_later_launcher_anchor_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        let spec = target(path.clone());
+        connect_target_locked(dir.path(), &spec, &Map::new()).unwrap();
+        sync_connected_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &servers(),
+            &servers(),
+        )
+        .unwrap();
+        fs::write(&path, b"{\"personal\":true}").unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut known = servers();
+        known.extend(launcher("elhacker"));
+        let result =
+            sync_connected_targets(dir.path(), &[spec], &launcher("elhacker"), &known).unwrap();
+        assert!(result[0].result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn consumed_initial_consent_cannot_revive_when_latest_receipt_is_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        let spec = target(path.clone());
+        connect_target_locked(dir.path(), &spec, &Map::new()).unwrap();
+        sync_connected_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &servers(),
+            &servers(),
+        )
+        .unwrap();
+        fs::remove_file(connection_dir(dir.path(), &spec.id).join("latest.json")).unwrap();
+        fs::write(&path, b"{\"personal\":true}").unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(auto_sync_enabled(dir.path(), &spec).is_err());
+        let result = sync_connected_targets(
+            dir.path(),
+            &[spec],
+            &launcher("elhacker"),
+            &launcher("elhacker"),
+        )
+        .unwrap();
+        assert!(result[0].result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn empty_consent_rejects_invalid_settings_and_moved_or_damaged_consent() {
+        for change in ["malformed", "readonly", "moved", "damaged"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("client.json");
+            let mut spec = target(path.clone());
+            fs::write(&path, b"{\"personal\":true}").unwrap();
+            let original_permissions = fs::metadata(&path).unwrap().permissions();
+            connect_target_locked(dir.path(), &spec, &Map::new()).unwrap();
+            match change {
+                "malformed" => fs::write(&path, b"invalid settings").unwrap(),
+                "readonly" => {
+                    let mut permissions = fs::metadata(&path).unwrap().permissions();
+                    permissions.set_readonly(true);
+                    fs::set_permissions(&path, permissions).unwrap();
+                }
+                "moved" => {
+                    spec.config_path = dir.path().join("other.json");
+                    fs::write(&spec.config_path, b"{}").unwrap();
+                }
+                "damaged" => fs::write(
+                    connection_dir(dir.path(), &spec.id).join("enrollment.json"),
+                    b"invalid consent",
+                )
+                .unwrap(),
+                _ => unreachable!(),
+            }
+            let before = fs::read(&path).unwrap();
+            assert!(
+                connect_target_locked(dir.path(), &spec, &Map::new()).is_err(),
+                "{change}"
+            );
+            let result =
+                sync_connected_targets(dir.path(), &[spec], &servers(), &servers()).unwrap();
+            assert_eq!(result.len(), 1);
+            assert!(result[0].result.is_err(), "{change}");
+            assert_eq!(fs::read(&path).unwrap(), before);
+            if change == "readonly" {
+                fs::set_permissions(&path, original_permissions).unwrap();
+            }
+        }
     }
 
     #[test]
