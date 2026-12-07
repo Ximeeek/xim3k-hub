@@ -13,7 +13,11 @@ use std::{
 
 pub fn http_client() -> Result<Client, String> {
     Client::builder()
-        .user_agent("xim3k-hub/0.1.0 (github.com/Ximeeek)")
+        .user_agent(concat!(
+            "xim3k-hub/",
+            env!("CARGO_PKG_VERSION"),
+            " (github.com/Ximeeek)"
+        ))
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(180))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {

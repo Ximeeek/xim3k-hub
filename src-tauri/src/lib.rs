@@ -1,4 +1,7 @@
 mod catalog;
+mod client_config;
+mod client_registry;
+mod clients;
 mod health;
 mod io;
 mod manager;
@@ -85,6 +88,35 @@ async fn get_client_config(
     blocking(move || manager.client_config(id.as_deref())).await
 }
 #[tauri::command]
+async fn detect_ai_clients(
+    id: Option<String>,
+    manager: tauri::State<'_, Manager>,
+) -> Result<clients::ClientScan, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.detect_ai_clients(id.as_deref())).await
+}
+#[tauri::command(rename_all = "camelCase")]
+async fn connect_ai_client(
+    client_id: String,
+    id: Option<String>,
+    manager: tauri::State<'_, Manager>,
+) -> Result<clients::ConnectionResult, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.connect_ai_client(&client_id, id.as_deref())).await
+}
+#[tauri::command(rename_all = "camelCase")]
+async fn undo_ai_client(
+    client_id: String,
+    manager: tauri::State<'_, Manager>,
+) -> Result<clients::UndoResult, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.undo_ai_client(&client_id)).await
+}
+#[tauri::command(rename_all = "camelCase")]
+async fn open_ai_client_config(client_id: String) -> Result<(), String> {
+    blocking(move || clients::open_config_folder(&client_id)).await
+}
+#[tauri::command]
 async fn get_diagnostics(manager: tauri::State<'_, Manager>) -> Result<Value, String> {
     let manager = manager.inner().clone();
     blocking(move || manager.diagnostics()).await
@@ -134,6 +166,10 @@ pub fn run() {
             save_mcp_config,
             get_mcp_config,
             get_client_config,
+            detect_ai_clients,
+            connect_ai_client,
+            undo_ai_client,
+            open_ai_client_config,
             get_diagnostics,
             open_external,
             probe_mcp
@@ -178,6 +214,11 @@ pub fn run_cli() -> Option<i32> {
                 serde_json::from_str(&manager.client_config(args.get(2).map(String::as_str))?)
                     .map_err(|e| e.to_string())
             }
+            "clients" => as_value(manager.detect_ai_clients(args.get(2).map(String::as_str))?),
+            "connect-client" => {
+                as_value(manager.connect_ai_client(id()?, args.get(3).map(String::as_str))?)
+            }
+            "undo-client" => as_value(manager.undo_ai_client(id()?)?),
             "get-config" => as_value(manager.get_config(id()?)?),
             "diagnostics" => manager.diagnostics(),
             "preferences" => {

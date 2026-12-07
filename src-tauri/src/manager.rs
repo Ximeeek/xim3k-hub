@@ -824,6 +824,33 @@ impl Manager {
         }
         serde_json::to_string_pretty(&json!({"mcpServers":servers})).map_err(|e| e.to_string())
     }
+    fn ai_client_servers(
+        &self,
+        id: Option<&str>,
+    ) -> Result<serde_json::Map<String, Value>, String> {
+        let config: Value =
+            serde_json::from_str(&self.client_config(id)?).map_err(|e| e.to_string())?;
+        config["mcpServers"]
+            .as_object()
+            .cloned()
+            .ok_or_else(|| "Cannot prepare MCP launchers.".into())
+    }
+    pub fn detect_ai_clients(
+        &self,
+        id: Option<&str>,
+    ) -> Result<crate::clients::ClientScan, String> {
+        crate::clients::scan(&self.root, &self.ai_client_servers(id)?)
+    }
+    pub fn connect_ai_client(
+        &self,
+        client_id: &str,
+        id: Option<&str>,
+    ) -> Result<crate::clients::ConnectionResult, String> {
+        crate::clients::connect(&self.root, client_id, &self.ai_client_servers(id)?)
+    }
+    pub fn undo_ai_client(&self, client_id: &str) -> Result<crate::clients::UndoResult, String> {
+        crate::clients::undo(&self.root, client_id)
+    }
     pub fn diagnostics(&self) -> Result<Value, String> {
         let state = self.read_state()?;
         Ok(

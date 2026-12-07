@@ -51,7 +51,7 @@ pub fn decode(bytes: &[u8]) -> Result<BTreeMap<String, String>, String> {
         .map_err(|_| "Saved MCP environment configuration is damaged.".into())
 }
 #[cfg(windows)]
-fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
+pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::{
         Foundation::LocalFree,
         Security::Cryptography::{

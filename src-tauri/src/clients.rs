@@ -1,0 +1,1108 @@
+//! Additive client connections. The renderer never supplies a filesystem destination.
+use crate::{client_config, client_registry, io};
+use client_config::{ConfigFormat, MergeOutput};
+use client_registry::TargetSpec;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientScan {
+    clients: Vec<AiClient>,
+    installed_count: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiClient {
+    id: String,
+    name: String,
+    description: String,
+    surfaces: Vec<String>,
+    detected: bool,
+    evidence: Vec<String>,
+    config_path: String,
+    format: String,
+    docs_url: String,
+    restart_hint: String,
+    added: Vec<String>,
+    connected: Vec<String>,
+    conflicts: Vec<String>,
+    problem: Option<String>,
+    can_connect: bool,
+    undo_available: bool,
+    undo_problem: Option<String>,
+    last_connected_at: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionResult {
+    pub client_id: String,
+    pub added: Vec<String>,
+    pub unchanged: Vec<String>,
+    pub conflicts: Vec<String>,
+    pub backup_path: Option<String>,
+    pub operation_id: Option<String>,
+    pub message: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoResult {
+    client_id: String,
+    message: String,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConnectionRecord {
+    schema: u32,
+    operation_id: String,
+    client_id: String,
+    config_path: PathBuf,
+    before_hash: Option<String>,
+    after_hash: String,
+    backup_file: Option<String>,
+    added: Vec<String>,
+    created_at: u64,
+    undone: bool,
+}
+
+struct Snapshot {
+    bytes: Option<Vec<u8>>,
+    permissions: Option<fs::Permissions>,
+}
+impl Snapshot {
+    fn hash(&self) -> Option<String> {
+        self.bytes.as_deref().map(io::sha256)
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn validate_path(path: &Path) -> Result<(), String> {
+    if !path.is_absolute()
+        || path.file_name().is_none()
+        || path.components().any(|p| matches!(p, Component::ParentDir))
+    {
+        return Err("The client configuration must have an absolute, normalized path.".into());
+    }
+    // Check every existing ancestor, including Windows junctions. We never follow
+    // redirected configuration paths implicitly, even if a client follows them.
+    for ancestor in path.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(meta) => {
+                let mut redirected = meta.file_type().is_symlink();
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    redirected |= meta.file_attributes() & 0x400 != 0;
+                }
+                if redirected {
+                    return Err("This configuration path uses a symlink or junction. Use manual setup so its destination stays explicit.".into());
+                }
+                if ancestor != path && !meta.is_dir() {
+                    return Err("A client configuration parent is not a directory.".into());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(format!("Cannot inspect the client configuration path: {e}")),
+        }
+    }
+    Ok(())
+}
+
+fn reject_hard_links(file: &File) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+            return Err("Cannot verify the configuration file identity.".into());
+        }
+        if info.nNumberOfLinks != 1 {
+            return Err("Hard-linked configuration files require manual setup.".into());
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata().map_err(|e| e.to_string())?.nlink() != 1 {
+            return Err("Hard-linked configuration files require manual setup.".into());
+        }
+    }
+    Ok(())
+}
+
+fn snapshot(path: &Path) -> Result<Snapshot, String> {
+    validate_path(path)?;
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Snapshot {
+                bytes: None,
+                permissions: None,
+            });
+        }
+        Err(e) => return Err(format!("Cannot read this client configuration: {e}")),
+    };
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("The client configuration path is not a regular file.".into());
+    }
+    if meta.permissions().readonly() {
+        return Err("This client configuration is read-only. It has not been changed.".into());
+    }
+    if meta.len() > MAX_CONFIG_BYTES {
+        return Err("This client configuration exceeds the 4 MiB safety limit.".into());
+    }
+    reject_hard_links(&file)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err("The client configuration grew beyond the safety limit.".into());
+    }
+    Ok(Snapshot {
+        bytes: Some(bytes),
+        permissions: Some(meta.permissions()),
+    })
+}
+
+fn source_bytes<'a>(snapshot: &'a Snapshot, format: &ConfigFormat) -> &'a [u8] {
+    snapshot.bytes.as_deref().unwrap_or(match format {
+        ConfigFormat::Toml => b"",
+        _ => b"{}\n",
+    })
+}
+
+fn prepared_servers(target: &TargetSpec, servers: &Map<String, Value>) -> Map<String, Value> {
+    let mut servers = servers.clone();
+    if target.id == "copilot" {
+        for server in servers.values_mut() {
+            server["type"] = Value::String("stdio".into());
+            server["tools"] = serde_json::json!(["*"]);
+        }
+    }
+    servers
+}
+
+fn merge(
+    target: &TargetSpec,
+    snapshot: &Snapshot,
+    servers: &Map<String, Value>,
+) -> Result<MergeOutput, String> {
+    client_config::merge_config(
+        source_bytes(snapshot, &target.format),
+        &target.format,
+        &prepared_servers(target, servers),
+    )
+}
+
+fn connection_dir(root: &Path, client_id: &str) -> PathBuf {
+    root.join("client-connections").join(client_id)
+}
+
+fn latest_record(root: &Path, target: &TargetSpec) -> Result<Option<ConnectionRecord>, String> {
+    let path = connection_dir(root, &target.id).join("latest.json");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes =
+        bounded_read(&path, 128 * 1024).map_err(|_| "Cannot read the last connection receipt.")?;
+    let record: ConnectionRecord =
+        serde_json::from_slice(&bytes).map_err(|_| "The connection receipt is damaged.")?;
+    if record.schema != 1
+        || record.client_id != target.id
+        || record.config_path != target.config_path
+    {
+        return Err("The client configuration destination changed since its last connection. The previous backup has been kept.".into());
+    }
+    if let Some(name) = &record.backup_file {
+        if name.contains(['/', '\\', ':']) || !name.ends_with(".backup") {
+            return Err("The connection backup reference is invalid.".into());
+        }
+    }
+    Ok(Some(record))
+}
+
+fn undo_status(
+    root: &Path,
+    target: &TargetSpec,
+    current: Option<&Snapshot>,
+) -> (bool, Option<String>, Option<u64>) {
+    match latest_record(root, target) {
+        Ok(Some(record)) if !record.undone => {
+            let same = current.and_then(Snapshot::hash).as_deref() == Some(&record.after_hash);
+            (
+                same,
+                if same {
+                    None
+                } else {
+                    Some("Configuration changed after connection. Undo is blocked to preserve those edits.".into())
+                },
+                Some(record.created_at),
+            )
+        }
+        Ok(_) => (false, None, None),
+        Err(error) => (false, Some(error), None),
+    }
+}
+
+pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, String> {
+    let targets = client_registry::discover_targets()?;
+    let mut clients = Vec::new();
+    for target in targets {
+        let current = snapshot(&target.config_path);
+        let output = current
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|s| merge(&target, s, servers));
+        let problem = target
+            .unsupported
+            .clone()
+            .or_else(|| output.as_ref().err().cloned());
+        let (added, connected, conflicts) = match output {
+            Ok(output) => (output.added, output.unchanged, output.conflicts),
+            Err(_) => (vec![], vec![], vec![]),
+        };
+        let detected = !target.evidence.is_empty();
+        let (undo_available, undo_problem, last_connected_at) =
+            undo_status(root, &target, current.as_ref().ok());
+        let can_connect = detected && problem.is_none() && !added.is_empty();
+        clients.push(AiClient {
+            id: target.id,
+            name: target.name,
+            description: target.description,
+            surfaces: target.surfaces,
+            detected,
+            evidence: target.evidence,
+            config_path: target.config_path.to_string_lossy().into(),
+            format: match target.format {
+                ConfigFormat::Toml => "TOML",
+                ConfigFormat::Jsonc { .. } => "JSONC",
+                ConfigFormat::JsonComments { .. } => "JSON with comments",
+                _ => "JSON",
+            }
+            .into(),
+            docs_url: target.docs_url,
+            restart_hint: target.restart_hint,
+            added,
+            connected,
+            conflicts,
+            problem,
+            can_connect,
+            undo_available,
+            undo_problem,
+            last_connected_at,
+        });
+    }
+    clients.sort_by(|a, b| {
+        b.detected
+            .cmp(&a.detected)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(ClientScan {
+        clients,
+        installed_count: servers.len(),
+    })
+}
+
+fn select_target(client_id: &str) -> Result<TargetSpec, String> {
+    client_registry::discover_targets()?
+        .into_iter()
+        .find(|t| t.id == client_id)
+        .ok_or_else(|| "Unknown AI client. Refresh client detection and try again.".into())
+}
+
+fn write_private_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    #[cfg(windows)]
+    let mut file = create_private_file(path)?;
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options
+            .open(path)
+            .map_err(|e| format!("Cannot create the connection backup: {e}"))?
+    };
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|e| format!("Cannot finish the connection backup: {e}"))
+}
+
+#[cfg(windows)]
+fn create_private_file(path: &Path) -> Result<File, String> {
+    use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
+    use windows_sys::Win32::{
+        Foundation::{LocalFree, INVALID_HANDLE_VALUE},
+        Security::{
+            Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SECURITY_ATTRIBUTES,
+        },
+        Storage::FileSystem::{CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE},
+    };
+    // Owner, SYSTEM and Administrators only, with inheritance disabled. Apply
+    // the DACL at creation, before a single original-config byte is written.
+    let descriptor = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)"
+        .encode_utf16()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let mut security_descriptor = std::ptr::null_mut();
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            descriptor.as_ptr(),
+            1,
+            &mut security_descriptor,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err("Windows could not prepare a private configuration file.".into());
+    }
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: security_descriptor,
+        bInheritHandle: 0,
+    };
+    let name = path
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let handle = unsafe {
+        CreateFileW(
+            name.as_ptr(),
+            FILE_GENERIC_WRITE,
+            0,
+            &attributes,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    let error = std::io::Error::last_os_error();
+    unsafe {
+        LocalFree(security_descriptor);
+    }
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(format!(
+            "Cannot create a private configuration file: {error}"
+        ));
+    }
+    Ok(unsafe { File::from_raw_handle(handle) })
+}
+
+fn bounded_read(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
+    validate_path(path)?;
+    let file =
+        File::open(path).map_err(|e| format!("Cannot read a connection recovery file: {e}"))?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("A connection recovery path is not a regular file.".into());
+    }
+    reject_hard_links(&file)?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err("A connection recovery file exceeds its safety limit.".into());
+    }
+    Ok(bytes)
+}
+
+fn config_read_guard(path: &Path) -> Result<Option<File>, String> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Deny in-place writers while still allowing ReplaceFile's DELETE/READ.
+        options.share_mode(0x1 | 0x4);
+    }
+    match options.open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("The client configuration is in use or inaccessible. Close its settings editor and retry. {e}")),
+    }
+}
+
+fn encode_backup(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    {
+        crate::secrets::protect(bytes, true)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(bytes.to_vec())
+    }
+}
+fn decode_backup(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    {
+        crate::secrets::protect(bytes, false)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(bytes.to_vec())
+    }
+}
+
+#[cfg(windows)]
+fn replace_config(
+    temporary: &Path,
+    destination: &Path,
+    existed: bool,
+    recovery: &Path,
+) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, ReplaceFileW, MOVEFILE_WRITE_THROUGH,
+    };
+    let source = temporary
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let target = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    let backup = recovery
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect::<Vec<_>>();
+    // ReplaceFile preserves the existing file's ACL. Never enable IGNORE_ACL_ERRORS.
+    let success = unsafe {
+        if existed {
+            ReplaceFileW(
+                target.as_ptr(),
+                source.as_ptr(),
+                backup.as_ptr(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        } else {
+            // No REPLACE_EXISTING: a file created by another writer wins.
+            MoveFileExW(source.as_ptr(), target.as_ptr(), MOVEFILE_WRITE_THROUGH)
+        }
+    };
+    if success == 0 {
+        let error = std::io::Error::last_os_error();
+        // ReplaceFile can rename the original before failing (1177). Its OS
+        // backup keeps all streams/ACLs and must survive cleanup on any error.
+        if existed && !destination.exists() && recovery.exists() {
+            let restored =
+                unsafe { MoveFileExW(backup.as_ptr(), target.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+            if restored != 0 {
+                return Err(format!("Windows stopped the configuration update ({error}). The original file was restored; retry after closing the client."));
+            }
+        }
+        return Err(format!("Windows could not commit the client configuration: {error}. Recovery files were retained beside the config; the encrypted backup is also retained. Close the client before retrying."));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn replace_config(
+    temporary: &Path,
+    destination: &Path,
+    existed: bool,
+    recovery: &Path,
+) -> Result<(), String> {
+    if existed {
+        fs::copy(destination, recovery).map_err(|e| e.to_string())?;
+        fs::rename(temporary, destination).map_err(|e| e.to_string())
+    } else {
+        fs::hard_link(temporary, destination).map_err(|e| e.to_string())?;
+        fs::remove_file(temporary).map_err(|e| e.to_string())
+    }
+}
+
+fn commit_config(path: &Path, original: &Snapshot, output: &[u8]) -> Result<(), String> {
+    commit_config_before(path, original, output, || {})
+}
+
+fn commit_config_before(
+    path: &Path,
+    original: &Snapshot,
+    output: &[u8],
+    before_commit: impl FnOnce(),
+) -> Result<(), String> {
+    commit_config_using(path, original, output, before_commit, replace_config)
+}
+
+fn commit_config_using(
+    path: &Path,
+    original: &Snapshot,
+    output: &[u8],
+    before_commit: impl FnOnce(),
+    replace: impl FnOnce(&Path, &Path, bool, &Path) -> Result<(), String>,
+) -> Result<(), String> {
+    validate_path(path)?;
+    let parent = path.parent().ok_or("Missing client configuration parent")?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Cannot create the client configuration directory: {e}"))?;
+    validate_path(path)?;
+    let temporary = parent.join(format!(".xim3k-connect-{}.tmp", uuid::Uuid::new_v4()));
+    let recovery = parent.join(format!(".xim3k-original-{}.recovery", uuid::Uuid::new_v4()));
+    let mut replace_attempted = false;
+    let mut result = (|| {
+        write_private_new(&temporary, output)?;
+        if let Some(permissions) = original.permissions.clone() {
+            fs::set_permissions(&temporary, permissions).map_err(|e| e.to_string())?;
+        }
+        before_commit();
+        let _guard = config_read_guard(path)?;
+        let current = snapshot(path)?;
+        if current.bytes != original.bytes {
+            return Err("Configuration changed while preparing the connection. No prepared changes were applied; retry to merge the latest settings.".into());
+        }
+        replace_attempted = true;
+        replace(&temporary, path, original.bytes.is_some(), &recovery)?;
+        // A client that saves via its own atomic rename does not cooperate with
+        // a deny-write handle. Inspect the actual OS-captured original, keeping
+        // it as recovery if it differs from the prepared snapshot.
+        if original.bytes.is_some() {
+            let captured = bounded_read(&recovery, MAX_CONFIG_BYTES)?;
+            if Some(&captured) != original.bytes.as_ref() {
+                let current = snapshot(path)?;
+                if current.bytes.as_deref() == Some(output) {
+                    let displaced = parent.join(format!(
+                        ".xim3k-displaced-{}.recovery",
+                        uuid::Uuid::new_v4()
+                    ));
+                    replace_config(&recovery, path, true, &displaced)?;
+                    return Err("Another program replaced the configuration during connection. Its latest file was restored and recovery files were retained. Close the client before retrying.".into());
+                }
+                return Err(format!("Another program replaced the configuration during connection. Its exact file was retained at {}. Close the client before restoring or retrying; recovery files have not been removed.", recovery.display()));
+            }
+        }
+        Ok(())
+    })();
+    if result.is_err() && original.bytes.is_some() && !path.exists() && recovery.exists() {
+        // Handles partial replacement failures even if the OS recovery attempt
+        // failed initially. Never clobber a destination created in the meantime.
+        if replace_config(&recovery, path, false, &recovery).is_ok() {
+            result = Err("The configuration update was interrupted. The original file was restored; close the client and retry.".into());
+        }
+    }
+    if result.is_ok() || !replace_attempted {
+        let _ = fs::remove_file(&temporary);
+    }
+    if result.is_ok() {
+        let _ = fs::remove_file(&recovery);
+    }
+    result
+}
+
+pub fn connect(
+    root: &Path,
+    client_id: &str,
+    servers: &Map<String, Value>,
+) -> Result<ConnectionResult, String> {
+    let _lock = io::locked_file(
+        &root.join("client-connections").join("operation.lock"),
+        true,
+    )?;
+    let target = select_target(client_id)?;
+    connect_target(root, &target, servers)
+}
+
+fn connect_target(
+    root: &Path,
+    target: &TargetSpec,
+    servers: &Map<String, Value>,
+) -> Result<ConnectionResult, String> {
+    if let Some(reason) = &target.unsupported {
+        return Err(reason.clone());
+    }
+    if target.evidence.is_empty() {
+        return Err("This client was not detected. Install or open it once, then refresh detection, or use manual setup.".into());
+    }
+    if servers.is_empty() {
+        return Err("Install an MCP in the hub before connecting a client.".into());
+    }
+    let original = snapshot(&target.config_path)?;
+    let output = merge(target, &original, servers)?;
+    if output.added.is_empty() {
+        return Ok(ConnectionResult {
+            client_id: target.id.clone(),
+            added: vec![],
+            unchanged: output.unchanged,
+            conflicts: output.conflicts,
+            backup_path: None,
+            operation_id: None,
+            message: "No configuration changes were needed. Existing server entries were kept."
+                .into(),
+        });
+    }
+    let dir = connection_dir(root, &target.id);
+    validate_path(&dir.join("latest.json"))?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let operation_id = uuid::Uuid::new_v4().to_string();
+    let backup_file = original
+        .bytes
+        .as_ref()
+        .map(|_| format!("{operation_id}.backup"));
+    if let (Some(name), Some(bytes)) = (&backup_file, &original.bytes) {
+        let encoded = encode_backup(bytes)?;
+        write_private_new(&dir.join(name), &encoded)?;
+        let stored = bounded_read(&dir.join(name), MAX_CONFIG_BYTES + 128 * 1024)?;
+        if decode_backup(&stored)? != *bytes {
+            return Err(
+                "Backup verification failed. The client configuration has not been changed.".into(),
+            );
+        }
+    }
+    let record = ConnectionRecord {
+        schema: 1,
+        operation_id: operation_id.clone(),
+        client_id: target.id.clone(),
+        config_path: target.config_path.clone(),
+        before_hash: original.hash(),
+        after_hash: io::sha256(&output.bytes),
+        backup_file: backup_file.clone(),
+        added: output.added.clone(),
+        created_at: now(),
+        undone: false,
+    };
+    // The immutable receipt and latest pointer precede the write. After a crash,
+    // Undo is offered only if the actual config exactly matches after_hash.
+    let receipt = serde_json::to_vec_pretty(&record).map_err(|e| e.to_string())?;
+    write_private_new(&dir.join(format!("{operation_id}.json")), &receipt)?;
+    let previous = if dir.join("latest.json").exists() {
+        Some(bounded_read(&dir.join("latest.json"), 128 * 1024)?)
+    } else {
+        None
+    };
+    io::atomic_write(&dir.join("latest.json"), &receipt)?;
+    if let Err(error) = commit_config(&target.config_path, &original, &output.bytes) {
+        // Keep the planned receipt if replacement did happen despite an error.
+        let applied = snapshot(&target.config_path)
+            .ok()
+            .and_then(|s| s.hash())
+            .as_deref()
+            == Some(&record.after_hash);
+        if !applied {
+            match previous {
+                Some(bytes) => {
+                    let _ = io::atomic_write(&dir.join("latest.json"), &bytes);
+                }
+                None => {
+                    let _ = fs::remove_file(dir.join("latest.json"));
+                }
+            }
+        }
+        return Err(error);
+    }
+    let message = format!(
+        "Connected {} MCP{}. {}",
+        output.added.len(),
+        if output.added.len() == 1 { "" } else { "s" },
+        target.restart_hint
+    );
+    Ok(ConnectionResult {
+        client_id: target.id.clone(),
+        added: output.added,
+        unchanged: output.unchanged,
+        conflicts: output.conflicts,
+        backup_path: backup_file.map(|name| dir.join(name).to_string_lossy().into()),
+        operation_id: Some(operation_id),
+        message,
+    })
+}
+
+pub fn undo(root: &Path, client_id: &str) -> Result<UndoResult, String> {
+    let _lock = io::locked_file(
+        &root.join("client-connections").join("operation.lock"),
+        true,
+    )?;
+    let target = select_target(client_id)?;
+    undo_target(root, &target)
+}
+
+fn undo_target(root: &Path, target: &TargetSpec) -> Result<UndoResult, String> {
+    let mut record = latest_record(root, target)?.ok_or("No previous connection to undo.")?;
+    if record.undone {
+        return Err("This connection has already been undone.".into());
+    }
+    let current = snapshot(&target.config_path)?;
+    if current.hash().as_deref() != Some(&record.after_hash) {
+        return Err("Configuration changed after connection. Undo stopped to preserve those edits. The original encrypted backup is still available.".into());
+    }
+    match &record.backup_file {
+        Some(name) => {
+            let encoded = bounded_read(
+                &connection_dir(root, &target.id).join(name),
+                MAX_CONFIG_BYTES + 128 * 1024,
+            )
+            .map_err(|_| "Cannot read the original configuration backup.")?;
+            let bytes = decode_backup(&encoded)?;
+            if Some(io::sha256(&bytes)) != record.before_hash {
+                return Err(
+                    "Original backup verification failed. No configuration has been changed."
+                        .into(),
+                );
+            }
+            commit_config(&target.config_path, &current, &bytes)?;
+        }
+        None if record.before_hash.is_none() => {
+            // Move first, then inspect the actual displaced file. A competing
+            // atomic save can never have its new path deleted by our Undo.
+            let path = &target.config_path;
+            let _guard = config_read_guard(path)?;
+            let recovery = path
+                .parent()
+                .ok_or("Missing configuration parent")?
+                .join(format!(".xim3k-undo-{}.recovery", uuid::Uuid::new_v4()));
+            replace_config(path, &recovery, false, &recovery)?;
+            let captured = bounded_read(&recovery, MAX_CONFIG_BYTES)?;
+            if io::sha256(&captured) != record.after_hash {
+                if !path.exists() {
+                    replace_config(&recovery, path, false, &recovery)?;
+                }
+                return Err("Configuration changed during Undo. Its contents were preserved; close the client and inspect any recovery file beside the config before retrying.".into());
+            }
+            fs::remove_file(recovery).map_err(|e| e.to_string())?;
+        }
+        None => {
+            return Err(
+                "The original configuration backup is missing. No configuration has been changed."
+                    .into(),
+            )
+        }
+    }
+    record.undone = true;
+    io::atomic_json(
+        &connection_dir(root, &target.id).join("latest.json"),
+        &record,
+    )?;
+    Ok(UndoResult {
+        client_id: target.id.clone(),
+        message: format!(
+            "Restored the exact configuration from before the last connection. {}",
+            target.restart_hint
+        ),
+    })
+}
+
+pub fn open_config_folder(client_id: &str) -> Result<(), String> {
+    let target = select_target(client_id)?;
+    validate_path(&target.config_path)?;
+    let parent = target
+        .config_path
+        .parent()
+        .ok_or("Missing configuration directory")?;
+    let existing = parent
+        .ancestors()
+        .find(|p| p.is_dir())
+        .ok_or("No accessible configuration parent directory")?;
+    open::that(existing).map_err(|e| format!("Cannot open the configuration directory: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn target(path: PathBuf) -> TargetSpec {
+        TargetSpec {
+            id: "test-client".into(),
+            name: "Test client".into(),
+            description: "fixture".into(),
+            surfaces: vec!["CLI".into()],
+            config_path: path,
+            format: ConfigFormat::Jsonc {
+                server_key: "mcpServers".into(),
+                vscode: false,
+            },
+            docs_url: String::new(),
+            restart_hint: "Start a new session.".into(),
+            evidence: vec!["test fixture".into()],
+            unsupported: None,
+        }
+    }
+    fn servers() -> Map<String, Value> {
+        serde_json::from_value(serde_json::json!({"xim3k-reddit":{"command":"C:\\Program Files\\xim3k hub\\xim3k-hub.exe","args":["--mcp","reddit"]}})).unwrap()
+    }
+    #[test]
+    fn encrypted_backup_undo_and_idempotent_connect_preserve_every_original_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        let original = b"\xef\xbb\xbf{\r\n // personal settings\r\n \"theme\":\"dark\", \"token\":\"private-fixture\",\r\n \"mcpServers\":{\"existing\":{\"command\":\"keep me\"}}\r\n}\r\n";
+        fs::write(&path, original).unwrap();
+        let spec = target(path.clone());
+        let result = connect_target(dir.path(), &spec, &servers()).unwrap();
+        assert_eq!(result.added, ["xim3k-reddit"]);
+        let after = fs::read(&path).unwrap();
+        let backup = fs::read(result.backup_path.unwrap()).unwrap();
+        #[cfg(windows)]
+        assert!(!String::from_utf8_lossy(&backup).contains("private-fixture"));
+        assert_eq!(decode_backup(&backup).unwrap(), original);
+        let repeated = connect_target(dir.path(), &spec, &servers()).unwrap();
+        assert!(repeated.added.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), after);
+        undo_target(dir.path(), &spec).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+    #[test]
+    fn undo_refuses_external_edits_and_keeps_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{\"mcpServers\":{}}").unwrap();
+        let spec = target(path.clone());
+        let result = connect_target(dir.path(), &spec, &servers()).unwrap();
+        let external = b"{\"new_external_setting\":true}";
+        fs::write(&path, external).unwrap();
+        assert!(undo_target(dir.path(), &spec).is_err());
+        assert_eq!(fs::read(&path).unwrap(), external);
+        assert!(Path::new(&result.backup_path.unwrap()).exists());
+    }
+    #[test]
+    fn malformed_config_is_never_backed_up_or_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        let invalid = b"{bad: private-fixture}";
+        fs::write(&path, invalid).unwrap();
+        assert!(connect_target(dir.path(), &target(path.clone()), &servers()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), invalid);
+        assert!(!dir.path().join("client-connections").exists());
+    }
+    #[test]
+    fn existing_empty_json_is_refused_without_creating_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"").unwrap();
+        assert!(connect_target(dir.path(), &target(path.clone()), &servers()).is_err());
+        assert!(fs::read(&path).unwrap().is_empty());
+        assert!(!dir.path().join("client-connections").exists());
+    }
+    #[test]
+    fn partial_replace_failure_restores_original_and_preserves_recovery_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        let original = b"{\"personal\":\"keep me\"}";
+        fs::write(&path, original).unwrap();
+        let before = snapshot(&path).unwrap();
+        let result = commit_config_using(
+            &path,
+            &before,
+            b"{\"ours\":true}",
+            || {},
+            |_temp, target, _, backup| {
+                fs::rename(target, backup).unwrap();
+                Err("Injected ReplaceFile partial failure".into())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+    #[test]
+    fn atomic_external_replacement_is_restored_from_the_os_captured_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{}").unwrap();
+        let before = snapshot(&path).unwrap();
+        let external = b"{\"latest external edit\":true}";
+        let result = commit_config_using(
+            &path,
+            &before,
+            b"{\"ours\":true}",
+            || {},
+            |temp, destination, existed, backup| {
+                let external_file = dir.path().join("external.json");
+                fs::write(&external_file, external).unwrap();
+                let intermediate = dir.path().join("external-replaced.json");
+                replace_config(&external_file, destination, true, &intermediate).unwrap();
+                replace_config(temp, destination, existed, backup)
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), external);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_preserves_ntfs_alternate_data_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{}").unwrap();
+        let stream = PathBuf::from(format!("{}:personal-notes", path.display()));
+        fs::write(&stream, b"keep alternate stream").unwrap();
+        let spec = target(path.clone());
+        connect_target(dir.path(), &spec, &servers()).unwrap();
+        assert_eq!(fs::read(&stream).unwrap(), b"keep alternate stream");
+        undo_target(dir.path(), &spec).unwrap();
+        assert_eq!(fs::read(&stream).unwrap(), b"keep alternate stream");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn in_place_external_writer_blocks_connection_without_touching_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{}").unwrap();
+        let _writer = OpenOptions::new().write(true).open(&path).unwrap();
+        assert!(connect_target(dir.path(), &target(path.clone()), &servers()).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"{}");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn restrictive_windows_dacl_survives_connect_and_undo() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Security::{
+            GetFileSecurityW, GetSecurityDescriptorDacl, DACL_SECURITY_INFORMATION,
+        };
+        fn dacl(path: &Path) -> (bool, Vec<u8>) {
+            let name = path
+                .as_os_str()
+                .encode_wide()
+                .chain(Some(0))
+                .collect::<Vec<_>>();
+            let mut size = 0;
+            unsafe {
+                GetFileSecurityW(
+                    name.as_ptr(),
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut size,
+                );
+            }
+            assert!(size > 0);
+            let mut bytes = vec![0; size as usize];
+            assert_ne!(
+                unsafe {
+                    GetFileSecurityW(
+                        name.as_ptr(),
+                        DACL_SECURITY_INFORMATION,
+                        bytes.as_mut_ptr() as _,
+                        size,
+                        &mut size,
+                    )
+                },
+                0
+            );
+            let mut present = 0;
+            let mut defaulted = 0;
+            let mut acl = std::ptr::null_mut();
+            assert_ne!(
+                unsafe {
+                    GetSecurityDescriptorDacl(
+                        bytes.as_ptr() as _,
+                        &mut present,
+                        &mut acl,
+                        &mut defaulted,
+                    )
+                },
+                0
+            );
+            assert_ne!(present, 0);
+            assert!(!acl.is_null());
+            // Compare actual ACEs and inheritance protection. Windows may set
+            // SE_DACL_AUTO_INHERITED while merging an otherwise identical DACL.
+            let protected = u16::from_le_bytes([bytes[2], bytes[3]]) & 0x1000 != 0;
+            (
+                protected,
+                unsafe { std::slice::from_raw_parts(acl as *const u8, (*acl).AclSize as usize) }
+                    .to_vec(),
+            )
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private.json");
+        write_private_new(&path, b"{}").unwrap();
+        let before = dacl(&path);
+        let spec = target(path.clone());
+        connect_target(dir.path(), &spec, &servers()).unwrap();
+        assert_eq!(dacl(&path), before);
+        undo_target(dir.path(), &spec).unwrap();
+        assert_eq!(dacl(&path), before);
+    }
+    #[test]
+    fn conflict_keeps_existing_entry_while_adding_nonconflicting_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(
+            &path,
+            b"{\"mcpServers\":{\"xim3k-reddit\":{\"command\":\"my-own-launcher\"}}}",
+        )
+        .unwrap();
+        let mut requested = servers();
+        requested.insert(
+            "xim3k-elhacker".into(),
+            serde_json::json!({"command":"test","args":["--mcp","elhacker"]}),
+        );
+        let result = connect_target(dir.path(), &target(path.clone()), &requested).unwrap();
+        assert_eq!(result.conflicts, ["xim3k-reddit"]);
+        assert_eq!(result.added, ["xim3k-elhacker"]);
+        let value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            value["mcpServers"]["xim3k-reddit"]["command"],
+            "my-own-launcher"
+        );
+    }
+    #[test]
+    fn concurrent_change_aborts_before_atomic_replace() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        fs::write(&path, b"{}").unwrap();
+        let original = snapshot(&path).unwrap();
+        let changed = b"{\"external\":true}";
+        let outcome = commit_config_before(&path, &original, b"{\"ours\":true}", || {
+            fs::write(&path, changed).unwrap()
+        });
+        assert!(outcome.is_err());
+        assert_eq!(fs::read(&path).unwrap(), changed);
+    }
+    #[test]
+    fn new_configuration_can_be_undone_to_absence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("client.json");
+        let spec = target(path.clone());
+        connect_target(dir.path(), &spec, &servers()).unwrap();
+        assert!(path.exists());
+        undo_target(dir.path(), &spec).unwrap();
+        assert!(!path.exists());
+    }
+    #[test]
+    fn hardlinks_and_readonly_configs_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let link = dir.path().join("linked.json");
+        fs::write(&path, b"{}").unwrap();
+        fs::hard_link(&path, &link).unwrap();
+        assert!(snapshot(&path).is_err());
+        fs::remove_file(link).unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        assert!(snapshot(&path).is_err());
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).unwrap();
+    }
+}
