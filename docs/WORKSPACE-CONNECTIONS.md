@@ -32,8 +32,10 @@ and ownership receipts in the hub data directory. Schema 1 binds selection to a
 client ID and its exact configuration path. It contains excluded launcher names
 and per-name retired ownership operations; it contains no configuration values,
 credentials, or executable arguments. The file is bounded to 512 KiB.
-The existing ownership ledger is bounded to 512 addition operations; a further
-addition is refused before writing configuration so the ledger stays readable.
+The existing ownership ledger is bounded to 512 addition operations and 64 MiB
+of decrypted backup/witness bytes. Each prospective before/after snapshot is
+counted before writing configuration, including files with identical content.
+A further addition is refused before the ledger becomes unreadable.
 
 Ownership is retained independently for each name, including when an operation
 originally added multiple MCPs. Removing one edge does not retire ownership of
@@ -54,6 +56,8 @@ Removing every current edge preserves explicit client enrollment, so a future
 new MCP can still be added. Existing opted-out MCPs stay excluded. Remaining
 included launchers must still match their ownership evidence before automatic
 additions; a graph preference does not bypass external-edit protection.
+Disconnecting and reconnecting a client with every MCP excluded restores
+enrollment without changing its settings or silently re-enabling excluded MCPs.
 
 ## Running clients
 

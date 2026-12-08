@@ -13,6 +13,7 @@ use std::{
 };
 
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_HISTORY_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,6 +103,7 @@ struct OwnershipHistory {
     records: Vec<ConnectionRecord>,
     snapshots: BTreeMap<String, Vec<u8>>,
     retired: BTreeSet<String>,
+    stored_bytes: u64,
 }
 
 /// Outcomes contain safe presentation text, never configuration contents or paths.
@@ -621,6 +623,7 @@ fn ownership_history(
         records: Vec::new(),
         snapshots: BTreeMap::new(),
         retired: BTreeSet::new(),
+        stored_bytes: 0,
     };
     if !dir.exists() {
         return Ok(history);
@@ -732,7 +735,7 @@ fn ownership_history(
             total += bytes.len() as u64;
             history.snapshots.insert(record.after_hash.clone(), bytes);
         }
-        if total > 64 * 1024 * 1024 {
+        if total > MAX_HISTORY_BYTES {
             return Err(
                 "Connection recovery history exceeds its safety limit. No settings were changed."
                     .into(),
@@ -765,7 +768,23 @@ fn ownership_history(
     if let Some(bytes) = current.and_then(|snapshot| snapshot.bytes.as_ref()) {
         history.snapshots.insert(io::sha256(bytes), bytes.clone());
     }
+    history.stored_bytes = total;
     Ok(history)
+}
+
+fn ensure_history_capacity(
+    history: &OwnershipHistory,
+    before: usize,
+    after: usize,
+) -> Result<(), String> {
+    let projected = history
+        .stored_bytes
+        .saturating_add(before as u64)
+        .saturating_add(after as u64);
+    if history.records.len() >= 512 || projected > MAX_HISTORY_BYTES {
+        return Err("Connection history reached its safety limit. No client settings were changed; preserve the hub's connection backups before reviewing this client.".into());
+    }
+    Ok(())
 }
 
 fn prove_record_entries(
@@ -1196,7 +1215,7 @@ pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, Str
             .and_then(Option::as_ref)
             .map(|state| state.excluded.iter().cloned().collect::<Vec<_>>())
             .unwrap_or_default();
-        let selected = servers
+        let selected: Map<String, Value> = servers
             .iter()
             .filter(|(name, _)| !excluded.contains(name))
             .map(|(name, value)| (name.clone(), value.clone()))
@@ -1236,7 +1255,7 @@ pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, Str
             disconnect_available || (disconnect_problem.is_none() && auto_sync_enabled);
         let can_connect = detected
             && problem.is_none()
-            && (!added.is_empty() || (servers.is_empty() && !auto_sync_enabled));
+            && (!added.is_empty() || (selected.is_empty() && !auto_sync_enabled));
         clients.push(AiClient {
             id: target.id,
             name: target.name,
@@ -1770,7 +1789,7 @@ fn connect_target(
         return enroll_empty_target(root, target, original);
     }
     let routing = routing_state(root, target, &original)?;
-    let selected = servers
+    let selected: Map<String, Value> = servers
         .iter()
         .filter(|(name, _)| {
             !routing
@@ -1779,6 +1798,9 @@ fn connect_target(
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
+    if selected.is_empty() {
+        return enroll_empty_target(root, target, original);
+    }
     connect_snapshot(root, target, &selected, original)
 }
 
@@ -1871,13 +1893,11 @@ fn connect_snapshot(
     }
     // Graph editing makes repeated additions a normal user action. Refuse a new
     // receipt before the existing bounded ownership ledger would become unreadable.
-    if ownership_history(root, target, Some(&original))?
-        .records
-        .len()
-        >= 512
-    {
-        return Err("Connection history reached its safety limit. No client settings were changed; preserve the hub's connection backups before reviewing this client.".into());
-    }
+    ensure_history_capacity(
+        &ownership_history(root, target, Some(&original))?,
+        original.bytes.as_ref().map_or(0, Vec::len),
+        output.bytes.len(),
+    )?;
     let dir = connection_dir(root, &target.id);
     validate_path(&dir.join("latest.json"))?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -2392,6 +2412,38 @@ mod tests {
     }
 
     #[test]
+    fn workspace_all_excluded_client_can_reenroll_without_rewriting_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{\"personal\":true}").unwrap();
+        let spec = target(path.clone());
+        let installed = servers();
+        connect_target(dir.path(), &spec, &installed).unwrap();
+        set_workspace_target(dir.path(), &spec, "reddit", false, &installed, &installed).unwrap();
+        disconnect_target(dir.path(), &spec, &installed).unwrap();
+        assert!(!auto_sync_enabled(dir.path(), &spec).unwrap());
+        let before = fs::read(&path).unwrap();
+        let reconnected = connect_target(dir.path(), &spec, &installed).unwrap();
+        assert!(reconnected.added.is_empty());
+        assert!(auto_sync_enabled(dir.path(), &spec).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        let graph = workspace_graph_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &installed,
+            &installed,
+        )
+        .unwrap();
+        assert_eq!(graph.clients.len(), 1);
+        assert!(!graph.clients[0].edges[0].enabled);
+        assert!(!graph.clients[0].edges[0].connected);
+        set_workspace_target(dir.path(), &spec, "reddit", true, &installed, &installed).unwrap();
+        let graph = workspace_graph_targets(dir.path(), &[spec], &installed, &installed).unwrap();
+        assert!(graph.clients[0].edges[0].connected);
+        assert!(graph.clients[0].edges[0].removable);
+    }
+
+    #[test]
     fn workspace_never_removes_edited_or_preexisting_entries() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("client.json");
@@ -2554,6 +2606,49 @@ mod tests {
         assert!(graph.clients[0].problem.is_some());
         assert!(graph.clients[0].edges.is_empty());
         assert_eq!(fs::read(&path).unwrap(), edited.as_bytes());
+    }
+
+    #[test]
+    fn workspace_history_capacity_counts_each_stored_snapshot_before_new_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{\"personal\":true}").unwrap();
+        let spec = target(path.clone());
+        connect_target(dir.path(), &spec, &servers()).unwrap();
+        let record = latest_record(dir.path(), &spec).unwrap().unwrap();
+        let mut copy = record.clone();
+        copy.operation_id = uuid::Uuid::new_v4().to_string();
+        let connection = connection_dir(dir.path(), &spec.id);
+        copy.backup_file = Some(format!("{}.backup", copy.operation_id));
+        fs::copy(
+            connection.join(record.backup_file.as_ref().unwrap()),
+            connection.join(copy.backup_file.as_ref().unwrap()),
+        )
+        .unwrap();
+        fs::copy(
+            connection.join(format!("{}.after", record.operation_id)),
+            connection.join(format!("{}.after", copy.operation_id)),
+        )
+        .unwrap();
+        io::atomic_json(
+            &connection.join(format!("{}.json", copy.operation_id)),
+            &copy,
+        )
+        .unwrap();
+        let original = snapshot(&path).unwrap();
+        let mut history = ownership_history(dir.path(), &spec, Some(&original)).unwrap();
+        let one =
+            b"{\"personal\":true}".len() as u64 + original.bytes.as_ref().unwrap().len() as u64;
+        assert_eq!(
+            history.stored_bytes,
+            one * 2,
+            "identical content hashes do not deduplicate files on disk"
+        );
+        history.stored_bytes = MAX_HISTORY_BYTES - 100;
+        assert!(ensure_history_capacity(&history, 40, 60).is_ok());
+        assert!(ensure_history_capacity(&history, 40, 61).is_err());
+        assert!(ensure_history_capacity(&history, usize::MAX, usize::MAX).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original.bytes.unwrap());
     }
 
     #[test]
