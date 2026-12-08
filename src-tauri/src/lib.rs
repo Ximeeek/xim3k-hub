@@ -9,6 +9,7 @@ mod install_jobs;
 mod io;
 mod manager;
 mod mcp_usage;
+mod repository;
 mod runtime;
 mod secrets;
 mod setup;

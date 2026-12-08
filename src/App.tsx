@@ -440,11 +440,11 @@ export default function App() {
     setRefreshing(true);
     try {
       await invoke<Dashboard>("refresh_catalog");
-      await getDashboard();
       notify("Checked all sources in the collection for updates.");
     } catch (e) {
       notify(errorText(e), true);
     } finally {
+      await getDashboard();
       setRefreshing(false);
     }
   };

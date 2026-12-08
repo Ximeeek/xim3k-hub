@@ -621,8 +621,15 @@ Do not force-push published history or replace an immutable revision in place.
 
 An enabled, running hub checks tracked source branches and stages updates before
 activation. Failed downloads, manifest checks, dependency installs, builds or
-health discovery leave the current revision active. GitHub API limits and offline
-access can defer updates. A closed hub does not fetch future source changes.
+health discovery leave the current revision active. Starting with hub 0.6.1,
+branch discovery uses Git's public HTTPS ref advertisement, independently of the
+GitHub REST API quota and without requiring Git or a token. A shared, persistent
+five-minute metadata cache coalesces refresh/install/restart checks. REST is a
+fallback for unavailable Git ref discovery; its shared rate-limit cooldown
+survives hub restarts and respects GitHub's numeric Retry-After and reset headers.
+Offline access or limits affecting both transports can still defer updates;
+failed lookups preserve the installed revision and are not treated as fresh data.
+A closed hub does not fetch future source changes.
 
 Source updates and signed **application** updates are separate. A new catalog,
 runtime/schema feature, config adapter or durable-path injection needs a new hub

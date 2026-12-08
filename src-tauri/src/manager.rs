@@ -3,10 +3,7 @@ use crate::{
     health, io,
     runtime::{self, RuntimeInfo},
 };
-use reqwest::{
-    blocking::Client,
-    header::{ETAG, IF_NONE_MATCH},
-};
+use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -76,6 +73,8 @@ pub struct State {
     pub installed: BTreeMap<String, Installation>,
     pub latest: BTreeMap<String, RemoteRevision>,
     pub errors: BTreeMap<String, String>,
+    #[serde(default)]
+    pub source_errors: BTreeMap<String, String>,
     pub activity: Vec<Activity>,
     pub last_checked: Option<u64>,
 }
@@ -87,6 +86,7 @@ impl Default for State {
             installed: BTreeMap::new(),
             latest: BTreeMap::new(),
             errors: BTreeMap::new(),
+            source_errors: BTreeMap::new(),
             activity: Vec::new(),
             last_checked: None,
         }
@@ -263,6 +263,22 @@ impl Manager {
         if state.schema_version != 1 {
             return Err("Saved hub state requires a newer hub.".into());
         }
+        // Old versions mixed lookup failures with installation failures. Migrate
+        // only the exact legacy rate-limit error; leave real package errors alone.
+        let limited = state
+            .errors
+            .iter()
+            .filter(|(_, error)| {
+                error.as_str() ==
+            "GitHub API rate limit reached. Try again later; installed servers keep working."
+            })
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        for id in limited {
+            if let Some(error) = state.errors.remove(&id) {
+                state.source_errors.entry(id).or_insert(error);
+            }
+        }
         // Older hubs persisted arbitrary package-manager output in errors and
         // activity. Suppress it on read; the next normal save removes it on disk.
         for message in state.errors.values_mut().chain(
@@ -310,7 +326,7 @@ impl Manager {
         let state = self.read_state()?;
         let catalog=catalog::catalog().into_iter().map(|e|{
             let installed=state.installed.get(e.id);let current=installed.map(|i|&i.current);let latest=state.latest.get(e.id);let previous=installed.and_then(|i|i.previous.as_ref());
-            McpView{id:e.id.into(),name:e.name.into(),repository:format!("https://github.com/Ximeeek/{}",e.repo),description:e.description.into(),category:"hacking-mcp".into(),maturity:(e.id == "stackoverflow").then(|| "development".into()),tags:e.tags.iter().map(|s|s.to_string()).collect(),transport:"stdio".into(),installed:current.is_some(),installed_version:current.map(|r|r.version.clone()),installed_commit:current.map(|r|r.commit.clone()),latest_commit:latest.map(|r|r.commit.clone()),update_available:matches!((current,latest),(Some(a),Some(b))if a.commit!=b.commit),installed_at:current.map(|r|r.installed_at),tool_count:current.map(|r|r.tool_count),previous_commit:previous.map(|r|r.commit.clone()),can_rollback:previous.is_some(),config_fields:current.and_then(|r|r.setup.as_ref()).map(|s|s.fields.clone()).or_else(||crate::setup::legacy(&e).map(|s|s.fields)).unwrap_or_else(||catalog::config_fields(&e)),setup:current.and_then(|r|r.setup.clone()).or_else(||crate::setup::legacy(&e)),error:state.errors.get(e.id).cloned()}
+            McpView{id:e.id.into(),name:e.name.into(),repository:format!("https://github.com/Ximeeek/{}",e.repo),description:e.description.into(),category:"hacking-mcp".into(),maturity:(e.id == "stackoverflow").then(|| "development".into()),tags:e.tags.iter().map(|s|s.to_string()).collect(),transport:"stdio".into(),installed:current.is_some(),installed_version:current.map(|r|r.version.clone()),installed_commit:current.map(|r|r.commit.clone()),latest_commit:latest.map(|r|r.commit.clone()),update_available:matches!((current,latest),(Some(a),Some(b))if a.commit!=b.commit),installed_at:current.map(|r|r.installed_at),tool_count:current.map(|r|r.tool_count),previous_commit:previous.map(|r|r.commit.clone()),can_rollback:previous.is_some(),config_fields:current.and_then(|r|r.setup.as_ref()).map(|s|s.fields.clone()).or_else(||crate::setup::legacy(&e).map(|s|s.fields)).unwrap_or_else(||catalog::config_fields(&e)),setup:current.and_then(|r|r.setup.clone()).or_else(||crate::setup::legacy(&e)),error:state.errors.get(e.id).or_else(||state.source_errors.get(e.id)).cloned()}
         }).collect();
         Ok(Dashboard {
             catalog,
@@ -378,65 +394,38 @@ impl Manager {
         e: &CatalogEntry,
         prior: Option<&RemoteRevision>,
     ) -> Result<RemoteRevision, String> {
-        let url = format!(
-            "https://api.github.com/repos/Ximeeek/{}/commits/main",
-            e.repo
-        );
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(
-            reqwest::header::ACCEPT,
-            reqwest::header::HeaderValue::from_static("application/vnd.github+json"),
-        );
-        if let Some(etag) = prior.and_then(|p| p.etag.as_deref()) {
-            headers.insert(
-                IF_NONE_MATCH,
-                reqwest::header::HeaderValue::from_str(etag)
-                    .map_err(|_| "Saved GitHub cache metadata is invalid.")?,
-            );
-        }
-        let response = io::request_bytes(&self.client, &url, headers, 2 * 1024 * 1024)?;
-        if response.status == 304 {
-            return prior
-                .cloned()
-                .ok_or("GitHub returned a cache hit without a cached revision.".into());
-        }
-        if !(200..300).contains(&response.status) {
-            return Err(match response.status { 403 | 429 => "GitHub API rate limit reached. Try again later; installed servers keep working.".into(), 404 => "The repository or its main branch was not found on GitHub.".into(), other => format!("GitHub returned HTTP {other}.") });
-        }
-        let etag = response
-            .headers
-            .get(ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let bytes = response.bytes;
-        let info: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| "GitHub returned invalid commit metadata.")?;
-        let commit = info
-            .get("sha")
-            .and_then(Value::as_str)
-            .filter(|s| catalog::valid_commit(s))
-            .ok_or("GitHub returned an invalid revision identifier.")?;
-        Ok(RemoteRevision {
-            commit: commit.into(),
-            etag,
-        })
+        crate::repository::resolve(&self.root, &self.client, e, prior)
     }
     pub fn refresh(&self) -> Result<Dashboard, String> {
+        self.refresh_with(|entry, prior| self.remote(entry, prior))
+    }
+    fn refresh_with(
+        &self,
+        mut resolve: impl FnMut(
+            &CatalogEntry,
+            Option<&RemoteRevision>,
+        ) -> Result<RemoteRevision, String>,
+    ) -> Result<Dashboard, String> {
+        let entries = catalog::catalog();
+        let total = entries.len();
+        let mut successful = 0;
+        let mut first_failure = None;
         {
             let _busy = self.busy_guard("catalog")?;
             let snapshot = self.read_state()?;
             let mut results = Vec::new();
-            let mut successful = 0;
-            for (index, e) in catalog::catalog().iter().enumerate() {
+            for (index, e) in entries.iter().enumerate() {
                 self.progress(
                     "catalog",
                     "checking",
                     "Checking GitHub for updates…",
-                    (index * 20) as u8,
+                    (index * 100 / total.max(1)) as u8,
                 );
-                let result = self.remote(e, snapshot.latest.get(e.id));
+                let result = resolve(e, snapshot.latest.get(e.id));
                 if result.is_ok() {
                     successful += 1;
+                } else if first_failure.is_none() {
+                    first_failure = result.as_ref().err().cloned();
                 }
                 results.push((e.id, result));
             }
@@ -452,13 +441,16 @@ impl Manager {
                         if state.latest.get(id) == snapshot.latest.get(id) {
                             state.latest.insert(id.into(), remote);
                         }
-                        if state.errors.get(id) == snapshot.errors.get(id) {
-                            state.errors.remove(id);
+                        if state.source_errors.get(id) == snapshot.source_errors.get(id) {
+                            state.source_errors.remove(id);
                         }
                     }
                     Err(err) => {
-                        // Keep a more specific installation failure if one exists.
-                        state.errors.entry(id.into()).or_insert(err);
+                        if state.latest.get(id) == snapshot.latest.get(id)
+                            && state.source_errors.get(id) == snapshot.source_errors.get(id)
+                        {
+                            state.source_errors.insert(id.into(), err);
+                        }
                     }
                 }
             }
@@ -467,11 +459,29 @@ impl Manager {
             }
             state.add_activity(
                 None,
-                if successful == 5 { "check" } else { "warning" },
-                format!("Checked {successful} of 5 repositories for updates."),
+                if successful == total {
+                    "check"
+                } else {
+                    "warning"
+                },
+                format!("Checked {successful} of {total} repositories for updates."),
             );
             self.save(&state)?;
-            self.progress("catalog", "complete", "Update check finished.", 100);
+            self.progress(
+                "catalog",
+                if first_failure.is_some() {
+                    "error"
+                } else {
+                    "complete"
+                },
+                "Update check finished.",
+                100,
+            );
+        }
+        if let Some(error) = first_failure {
+            return Err(format!(
+                "Checked {successful} of {total} repositories. {error}"
+            ));
         }
         self.dashboard()
     }
@@ -598,8 +608,13 @@ impl Manager {
                 return self.dashboard();
             }
             self.progress(id, "checking", "Resolving the latest source revision…", 3);
+            let mut source_failure = false;
             let outcome: Result<Option<(RemoteRevision, Option<Revision>)>, String> = (|| {
-                let remote = self.remote(&entry, snapshot.latest.get(id))?;
+                let remote = self
+                    .remote(&entry, snapshot.latest.get(id))
+                    .inspect_err(|_| {
+                        source_failure = true;
+                    })?;
                 if matches!(mode, InstallMode::Automatic(_))
                     && !snapshot
                         .installed
@@ -666,7 +681,11 @@ impl Manager {
                     }
                     let _lock = self.write_lock()?;
                     let mut state = self.read_state()?;
-                    state.errors.insert(id.into(), error.clone());
+                    if source_failure {
+                        state.source_errors.insert(id.into(), error.clone());
+                    } else {
+                        state.errors.insert(id.into(), error.clone());
+                    }
                     state.add_activity(
                         Some(id),
                         "error",
@@ -723,6 +742,7 @@ impl Manager {
             );
         }
         state.errors.remove(entry.id);
+        state.source_errors.remove(entry.id);
         self.save(&state)?;
         Ok(true)
     }
@@ -1661,6 +1681,139 @@ mod tests {
             manifest: catalog::legacy_manifest(&catalog::entry(id).unwrap()),
             setup: None,
         }
+    }
+
+    #[test]
+    fn catalog_refresh_counts_current_entries_and_clears_legacy_source_failures_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let mut state = State::default();
+        state
+            .errors
+            .insert("reddit".into(), "A package health check failed.".into());
+        state.errors.insert(
+            "underc0de".into(),
+            "GitHub API rate limit reached. Try again later; installed servers keep working."
+                .into(),
+        );
+        manager.save(&state).unwrap();
+        let migrated = manager.read_state().unwrap();
+        assert!(migrated.source_errors.contains_key("underc0de"));
+        assert!(!migrated.errors.contains_key("underc0de"));
+        let dashboard = manager
+            .refresh_with(|_, _| {
+                Ok(RemoteRevision {
+                    commit: "a".repeat(40),
+                    etag: None,
+                })
+            })
+            .unwrap();
+        assert_eq!(dashboard.activity[0].kind, "check");
+        assert_eq!(
+            dashboard.activity[0].message,
+            format!(
+                "Checked {} of {} repositories for updates.",
+                catalog::catalog().len(),
+                catalog::catalog().len()
+            )
+        );
+        assert!(dashboard
+            .catalog
+            .iter()
+            .find(|entry| entry.id == "underc0de")
+            .unwrap()
+            .error
+            .is_none());
+        assert!(dashboard
+            .catalog
+            .iter()
+            .find(|entry| entry.id == "reddit")
+            .unwrap()
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("health check"));
+        assert!(manager.read_state().unwrap().source_errors.is_empty());
+    }
+
+    #[test]
+    fn failed_or_partial_refresh_is_not_reported_as_success_or_fresh_data() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let mut state = State {
+            last_checked: Some(123),
+            ..Default::default()
+        };
+        state.latest.insert(
+            "reddit".into(),
+            RemoteRevision {
+                commit: "a".repeat(40),
+                etag: None,
+            },
+        );
+        manager.save(&state).unwrap();
+        let error = manager
+            .refresh_with(|_, _| Err("Update source is offline.".into()))
+            .unwrap_err();
+        assert!(error.starts_with(&format!("Checked 0 of {}", catalog::catalog().len())));
+        let state = manager.read_state().unwrap();
+        assert_eq!(state.last_checked, Some(123));
+        assert_eq!(state.latest["reddit"].commit, "a".repeat(40));
+        assert_eq!(state.source_errors.len(), catalog::catalog().len());
+        assert_eq!(state.activity[0].kind, "warning");
+        assert!(manager
+            .refresh_with(|entry, _| if entry.id == "reddit" {
+                Ok(RemoteRevision {
+                    commit: "b".repeat(40),
+                    etag: None,
+                })
+            } else {
+                Err("Update source is offline.".into())
+            })
+            .unwrap_err()
+            .starts_with("Checked 1 of"));
+        assert_eq!(
+            manager.read_state().unwrap().latest["reddit"].commit,
+            "b".repeat(40)
+        );
+    }
+
+    #[test]
+    fn an_install_lookup_failure_clears_after_source_recovery_without_reinstalling() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        io::atomic_json(
+            &directory.path().join("repository-cache/reddit.json"),
+            &json!({
+                "revision":null,"checked_at":0,"retry_at":timestamp()+60,
+                "error":"GitHub temporarily limited update checks."
+            }),
+        )
+        .unwrap();
+        assert!(manager
+            .install("reddit")
+            .unwrap_err()
+            .contains("temporarily limited"));
+        let state = manager.read_state().unwrap();
+        assert!(state.errors.is_empty());
+        assert!(state.source_errors.contains_key("reddit"));
+        assert!(state.installed.is_empty());
+        let dashboard = manager
+            .refresh_with(|_, _| {
+                Ok(RemoteRevision {
+                    commit: "a".repeat(40),
+                    etag: None,
+                })
+            })
+            .unwrap();
+        assert!(dashboard
+            .catalog
+            .iter()
+            .find(|entry| entry.id == "reddit")
+            .unwrap()
+            .error
+            .is_none());
+        assert!(manager.read_state().unwrap().installed.is_empty());
     }
 
     #[test]

@@ -66,7 +66,7 @@ Detection supports documented local configurations for Claude Code CLI/IDE, Clau
 
 ## Updates and compatibility
 
-With automatic updates enabled, the running hub checks the catalog repositories' `main` branches and installs newer commits. Builds take place in separate revision directories. A failed download, build, manifest check or MCP handshake leaves the active version intact. The previous working version remains available for rollback. User configuration and source data are stored separately from installed code.
+With automatic updates enabled, the running hub checks the catalog repositories' `main` branches and installs newer commits. Branch discovery uses public Git HTTPS refs without consuming the GitHub REST API quota; no Git installation or token is needed. A persistent five-minute cache shares checks across installs, refreshes, and restarts. REST remains a fallback with shared retry backoff. Builds take place in separate revision directories. A failed download, build, manifest check or MCP handshake leaves the active version intact. The previous working version remains available for rollback. User configuration and source data are stored separately from installed code.
 
 Arbitrary future breaking changes cannot be guaranteed compatible. Every MCP project receives a `xim3k-hub.json` manifest, a `HUB-COMPATIBILITY.md` maintenance guide and a CI discovery check. See [the contract](docs/COMPATIBILITY.md) for supported changes and the coordination required for a new runtime or schema. Source changes only reach users after they are published on the tracked GitHub branch.
 

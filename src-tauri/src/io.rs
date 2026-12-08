@@ -74,14 +74,18 @@ async fn request_async(
     url: &str,
     headers: reqwest::header::HeaderMap,
     max: u64,
+    timeout: Duration,
     job: &crate::install_jobs::Job,
     mut progress: impl FnMut(u64, Option<u64>),
 ) -> Result<HttpBytes, String> {
-    let mut response = cancellable(client.get(url).headers(headers).send(), job)
-        .await?
-        .map_err(|_| {
-            "The download source could not be reached. Retry when your connection is ready."
-        })?;
+    let mut response = cancellable(
+        client.get(url).headers(headers).timeout(timeout).send(),
+        job,
+    )
+    .await?
+    .map_err(|_| {
+        "The download source could not be reached. Retry when your connection is ready."
+    })?;
     let status = response.status().as_u16();
     let headers = response.headers().clone();
     if !(200..300).contains(&status) {
@@ -128,6 +132,7 @@ pub fn request_bytes(
     url: &str,
     headers: reqwest::header::HeaderMap,
     max: u64,
+    timeout: Duration,
 ) -> Result<HttpBytes, String> {
     if let Some(job) = crate::install_jobs::current() {
         return tauri::async_runtime::block_on(request_async(
@@ -135,6 +140,7 @@ pub fn request_bytes(
             url,
             headers,
             max,
+            timeout,
             &job,
             |_, _| {},
         ));
@@ -142,10 +148,18 @@ pub fn request_bytes(
     let mut response = client
         .get(url)
         .headers(headers)
+        .timeout(timeout)
         .send()
         .map_err(|_| "The download source could not be reached.")?;
     let status = response.status().as_u16();
     let headers = response.headers().clone();
+    if !(200..300).contains(&status) {
+        return Ok(HttpBytes {
+            status,
+            headers,
+            bytes: Vec::new(),
+        });
+    }
     let mut bytes = Vec::new();
     response
         .by_ref()
@@ -203,6 +217,7 @@ pub fn download_with_progress(
             url,
             Default::default(),
             max,
+            Duration::from_secs(180),
             &job,
             progress,
         ))?;
@@ -647,6 +662,62 @@ pub fn locked_file_wait(path: &Path, exclusive: bool, timeout: Duration) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn metadata_errors_never_wait_for_a_stalled_error_body() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut request = [0; 8192];
+            assert!(stream.read(&mut request).unwrap() > 0);
+            stream
+                .write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 4000\r\nRetry-After: 180\r\n\r\n",
+                )
+                .unwrap();
+            let _ = stop_rx.recv_timeout(Duration::from_secs(3));
+        });
+        let result = request_bytes(
+            &http_client().unwrap(),
+            &url,
+            Default::default(),
+            1024,
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        assert_eq!(result.status, 403);
+        assert!(result.bytes.is_empty());
+        assert_eq!(result.headers["retry-after"], "180");
+        stop_tx.send(()).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn metadata_success_body_has_its_own_bounded_timeout() {
+        let (url, ready, stop, server) = local_http_stall(true);
+        let request = thread::spawn(move || {
+            request_bytes(
+                &http_client().unwrap(),
+                &url,
+                Default::default(),
+                1024,
+                Duration::from_millis(200),
+            )
+        });
+        ready.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(request
+            .join()
+            .unwrap()
+            .err()
+            .unwrap()
+            .contains("interrupted"));
+        stop.send(()).unwrap();
+        server.join().unwrap();
+    }
     fn local_http_stall(
         body: bool,
     ) -> (
@@ -690,6 +761,7 @@ mod tests {
                     &url,
                     Default::default(),
                     1024,
+                    Duration::from_secs(180),
                     &job,
                     |_, _| {},
                 ))
@@ -726,6 +798,7 @@ mod tests {
                 &url,
                 Default::default(),
                 1024,
+                Duration::from_secs(180),
                 &job,
                 |_, _| {},
             ))
@@ -751,6 +824,7 @@ mod tests {
             &url,
             Default::default(),
             1024,
+            Duration::from_secs(180),
             &peer.job,
             |_, _| {},
         ))
