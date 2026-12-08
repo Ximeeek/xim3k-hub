@@ -31,6 +31,7 @@ const expected = [
   "bugbounty-forum",
   "unknowncheats",
   "reddit",
+  "stackoverflow",
 ];
 const evidence = {
   startedAt: new Date().toISOString(),
@@ -214,7 +215,7 @@ async function stdioProbe(id) {
 }
 
 try {
-  await step("catalog contains exactly the five approved MCPs", async () => {
+  await step("catalog contains exactly the six admitted MCPs", async () => {
     const value = await run(["dashboard"]);
     assert.deepEqual(
       value.catalog.map((m) => m.id).sort(),
@@ -288,7 +289,7 @@ try {
     }
     await step("client configuration uses the stable executable", async () => {
       const value = await run(["client-config"]);
-      assert.equal(Object.keys(value.mcpServers).length, 5);
+      assert.equal(Object.keys(value.mcpServers).length, expected.length);
       for (const item of Object.values(value.mcpServers)) {
         assert.equal(path.resolve(item.command), path.resolve(executable));
         assert.ok(item.args.includes("--mcp"));

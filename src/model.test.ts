@@ -33,13 +33,22 @@ const clientFixture: AiClient = {
   lastConnectedAt: null,
 };
 describe("catalog navigation", () => {
-  it("only surfaces the five owned repositories", () => {
-    expect(CATALOG).toHaveLength(5);
+  it("only surfaces the six admitted owned repositories", () => {
+    expect(CATALOG).toHaveLength(6);
     expect(
       CATALOG.every((m) =>
         m.repository.startsWith("https://github.com/Ximeeek/"),
       ),
     ).toBe(true);
+  });
+  it("keeps Stack Overflow visibly in development and scoped to its namespace", () => {
+    const source = CATALOG.find((m) => m.id === "stackoverflow");
+    expect(source?.maturity).toBe("development");
+    expect(source?.description).toMatch(/may not work as expected/i);
+    expect(source?.repository).toBe("https://github.com/Ximeeek/stackoverflow-mcp");
+    expect(allowedEnvKey("stackoverflow", "STACKOVERFLOW_SOLVER_URL")).toBe(true);
+    expect(allowedEnvKey("stackoverflow", "BBF_TIMEOUT_MS")).toBe(false);
+    expect(allowedEnvKey("stackoverflow", "NODE_OPTIONS")).toBe(false);
   });
   it("combines normalized text, category, and install filters", () => {
     const catalog = CATALOG.map((m) => ({

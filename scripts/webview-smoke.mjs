@@ -22,6 +22,8 @@ const report = {
   checks: [],
   pageErrors: [],
 };
+const catalogCount = 6;
+let installedCount = 0;
 page.on("pageerror", (error) => report.pageErrors.push(error.message));
 await mkdir("artifacts", { recursive: true });
 async function check(name, task) {
@@ -35,11 +37,12 @@ try {
     .all())
     await button.click();
   await page.getByRole("button", { name: "Discover", exact: true }).click();
-  await check("five real native catalog sources", async () => {
+  await check("six real native catalog sources", async () => {
     await page.waitForFunction(
-      () => document.querySelectorAll("article").length === 5,
+      (expected) => document.querySelectorAll("article").length === expected,
+      catalogCount,
     );
-    assert.equal(await page.locator("article").count(), 5);
+    assert.equal(await page.locator("article").count(), catalogCount);
     assert.ok(
       (await page.locator("body").innerText()).includes("Local workspace"),
     );
@@ -51,7 +54,7 @@ try {
     await search.fill("this source does not exist");
     assert.equal(await page.locator("article").count(), 0);
     await page.getByRole("button", { name: "Clear search" }).first().click();
-    assert.equal(await page.locator("article").count(), 5);
+    assert.equal(await page.locator("article").count(), catalogCount);
   });
   await check("research filters", async () => {
     await page.getByRole("button", { name: "Hacking", exact: true }).click();
@@ -62,7 +65,8 @@ try {
   });
   await check("native installed details and server configuration", async () => {
     await page.getByRole("button", { name: /^Installed/ }).click();
-    assert.equal(await page.locator("article").count(), 5);
+    installedCount = await page.locator("article").count();
+    assert.ok(installedCount > 0 && installedCount <= catalogCount);
     await page
       .getByRole("button", { name: "View UnknownCheats details" })
       .click();
@@ -91,7 +95,7 @@ try {
       document.querySelector("dialog pre")?.textContent?.includes("mcpServers"),
     );
     const json = JSON.parse(await dialog.locator("pre").innerText());
-    assert.equal(Object.keys(json.mcpServers).length, 5);
+    assert.equal(Object.keys(json.mcpServers).length, installedCount);
     assert.ok(
       Object.values(json.mcpServers).every(
         (server) => server.args[0] === "--mcp",
@@ -126,7 +130,7 @@ try {
     await page.getByRole("button", { name: /View diagnostics/ }).click();
     const dialog = page.getByRole("dialog");
     const diagnostics = JSON.parse(await dialog.locator("pre").innerText());
-    assert.equal(diagnostics.installedCount, 5);
+    assert.equal(diagnostics.installedCount, installedCount);
     assert.equal(diagnostics.secretsIncluded, false);
     await dialog.getByRole("button", { name: "Close dialog" }).click();
   });

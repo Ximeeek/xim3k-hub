@@ -29,6 +29,7 @@ export interface McpView {
   repository: string;
   description: string;
   category: string;
+  maturity?: "development";
   tags: string[];
   transport: string;
   installed: boolean;
@@ -181,6 +182,20 @@ export function clientConfigVscode(json: string): string {
 export type Filter = "all" | "bounty" | "hacking";
 export const CATALOG: McpView[] = [
   {
+    id: "stackoverflow",
+    name: "Stack Overflow",
+    repository: "https://github.com/Ximeeek/stackoverflow-mcp",
+    description:
+      "Research programming questions through attributed posts, answers, and code. In development; may not work as expected.",
+    category: "hacking-mcp",
+    maturity: "development",
+    tags: ["Programming", "Research", "Q&A"],
+    transport: "stdio",
+    installed: false,
+    updateAvailable: false,
+    configFields: [],
+  },
+  {
     id: "unknowncheats",
     name: "UnknownCheats",
     repository: "https://github.com/Ximeeek/unknowcheats-mcp",
@@ -292,6 +307,7 @@ export function envPrefix(id: string) {
         elhacker: "ELHACKER_",
         "bugbounty-forum": "BBF_",
         reddit: "REDDIT_",
+        stackoverflow: "STACKOVERFLOW_",
       } as Record<string, string>
     )[id] || ""
   );

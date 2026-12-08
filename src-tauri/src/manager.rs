@@ -115,6 +115,8 @@ pub struct McpView {
     pub repository: String,
     pub description: String,
     pub category: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maturity: Option<String>,
     pub tags: Vec<String>,
     pub transport: String,
     pub installed: bool,
@@ -308,7 +310,7 @@ impl Manager {
         let state = self.read_state()?;
         let catalog=catalog::catalog().into_iter().map(|e|{
             let installed=state.installed.get(e.id);let current=installed.map(|i|&i.current);let latest=state.latest.get(e.id);let previous=installed.and_then(|i|i.previous.as_ref());
-            McpView{id:e.id.into(),name:e.name.into(),repository:format!("https://github.com/Ximeeek/{}",e.repo),description:e.description.into(),category:"hacking-mcp".into(),tags:e.tags.iter().map(|s|s.to_string()).collect(),transport:"stdio".into(),installed:current.is_some(),installed_version:current.map(|r|r.version.clone()),installed_commit:current.map(|r|r.commit.clone()),latest_commit:latest.map(|r|r.commit.clone()),update_available:matches!((current,latest),(Some(a),Some(b))if a.commit!=b.commit),installed_at:current.map(|r|r.installed_at),tool_count:current.map(|r|r.tool_count),previous_commit:previous.map(|r|r.commit.clone()),can_rollback:previous.is_some(),config_fields:current.and_then(|r|r.setup.as_ref()).map(|s|s.fields.clone()).or_else(||crate::setup::legacy(&e).map(|s|s.fields)).unwrap_or_else(||catalog::config_fields(&e)),setup:current.and_then(|r|r.setup.clone()).or_else(||crate::setup::legacy(&e)),error:state.errors.get(e.id).cloned()}
+            McpView{id:e.id.into(),name:e.name.into(),repository:format!("https://github.com/Ximeeek/{}",e.repo),description:e.description.into(),category:"hacking-mcp".into(),maturity:(e.id == "stackoverflow").then(|| "development".into()),tags:e.tags.iter().map(|s|s.to_string()).collect(),transport:"stdio".into(),installed:current.is_some(),installed_version:current.map(|r|r.version.clone()),installed_commit:current.map(|r|r.commit.clone()),latest_commit:latest.map(|r|r.commit.clone()),update_available:matches!((current,latest),(Some(a),Some(b))if a.commit!=b.commit),installed_at:current.map(|r|r.installed_at),tool_count:current.map(|r|r.tool_count),previous_commit:previous.map(|r|r.commit.clone()),can_rollback:previous.is_some(),config_fields:current.and_then(|r|r.setup.as_ref()).map(|s|s.fields.clone()).or_else(||crate::setup::legacy(&e).map(|s|s.fields)).unwrap_or_else(||catalog::config_fields(&e)),setup:current.and_then(|r|r.setup.clone()).or_else(||crate::setup::legacy(&e)),error:state.errors.get(e.id).cloned()}
         }).collect();
         Ok(Dashboard {
             catalog,

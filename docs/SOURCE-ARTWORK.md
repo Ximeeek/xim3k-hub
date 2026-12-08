@@ -1,6 +1,6 @@
 # Research source artwork
 
-Updated **2026-12-07**. Source icons identify the services researched by the MCPs; they do not imply endorsement, ownership, or an official partnership. They are bundled locally. Rendering the application does not contact an image CDN or a search provider.
+Updated **2026-12-08**. Source icons identify the services researched by the MCPs; they do not imply endorsement, ownership, or an official partnership. They are bundled locally. Rendering the application does not contact an image CDN or a search provider.
 
 ## Reddit
 
@@ -21,6 +21,14 @@ Updated **2026-12-07**. Source icons identify the services researched by the MCP
 - Direct attempts to read the site's home page and root/forum favicon or logo paths returned HTTP 403. A bounded recheck on 2026-12-07 of the official home page, forum directory and a legacy logo path returned 403; requesting a 256px public-cache favicon still returned 16px. No personal browser session or credentials were used.
 - The displayed SVG is a **hub-drawn vector rendition**, based on the reference's interlocked italic UC monogram. It is not an official original vector, a recovered high-resolution image, an AI-generated asset, or a raster embedded inside SVG. The legacy favicon remains available as provenance but is not rendered by the application.
 - The normal and details badges render vector paths at 29px and 43px, with ordinary antialiasing instead of nearest-neighbor enlargement. This removes the visible 16px raster blocks at larger sizes and Windows display scaling. Prefer an approved original higher-resolution/vector asset when obtainable.
+
+## Stack Overflow
+
+- Local file: `public/source-logos/stackoverflow.svg`.
+- Source: the Stack Overflow mark distributed by Simple Icons, `https://raw.githubusercontent.com/simple-icons/simple-icons/develop/icons/stackoverflow.svg`.
+- Retrieved 2026-12-08 as a 24 × 24 vector. The SVG paths are bundled unchanged; the surrounding warm badge belongs to the hub.
+- SHA-256: `a074c44f111abcb2413908af449687304ab0d77e6dc579743aca2592f677e3d7`.
+- Simple Icons distributes its icon collection under CC0-1.0: `https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md`. The source trademark remains Stack Overflow's. This vector is a community-distributed brand identifier, not a claim that Stack Overflow approved this app.
 
 ## Rights and maintenance
 

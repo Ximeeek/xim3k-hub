@@ -78,6 +78,7 @@ pub fn catalog() -> Vec<CatalogEntry> {
         CatalogEntry { id: "bugbounty-forum", name: "bugbounty.forum", repo: "bugbounty-forum-mcp", description: "Follow the conversation behind the finding. Public bug bounty posts, replies, author context, and references.", tags: vec!["Bug bounty", "Web security", "Community"], prefix: "BBF_" },
         CatalogEntry { id: "unknowncheats", name: "UnknownCheats", repo: "unknowcheats-mcp", description: "Deep hacking and security research with persistent browser sessions, structured threads, and offline search.", tags: vec!["Hacking", "Kernel", "Forums"], prefix: "UC_" },
         CatalogEntry { id: "reddit", name: "Reddit Research", repo: "reddit-hacking-mcp", description: "Connect curated security communities, deep archive search, and local research in one MCP server.", tags: vec!["Security research", "Archives", "Reddit"], prefix: "REDDIT_" },
+        CatalogEntry { id: "stackoverflow", name: "Stack Overflow", repo: "stackoverflow-mcp", description: "Research programming questions through attributed Stack Overflow posts, answers, and code. In development; may not work as expected.", tags: vec!["Programming", "Research", "Q&A"], prefix: "STACKOVERFLOW_" },
     ]
 }
 pub fn entry(id: &str) -> Result<CatalogEntry, String> {
@@ -102,6 +103,7 @@ pub fn valid_commit(value: &str) -> bool {
 }
 pub fn legacy_manifest(e: &CatalogEntry) -> Manifest {
     let reddit = e.id == "reddit";
+    let stackoverflow = e.id == "stackoverflow";
     Manifest {
         schema_version: 1,
         id: e.id.into(),
@@ -118,15 +120,34 @@ pub fn legacy_manifest(e: &CatalogEntry) -> Manifest {
             frozen_lockfile: true,
         },
         launch: LaunchSpec {
-            entrypoint: if reddit { "dist/bin.js" } else { "dist/cli.js" }.into(),
-            args: if reddit { vec![] } else { vec!["serve".into()] },
+            entrypoint: if reddit {
+                "dist/bin.js"
+            } else if stackoverflow {
+                "dist/server.js"
+            } else {
+                "dist/cli.js"
+            }
+            .into(),
+            args: if reddit || stackoverflow {
+                vec![]
+            } else {
+                vec!["serve".into()]
+            },
             env: if reddit {
                 BTreeMap::from([("TRANSPORT_TYPE".into(), "stdio".into())])
+            } else if stackoverflow {
+                BTreeMap::from([
+                    ("STACKOVERFLOW_TRANSPORT".into(), "auto".into()),
+                    ("STACKOVERFLOW_TIMEOUT_MS".into(), "20000".into()),
+                    ("STACKOVERFLOW_OPERATION_TIMEOUT_MS".into(), "120000".into()),
+                ])
             } else {
                 BTreeMap::new()
             },
         },
-        health: HealthSpec { minimum_tools: 1 },
+        health: HealthSpec {
+            minimum_tools: if stackoverflow { 10 } else { 1 },
+        },
     }
 }
 pub fn validate_manifest(m: &Manifest, e: &CatalogEntry) -> Result<(), String> {
@@ -281,6 +302,43 @@ pub fn config_fields(e: &CatalogEntry) -> Vec<ConfigField> {
                 "auto",
             ),
         ],
+        "stackoverflow" => vec![
+            (
+                "STACKOVERFLOW_TRANSPORT",
+                "HTML transport",
+                "Automatic HTTP with local solver recovery, direct HTTP only, or solver only. No credentials are required.",
+                false,
+                "auto",
+            ),
+            (
+                "STACKOVERFLOW_SOLVER_AUTO_START",
+                "Provision Windows helper",
+                "Allow lazy provisioning of the pinned local helper on Windows during source requests. Discovery never starts it.",
+                false,
+                "true",
+            ),
+            (
+                "STACKOVERFLOW_SOLVER_URL",
+                "Local solver endpoint",
+                "Optional existing local FlareSolverr-compatible /v1 endpoint; no API token or Stack Overflow account is needed.",
+                false,
+                "http://127.0.0.1:8191/v1",
+            ),
+            (
+                "STACKOVERFLOW_TIMEOUT_MS",
+                "HTTP timeout (milliseconds)",
+                "Per-request HTTP budget. Default 20000; the overall operation deadline also applies.",
+                false,
+                "20000",
+            ),
+            (
+                "STACKOVERFLOW_OPERATION_TIMEOUT_MS",
+                "Operation timeout (milliseconds)",
+                "Overall research-call budget, including helper recovery. Default 120000, maximum 300000. The AI client's tool timeout must allow this budget.",
+                false,
+                "120000",
+            ),
+        ],
         "elhacker" => vec![(
             "ELHACKER_TIMEOUT_MS",
             "Request timeout",
@@ -326,6 +384,30 @@ pub fn config_fields(e: &CatalogEntry) -> Vec<ConfigField> {
                     ConfigOption {
                         value: "local".into(),
                         label: "Existing local index".into(),
+                    },
+                ],
+                "STACKOVERFLOW_TRANSPORT" => vec![
+                    ConfigOption {
+                        value: "auto".into(),
+                        label: "Automatic".into(),
+                    },
+                    ConfigOption {
+                        value: "http".into(),
+                        label: "HTTP only".into(),
+                    },
+                    ConfigOption {
+                        value: "solver".into(),
+                        label: "Local solver".into(),
+                    },
+                ],
+                "STACKOVERFLOW_SOLVER_AUTO_START" => vec![
+                    ConfigOption {
+                        value: "true".into(),
+                        label: "Enabled".into(),
+                    },
+                    ConfigOption {
+                        value: "false".into(),
+                        label: "Disabled".into(),
                     },
                 ],
                 _ => Vec::new(),
@@ -414,5 +496,21 @@ mod tests {
             .env
             .insert("TRANSPORT_TYPE".into(), "httpStream".into());
         assert!(validate_manifest(&m, &e).is_err());
+    }
+    #[test]
+    fn stackoverflow_has_its_actual_stdio_recipe_and_environment_namespace() {
+        let e = entry("stackoverflow").unwrap();
+        assert_eq!(e.repo, "stackoverflow-mcp");
+        let m = legacy_manifest(&e);
+        assert_eq!(m.launch.entrypoint, "dist/server.js");
+        assert!(m.launch.args.is_empty());
+        assert_eq!(m.install.package_manager, "npm");
+        assert_eq!(m.health.minimum_tools, 10);
+        assert!(allowed_env(&e, "STACKOVERFLOW_SOLVER_URL"));
+        assert!(!allowed_env(&e, "BBF_TIMEOUT_MS"));
+        assert!(!allowed_env(&e, "NODE_OPTIONS"));
+        let fields = config_fields(&e);
+        assert!(fields.iter().all(|f| f.key.starts_with("STACKOVERFLOW_")));
+        assert!(fields.iter().all(|f| !f.secret));
     }
 }

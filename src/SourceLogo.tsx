@@ -4,6 +4,7 @@ const accents: Record<string, string> = {
   "bugbounty-forum": "#d9d3eb",
   underc0de: "#d8dfae",
   elhacker: "#c6d9df",
+  stackoverflow: "#efd7c6",
 };
 
 /** Bundled source identifiers; artwork provenance lives in SOURCE-ARTWORK.md. */
@@ -11,17 +12,18 @@ export function SourceLogo({ id, size = "normal" }: {
   id: string;
   size?: "normal" | "large";
 }) {
-  const original = id === "unknowncheats" || id === "reddit";
+  const original = id === "unknowncheats" || id === "reddit" || id === "stackoverflow";
+  const vector = id === "unknowncheats" || id === "stackoverflow";
   return (
     <span className={`source-logo ${size}`} data-source={id}
-      style={original ? undefined : { background: accents[id] || "#ddd" }}
+      style={original && id !== "stackoverflow" ? undefined : { background: accents[id] || "#ddd" }}
       aria-hidden="true">
       {original ? (
-        <img src={`/source-logos/${id}.${id === "unknowncheats" ? "svg" : "png"}`}
-          className={id === "unknowncheats" ? "source-vector-mark" : undefined}
+        <img src={`/source-logos/${id}.${vector ? "svg" : "png"}`}
+          className={vector ? "source-vector-mark" : undefined}
           alt="" draggable={false}
-          width={id === "unknowncheats" ? 64 : 192}
-          height={id === "unknowncheats" ? 64 : 192} />
+          width={vector ? 64 : 192}
+          height={vector ? 64 : 192} />
       ) : id === "bugbounty-forum" ? (
         <svg viewBox="0 0 40 40" fill="none">
           <path d="M20 5l13 6v10c0 8-13 14-13 14S7 29 7 21V11z"

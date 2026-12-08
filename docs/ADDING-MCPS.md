@@ -8,10 +8,13 @@ branches. Adding a source requires a hub change and a new desktop release.
 Subsequent compatible commits to that source can reach installed users through
 MCP updates without another desktop release.
 
-The Stack Overflow example below is a proposed new integration. It is not already
-published, approved, or included in the catalog. Its stable ID is
-`stackoverflow`, repository name is `stackoverflow-mcp`, and environment prefix
-is `STACKOVERFLOW_`.
+The Stack Overflow integration is now admitted to the source catalog as **In
+development — May not work as expected**. Its stable ID is `stackoverflow`,
+repository name is `stackoverflow-mcp`, and environment prefix is
+`STACKOVERFLOW_`. Its actual launch recipe is `dist/server.js` with no arguments;
+the examples below explain the general contract and do not replace its committed
+manifest. See [the admission record](STACKOVERFLOW-INTEGRATION.md). Installing a
+desktop release that predates this catalog addition will not expose the source.
 
 ## 1. Repository contract
 

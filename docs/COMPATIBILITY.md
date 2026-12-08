@@ -68,7 +68,7 @@ The hub resolves a branch to an exact commit, downloads that immutable revision,
 
 Mutable data lives outside revision folders: `UC_DATA_DIR`, `UNDERC0DE_DATA_DIR`, and `REDDIT_LOCAL_ARCHIVE_DB` are assigned durable locations. The launcher uses a durable working directory. Client configuration points to `xim3k-hub --mcp <stable-id>`; it does not embed a commit folder.
 
-When an older repository revision has no manifest, the hub can use its built-in launch recipe for these five known projects. A present but malformed or unsupported manifest is an error, never a reason to silently fall back.
+When an older repository revision has no manifest, the hub can use the source's explicit built-in launch recipe. Stack Overflow has a distinct `dist/server.js` recipe without arguments and a ten-tool discovery threshold. A present but malformed or unsupported manifest is an error, never a reason to silently fall back. The six-source catalog includes Stack Overflow as **In development — May not work as expected**; admission checks establish installability and startup, not reliable access to every Stack Overflow page.
 
 ## Compatibility boundary
 
