@@ -76,3 +76,25 @@ No test executes an application installer or submits a GitHub issue.
 Undetected clients cannot be dragged into the workspace to enroll them. That
 future interaction was explicitly deferred. Live Stack Overflow research,
 challenge handling, and external helper availability remain source-level limits.
+
+## Public release verification
+
+Published: https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.6.0
+
+The stable update endpoint returned 0.6.0 on 2026-12-08 at 09:12:23 UTC.
+All seven uploaded asset digests and sizes matched the prepared local files.
+The public installer matched the prepared bytes and independently verified
+against the original production updater public key. The updater endpoint and
+signing identity are unchanged.
+
+- Source tag: `12c2389881c7e65bbf3018ea46e0ce406502d6a6`.
+- Installer: `xim3k-hub_0.6.0_x64-setup.exe`, 3,609,399 bytes.
+- SHA-256: `a855b3ced30f67cd965949e321370a2d721e02e080123d9b76ee3c2a849c844a`.
+- The explicit native live-release test fetched 0.6.0, verified its signature,
+  and reopened its isolated cache offline three times with identical bytes and
+  exactly one payload. The installer was never executed.
+- The user's existing production executable retained its original hash and
+  process; it was not replaced, restarted, or used to run the new UI tests.
+
+The release attachment is the prepublication validation record. This repository
+appendix adds public endpoint/cache evidence without replacing published assets.
