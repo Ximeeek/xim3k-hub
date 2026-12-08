@@ -109,6 +109,9 @@ export class WorkspaceStore {
           ...item,
           running: result.runtime?.running ?? item.running,
           restartRequired: result.runtime?.restartRequired ?? item.restartRequired,
+          refreshRequired: result.runtime?.refreshRequired ?? item.refreshRequired,
+          refresh: result.runtime?.refresh ?? item.refresh,
+          refreshMessage: result.runtime?.message ?? item.refreshMessage,
           edges: item.edges.map((current) => current.mcpId !== intent.mcpId ? current : {
             ...current, enabled: intent.enabled, connected: intent.enabled, removable: intent.enabled,
           }),

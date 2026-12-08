@@ -1,3 +1,5 @@
+import { clientRefreshLabel, clientRefreshPending } from "./clientRefresh";
+
 export interface ConfigField {
   key: string;
   label: string;
@@ -87,8 +89,16 @@ export type Page =
   | "clients"
   | "workspace"
   | "settings";
+export interface ClientRefreshPolicy {
+  mode: "automatic" | "client-action" | "new-session" | "app-restart" | "manual";
+  label: string;
+  instructions: string;
+}
 export interface ClientRuntime {
   running: boolean;
+  refreshRequired?: boolean;
+  refresh?: ClientRefreshPolicy;
+  /** Legacy alias for a verified full-app restart fallback. */
   restartRequired: boolean;
   canRestart: boolean;
   message: string;
@@ -137,8 +147,10 @@ export function aiClientStatus(client: AiClient, installedCount: number) {
   if (client.problem) return { label: "Needs attention", tone: "warning" };
   if (client.conflicts.length)
     return { label: "Name conflict", tone: "warning" };
-  if ((client.connected.length || client.autoSyncEnabled) && client.runtime?.restartRequired)
-    return { label: "Restart required", tone: "warning" };
+  if ((client.connected.length || client.autoSyncEnabled) && clientRefreshPending(client.runtime))
+    return client.runtime?.refresh?.mode === "automatic"
+      ? { label: "Auto refresh", tone: "neutral" }
+      : { label: clientRefreshLabel(client.runtime), tone: "warning" };
   if (!client.detected) return { label: "Not detected", tone: "muted" };
   if (!installedCount)
     return client.autoSyncEnabled

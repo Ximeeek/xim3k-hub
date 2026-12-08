@@ -141,7 +141,7 @@ describe("client configuration export", () => {
   });
 });
 describe("AI client connection state", () => {
-  it("keeps configuration and runtime readiness distinct until a restart is observed", () => {
+  it("shows refresh state only for a client with a configured MCP", () => {
     const pending = { ...clientFixture, added: [], connected: ["xim3k-reddit"],
       runtime: { running: true, restartRequired: true, canRestart: true, message: "Restart the application.", hosts: ["Codex"] } };
     expect(aiClientStatus(pending, 1)).toEqual({ label: "Restart required", tone: "warning" });
@@ -150,6 +150,17 @@ describe("AI client connection state", () => {
     expect(aiClientStatus({ ...pending, connected: [], added: ["xim3k-reddit"] }, 1).label).toBe("Ready to connect");
     expect(aiClientStatus({ ...pending, conflicts: ["xim3k-reddit"] }, 1).label).toBe("Name conflict");
     expect(aiClientStatus({ ...pending, problem: "Invalid configuration" }, 1).label).toBe("Needs attention");
+  });
+  it("labels refresh guidance without turning an automatic watcher into restart-required", () => {
+    const configured = { ...clientFixture, added: [], connected: ["xim3k-reddit"] };
+    const automatic = {
+      ...configured,
+      runtime: { running: true, refreshRequired: true, restartRequired: false, canRestart: false, message: "Watcher observed the file.", hosts: ["Cursor"],
+        refresh: { mode: "automatic" as const, label: "Automatic refresh", instructions: "Cursor watches its MCP config." } },
+    };
+    expect(aiClientStatus(automatic, 1)).toEqual({ label: "Auto refresh", tone: "neutral" });
+    const session = { ...automatic, runtime: { ...automatic.runtime, refresh: { mode: "new-session" as const, label: "New session needed", instructions: "Open a new conversation." } } };
+    expect(aiClientStatus(session, 1)).toEqual({ label: "New session needed", tone: "warning" });
   });
   it("prioritizes blocked and conflicting configurations over a configured badge", () => {
     const configured = {

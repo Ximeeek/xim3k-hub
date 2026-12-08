@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef } from "react";
 import { Info, LoaderCircle, RefreshCw, X } from "lucide-react";
 import type { ClientRuntime } from "./model";
+import { clientRefreshInstruction } from "./clientRefresh";
 import "./client-restart.css";
 
 export interface RestartPrompt {
@@ -40,14 +41,14 @@ export function ClientRestartDialog({ client, busy, error, onLater, onRestart }:
       }}>
       <div className="modal-content">
         <div className="modal-heading">
-          <h2 id={title}>Restart to load your MCPs</h2>
+          <h2 id={title}>Refresh MCP servers</h2>
           <button type="button" className="icon-btn" aria-label="Remind me later"
             onClick={onLater} disabled={busy}><X size={17} /></button>
         </div>
         <div className="client-restart-symbol"><RefreshCw size={24} strokeWidth={1.5} /></div>
         <h3>{client.name} is already running.</h3>
         <p id={description} className="modal-description">
-          Your configuration is saved. Restart the running client to discover the newly added tools.
+          Your configuration is saved. Try the client refresh method first. The hub cannot verify that an active agent session has loaded the new tools.
         </p>
         {client.runtime.hosts.length > 0 && (
           <div className="client-restart-hosts" aria-label="Running applications">
@@ -56,23 +57,23 @@ export function ClientRestartDialog({ client, busy, error, onLater, onRestart }:
         )}
         <div className="client-restart-note">
           <Info size={16} aria-hidden="true" />
-          <p>{client.runtime.canRestart
-            ? "Save your work and finish any active prompts first. The hub will ask the application to close normally, then reopen it. If it stays open, the restart will be paused."
-            : client.runtime.message || "Restart this client manually, then return here. The hub will check its status again."}</p>
+          <p>{clientRefreshInstruction(client.runtime)} {client.runtime.canRestart
+            ? "As a last resort, finish active prompts first. An explicit app restart asks the trusted application to close normally and reopen; it never forces termination."
+            : "A full application restart is only a last resort if the client controls cannot load the saved servers."}</p>
         </div>
         {error && <p className="client-restart-error" role="alert">{error}</p>}
         <div className="modal-actions">
           <button ref={laterButton} type="button" className="button light" onClick={onLater} disabled={busy}>
-            {client.runtime.canRestart ? "Not now" : "I'll restart manually"}
+            Done
           </button>
           {client.runtime.canRestart && (
             <button type="button" className="button dark" onClick={onRestart} disabled={busy}>
               {busy ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}
-              {busy ? "Restarting…" : "Restart now"}
+              {busy ? "Restarting…" : "Restart app (last resort)"}
             </button>
           )}
         </div>
-        <p className="client-restart-footnote">Until then, this client stays marked <strong>Restart required</strong>.</p>
+        <p className="client-restart-footnote">The hub tracks the saved configuration generation; it does not claim the client loaded the servers.</p>
       </div>
     </dialog>
   );

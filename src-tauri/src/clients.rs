@@ -177,6 +177,9 @@ struct WorkspaceClient {
     name: String,
     running: bool,
     restart_required: bool,
+    refresh_required: bool,
+    refresh: crate::client_refresh::RefreshPolicy,
+    refresh_message: String,
     problem: Option<String>,
     edges: Vec<WorkspaceEdge>,
 }
@@ -1018,6 +1021,9 @@ fn workspace_graph_targets(
             name: target.name.clone(),
             running: runtime.running,
             restart_required: runtime.restart_required,
+            refresh_required: runtime.refresh_required,
+            refresh: runtime.refresh,
+            refresh_message: runtime.message,
             problem,
             edges,
         });
@@ -1175,8 +1181,9 @@ fn set_workspace_target(
         "MCP disconnected. Future installations keep this selection."
     }
     .to_string();
-    if runtime.restart_required {
-        message.push_str(" Restart the AI client to apply this configuration change; existing work was not stopped.");
+    if runtime.refresh_required {
+        message.push(' ');
+        message.push_str(&runtime.message);
     }
     if !saved {
         message.push_str(
@@ -1985,7 +1992,7 @@ fn connect_snapshot(
         "Connected {} MCP{}. {}",
         output.added.len(),
         if output.added.len() == 1 { "" } else { "s" },
-        target.restart_hint
+        runtime.message
     );
     if !ownership_saved {
         message.push_str(" The extended ownership receipt could not be saved; disconnect may require a manual review.");
@@ -2135,7 +2142,7 @@ fn disconnect_target(
     )?;
     fs::remove_file(dir.join("disconnect-pending.json")).map_err(|_| "Disconnection was saved, but its temporary receipt could not be cleared. Automatic additions remain paused.")?;
     let message = format!(
-        "Disconnected {} unchanged hub MCP entr{}. Automatic additions are paused. Existing MCP connections may stay open until this client restarts; configuration removal does not stop calls. {}{}",
+        "Disconnected {} unchanged hub MCP entr{}. Automatic additions are paused. Existing MCP connections may stay open until the client refreshes its servers; configuration removal does not stop calls. {}{}",
         removal.removed.len(),
         if removal.removed.len() == 1 {
             "y"
@@ -2155,7 +2162,7 @@ fn disconnect_target(
                 }
             )
         },
-        target.restart_hint
+        crate::client_refresh::policy(&target.id).instructions
     );
     Ok(DisconnectResult {
         client_id: target.id.clone(),
@@ -2240,7 +2247,7 @@ fn undo_target(root: &Path, target: &TargetSpec) -> Result<UndoResult, String> {
         client_id: target.id.clone(),
         message: format!(
             "Restored the exact configuration from before the last connection. {}",
-            target.restart_hint
+            crate::client_refresh::policy(&target.id).instructions
         ),
     })
 }

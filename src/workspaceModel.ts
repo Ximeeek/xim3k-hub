@@ -13,6 +13,9 @@ export interface WorkspaceClient {
   name: string;
   running: boolean;
   restartRequired: boolean;
+  refreshRequired?: boolean;
+  refresh?: ClientRuntime["refresh"];
+  refreshMessage?: string;
   problem: string | null;
   edges: WorkspaceEdge[];
 }

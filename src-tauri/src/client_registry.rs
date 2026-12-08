@@ -249,7 +249,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
         codex_home.join("config.toml"),
         ConfigFormat::Toml,
         "https://developers.openai.com/codex/mcp/",
-        "Start a new Codex session or reload the IDE/app to discover the added servers.",
+        "Use an available Codex MCP refresh control or start a new session. The hub cannot access the normal stdio app-server from outside.",
         codex_problem,
     );
     directory_evidence(&mut codex, &codex_home, "Codex configuration");
@@ -282,7 +282,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
         claude_path,
         json("mcpServers"),
         "https://code.claude.com/docs/en/mcp",
-        "Start a new Claude Code conversation; already-open conversations may retain their previous server list.",
+        "Use /mcp reconnect in the owning Claude Code session; start a new conversation if the server is not discovered.",
         claude_problem,
     );
     directory_evidence(&mut claude, &claude_dir, "Claude Code configuration");
@@ -302,7 +302,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
         context.roaming.join("Claude/claude_desktop_config.json"),
         json("mcpServers"),
         "https://modelcontextprotocol.io/docs/develop/connect-local-servers",
-        "Fully quit Claude Desktop, including its tray process, then reopen it.",
+        "Use Claude's Code-session MCP reload when available. Regular chat currently requires quitting and reopening Claude to load new servers.",
         None,
     );
     directory_evidence(
@@ -326,7 +326,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
             store_claude,
             json("mcpServers"),
             "https://modelcontextprotocol.io/docs/develop/connect-local-servers",
-            "Fully quit the Store edition of Claude Desktop, then reopen it.",
+            "Use Claude's Code-session MCP reload when available. Regular chat currently requires quitting and reopening Claude to load new servers.",
             None,
         ));
     }
@@ -339,7 +339,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
         context.home.join(".gemini/config/mcp_config.json"),
         json("mcpServers"),
         "https://antigravity.google/docs/mcp",
-        "Refresh the MCP server list or open a new Antigravity session after connecting.",
+        "In Antigravity CLI, use /mcp reload. In the app, refresh MCP servers or restart only the affected server.",
         None,
     );
     antigravity.evidence.extend(context.executable_evidence(
@@ -371,7 +371,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
             legacy_antigravity,
             json("mcpServers"),
             "https://antigravity.google/docs/mcp",
-            "Refresh the MCP list or restart the Antigravity version that owns this file.",
+            "Refresh MCP servers in the owning Antigravity client; a full app restart is a last resort.",
             None,
         ));
     }
@@ -428,7 +428,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
                 path,
                 jsonc("servers", true),
                 "https://code.visualstudio.com/docs/agents/reference/mcp-configuration#editor-managed-configuration-for-local-harness-compatibility",
-                "Reload the editor or refresh its MCP server list. Current Copilot can forward eligible editor definitions.",
+                "VS Code watches this editor-managed MCP file while the editor stays open. Autostart, trust, and active Copilot session rules still apply.",
                 None,
             ));
         }
@@ -442,7 +442,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
         context.home.join(".cursor/mcp.json"),
         json("mcpServers"),
         "https://cursor.com/docs/context/mcp",
-        "Refresh the MCP server list in the editor or start a new local agent session.",
+        "Cursor IDE watches this configuration automatically. A new agent conversation can be needed if the current turn retains its old tools.",
         None,
     );
     directory_evidence(
@@ -478,7 +478,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
             path,
             json("mcpServers"),
             "https://docs.devin.ai/cli/reference/configuration/read-config-from",
-            "Refresh the MCP server list in this Windsurf channel or restart the editor.",
+            "Use Refresh in this Windsurf channel's MCP settings, then start a new Cascade conversation if needed.",
             None,
         );
         directory_evidence(&mut windsurf, &directory, "Windsurf channel configuration");
@@ -501,7 +501,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
         gemini_home.join(".gemini/settings.json"),
         ConfigFormat::JsonComments { server_key: "mcpServers".into(), vscode: false },
         "https://geminicli.com/docs/tools/mcp-server/",
-        "Run /mcp refresh or start a new Gemini CLI session. Existing allow/exclude policy may still limit server availability.",
+        "Start a new Gemini CLI session to discover added or removed definitions. /mcp reload reconnects servers already known to this session only.",
         gemini_problem,
     );
     gemini
@@ -535,7 +535,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
         cline_path,
         json("mcpServers"),
         "https://docs.cline.bot/mcp/mcp-overview",
-        "Refresh the server list or start a new Cline CLI session.",
+        "Refresh MCP servers from Cline CLI if available, otherwise start a new Cline session.",
         cline_problem,
     );
     directory_evidence(&mut cline, &cline_data, "Cline CLI data");
@@ -567,7 +567,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
                 cline_path,
                 json("mcpServers"),
                 "https://docs.cline.bot/mcp/mcp-overview",
-                "Cline watches this settings file; refresh MCP servers or reload this editor if needed.",
+                "Cline watches this existing MCP settings file and reconciles changes without restarting the editor.",
                 unsupported,
             ));
         }
@@ -581,7 +581,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
                 roo_path,
                 json("mcpServers"),
                 "https://roocodeinc.github.io/Roo-Code/features/mcp/using-mcp-in-roo/",
-                "Roo watches its MCP settings file. Refresh the server list or reload the owning editor if needed.",
+                "Roo watches this MCP settings file and reconciles changes without restarting the editor.",
                 None,
             ));
         }
@@ -600,7 +600,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
         zed_path,
         jsonc("context_servers", false),
         "https://zed.dev/docs/ai/mcp",
-        "Refresh MCP servers in Zed's AI settings or restart Zed if the list does not update.",
+        "Zed watches its settings file and reconciles context-server changes without restarting the editor.",
         None,
     );
     zed.evidence
@@ -617,7 +617,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
         continue_directory.join("config.yaml"),
         json("mcpServers"),
         "https://docs.continue.dev/customize/deep-dives/mcp",
-        "Add the exported MCP definition through Continue's configuration UI, then reload its configuration.",
+        "Apply the exported definition through Continue's YAML configuration UI. Continue watches its configuration and reconnects changed MCPs; this hub target remains export only.",
         Some(continue_problem.unwrap_or_else(|| {
             "Continue's user configuration is YAML. This version offers export only and never rewrites that file.".into()
         })),
@@ -645,7 +645,7 @@ fn discover(context: &DiscoveryContext) -> Vec<TargetSpec> {
         devin_path,
         json("mcpServers"),
         "https://docs.devin.ai/cli/extensibility/mcp/configuration",
-        "Refresh the MCP server list or start a new Devin Local/CLI session.",
+        "Review /mcp status, then start a new Devin Local/CLI session if the saved definition is missing.",
         None,
     );
     devin

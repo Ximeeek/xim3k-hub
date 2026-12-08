@@ -1214,13 +1214,20 @@ impl Manager {
             Ok(outcomes) => outcomes
                 .into_iter()
                 .map(|outcome| match outcome.result {
-                    Ok(result) if result.conflicts.is_empty() => (
-                        "client-sync",
-                        format!(
-                            "{mcp_name} was automatically connected to {}. {}",
-                            outcome.client_name, outcome.restart_hint
-                        ),
-                    ),
+                    Ok(result) if result.conflicts.is_empty() => {
+                        let refresh = if result.runtime.message.is_empty() {
+                            outcome.restart_hint
+                        } else {
+                            result.runtime.message
+                        };
+                        (
+                            "client-sync",
+                            format!(
+                                "{mcp_name} was automatically connected to {}. {refresh}",
+                                outcome.client_name
+                            ),
+                        )
+                    }
                     Ok(_) => (
                         "client-sync-error",
                         format!(

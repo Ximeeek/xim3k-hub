@@ -5,6 +5,7 @@ import { Tooltip } from "./Tooltip";
 import { ClientRestartDialog } from "./ClientRestartDialog";
 import type { RestartPrompt } from "./ClientRestartDialog";
 import { displayLocalPath } from "./privacy";
+import { clientRefreshInstruction, clientRefreshLabel, clientRefreshNeedsAction, clientRefreshPending } from "./clientRefresh";
 import { connectionScopeKey, reconcileClientScan } from "./connectionView";
 import "./client-connections.css";
 import {
@@ -124,7 +125,8 @@ function ClientCard({
     client.added.length === 0 &&
     !client.conflicts.length && !client.problem;
   const enrolledWithoutServers = configured && installedCount === 0;
-  const restartRequired = configured && Boolean(client.runtime?.restartRequired);
+  const refreshPending = configured && clientRefreshPending(client.runtime);
+  const refreshActionNeeded = configured && clientRefreshPending(client.runtime) && clientRefreshNeedsAction(client.runtime);
   const detailsId = `${cardId}-details`;
   const disconnectId = `${cardId}-disconnect`;
   return (
@@ -152,19 +154,19 @@ function ClientCard({
         </div>
         <div className="ai-client-actions">
           <button
-            className={`button ${restartRequired ? "ai-restart-button" : configured ? "ai-configured-button" : "dark"}`}
+            className={`button ${refreshActionNeeded ? "ai-restart-button" : configured ? "ai-configured-button" : "dark"}`}
             disabled={!ready && !configured && !writing}
-            aria-disabled={Boolean(busy) || refreshing || (!ready && !restartRequired)}
+            aria-disabled={Boolean(busy) || refreshing || (!ready && !refreshActionNeeded)}
             onClick={() => {
               if (busy || refreshing) return;
-              if (restartRequired) onReviewRestart();
+              if (refreshActionNeeded) onReviewRestart();
               else if (ready) onConnect();
             }}
             aria-label={
               writing
                 ? `${operation === "undo" ? "Restoring" : operation === "disconnect" ? "Disconnecting" : "Connecting"} ${client.name}`
-                : restartRequired
-                  ? `${client.name} restart required`
+                : refreshActionNeeded
+                  ? `${client.name} ${clientRefreshLabel(client.runtime).toLowerCase()}`
                 : configured
                   ? `${client.name} ${enrolledWithoutServers ? "connected" : "configured"}`
                   : `Connect to ${client.name}`
@@ -172,7 +174,7 @@ function ClientCard({
           >
             {writing ? (
               <LoaderCircle className="spin" size={14} />
-            ) : restartRequired ? (
+            ) : refreshActionNeeded ? (
               <RefreshCw size={14} />
             ) : configured ? (
               <CheckCheck size={14} />
@@ -183,8 +185,10 @@ function ClientCard({
               ? operation === "undo"
                 ? "Restoring…"
                 : operation === "disconnect" ? "Disconnecting…" : "Saving…"
-              : restartRequired
-                ? "Restart required"
+              : refreshActionNeeded
+                ? clientRefreshLabel(client.runtime)
+              : client.runtime?.refresh?.mode === "automatic" && refreshPending
+                ? "Auto refresh"
               : configured
                 ? enrolledWithoutServers ? "Connected" : "Configured"
                 : "Connect"}
@@ -299,16 +303,16 @@ function ClientCard({
           {client.autoSyncEnabled && (
             <p className="ai-enrollment-hint">
               <Check size={13} aria-hidden="true" />
-              New MCP installations are added automatically. A running client may need a restart to load them.
+              New MCP installations are added automatically. Refresh behavior depends on this client's MCP controls.
             </p>
           )}
           <p className="ai-restart-hint">
             <Info size={13} />
-            {client.runtime?.restartRequired ? client.runtime.message : client.restartHint}
+            {client.runtime?.refresh ? clientRefreshInstruction(client.runtime) : client.restartHint}
           </p>
-          {!configured && client.runtime?.restartRequired && (
+          {!configured && clientRefreshPending(client.runtime) && clientRefreshNeedsAction(client.runtime) && (
             <button className="ai-text-button" onClick={onReviewRestart} disabled={Boolean(busy) || refreshing}>
-              <RefreshCw size={13} /> Review restart
+              <RefreshCw size={13} /> Review refresh
             </button>
           )}
           {client.evidence.length > 0 && (
@@ -423,9 +427,10 @@ export function Connections({
     };
   }, []);
   const reviewRestart = (client: AiClient) => {
-    if (!client.runtime?.restartRequired) return;
+    const runtime = client.runtime;
+    if (!runtime || !clientRefreshPending(runtime) || !clientRefreshNeedsAction(runtime)) return;
     setRestartError("");
-    setRestartPrompt({ id: client.id, name: client.name, runtime: client.runtime });
+    setRestartPrompt({ id: client.id, name: client.name, runtime });
   };
   useEffect(() => {
     setResult(null);
@@ -453,7 +458,7 @@ export function Connections({
       setResult(connected);
       notify(connected.message, connected.conflicts.length > 0);
       await refresh();
-      if (connected.runtime?.restartRequired && connected.runtime.running) {
+      if (connected.runtime?.refreshRequired && connected.runtime.running && clientRefreshNeedsAction(connected.runtime)) {
         setRestartError("");
         setRestartPrompt({ id: client.id, name: client.name, runtime: connected.runtime });
       }
@@ -480,8 +485,8 @@ export function Connections({
         "restart_ai_client", { clientId: restartPrompt.id },
       );
       await refresh();
-      notify(restarted.message, restarted.runtime.restartRequired);
-      if (restarted.runtime.restartRequired) {
+      notify(restarted.message, restarted.runtime.refreshRequired);
+      if (restarted.runtime.refreshRequired) {
         setRestartPrompt((current) => current && { ...current, runtime: restarted.runtime });
         setRestartError(restarted.message);
       } else setRestartPrompt(null);
