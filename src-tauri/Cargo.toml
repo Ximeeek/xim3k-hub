@@ -1,6 +1,6 @@
 [package]
 name = "xim3k-hub"
-version = "0.5.2"
+version = "0.5.3"
 description = "The personal MCP workspace by Ximeeek"
 authors = ["Ximeeek"]
 edition = "2021"
