@@ -1385,6 +1385,11 @@ svg {
   color: #718555;
   text-align: right;
 }
+.setting-row.compact .setting-value-path {
+  max-width: 62%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .runtime-path {
   font-size: 8px;
   font-family: ui-monospace, monospace;

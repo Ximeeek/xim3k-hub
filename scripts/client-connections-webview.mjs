@@ -284,7 +284,7 @@ try {
     },
   );
   await check(
-    "manual exports remain available for JSON, Codex and VS Code compatibility",
+    "manual exports use a universal JSON format with client-specific formats where required",
     async () => {
       await page
         .getByRole("button", { name: "AI clients", exact: true })
@@ -292,6 +292,7 @@ try {
       await page
         .getByRole("tab", { name: "Manual setup", exact: true })
         .click();
+      assert.equal(await page.getByRole("button", { name: /Standard JSON/ }).count(), 1);
       await page.waitForFunction(() =>
         document.querySelector("pre")?.textContent?.includes("mcpServers"),
       );
@@ -314,7 +315,7 @@ try {
       await privateScreenshot(page, {
         path: path.join(screenshots, "04-manual-codex-setup.png"),
       });
-      await page.getByRole("button", { name: /VS Code \(legacy\)/ }).click();
+      await page.getByRole("button", { name: /VS Code editor JSON/ }).click();
       const value = JSON.parse(await page.locator("pre").innerText());
       assert.equal(Object.keys(value.servers).length, 5);
       assert.equal(value.servers["xim3k-reddit"].type, "stdio");
@@ -332,6 +333,7 @@ try {
       assert.equal(await toggle.getAttribute("aria-checked"), "true");
       await toggle.click();
       await page.waitForFunction(() => document.querySelector('[aria-label="Reddit Research to Codex"]')?.getAttribute("aria-checked") === "false");
+      await page.waitForFunction(() => document.querySelector(".workspace-graph-shell")?.getAttribute("aria-busy") === "false");
       const removed = await readFile(file, "utf8");
       assert.ok(!removed.includes("[mcp_servers.xim3k-reddit]"));
       assert.match(removed, /my-custom-model/);
@@ -339,6 +341,7 @@ try {
       assert.match(removed, /xim3k-unknowncheats/);
       await toggle.click();
       await page.waitForFunction(() => document.querySelector('[aria-label="Reddit Research to Codex"]')?.getAttribute("aria-checked") === "true");
+      await page.waitForFunction(() => document.querySelector(".workspace-graph-shell")?.getAttribute("aria-busy") === "false");
       const restored = await readFile(file, "utf8");
       assert.match(restored, /xim3k-reddit/);
       assert.match(restored, /my-custom-model/);

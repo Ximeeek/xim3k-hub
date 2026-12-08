@@ -768,12 +768,14 @@ export default function App() {
                       className="text-button"
                       onClick={() => void refresh()}
                       disabled={refreshing}
+                      aria-busy={refreshing}
+                      aria-label={refreshing ? "Checking for MCP updates" : "Check MCP updates"}
                     >
                       <RefreshCw
                         size={13}
                         className={refreshing ? "spin" : ""}
                       />
-                      {refreshing ? "Checking…" : "Check MCP updates"}
+                      <span>Check MCP updates</span>
                     </button>
                   </div>
                 </div>
@@ -1020,7 +1022,7 @@ export default function App() {
               onExplore={() => navigate("catalog")}
             />
           )}
-          {page === "workspace" && <WorkspaceGraph installed={installed} store={workspace}
+          {page === "workspace" && <WorkspaceGraph installed={installed} usage={mcpUsage} store={workspace}
             onClients={() => navigate("clients")} onExplore={() => navigate("catalog")} />}
           {page === "settings" && (
             <Settings
@@ -1884,7 +1886,7 @@ function Settings({
           <Terminal size={20} />
         </div>
         <h2>Made for this computer.</h2>
-        <p>Local tools, isolated versions, and a stable connection.</p>
+        <p>Local machine details and the hub's on-device storage.</p>
         <div className="setting-row compact">
           <span>Node.js runtime</span>
           <strong>
@@ -1898,6 +1900,26 @@ function Settings({
             {displayLocalPath(dashboard.runtime.path)}
           </div>
         )}
+        <div className="setting-row compact">
+          <span>Hub location</span>
+          <strong className="setting-value-path">{dashboard.runtime.appLocation ? displayLocalPath(dashboard.runtime.appLocation) : "Unavailable"}</strong>
+        </div>
+        <div className="setting-row compact">
+          <span>Hub data folder</span>
+          <strong className="setting-value-path">{dashboard.runtime.dataDirectory ? displayLocalPath(dashboard.runtime.dataDirectory) : "Unavailable"}</strong>
+        </div>
+        <div className="setting-row compact">
+          <span>System</span>
+          <strong>{[dashboard.runtime.operatingSystem ? dashboard.runtime.operatingSystem[0].toUpperCase() + dashboard.runtime.operatingSystem.slice(1) : null, dashboard.runtime.architecture].filter(Boolean).join(" · ") || "Unavailable"}</strong>
+        </div>
+        <div className="setting-row compact">
+          <span>CPU threads</span>
+          <strong>{dashboard.runtime.cpuThreads ?? "Unavailable"}</strong>
+        </div>
+        <div className="setting-row compact">
+          <span>Free on {dashboard.runtime.systemDrive || "system drive"}</span>
+          <strong>{formatBytes(dashboard.runtime.systemDriveFreeBytes)}</strong>
+        </div>
         <div className="setting-row compact">
           <span>Collection owner</span>
           <strong>Ximeeek</strong>
@@ -1948,4 +1970,13 @@ function Settings({
       )}
     </div>
   );
+}
+
+function formatBytes(value?: number | null) {
+  if (value == null || !Number.isFinite(value)) return "Unavailable";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) { size /= 1024; unit += 1; }
+  return `${size >= 10 || unit === 0 ? Math.round(size) : size.toFixed(1)} ${units[unit]}`;
 }

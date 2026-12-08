@@ -44,45 +44,48 @@ try {
   await until(() => ready, "isolated catalog lease");
   app = spawn(fixture.executable, [], { env: { ...fixture.env, WEBVIEW2_USER_DATA_FOLDER: path.join(fixture.root, "WebView"), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1` }, windowsHide: true, stdio: "ignore" });
   await until(async () => { try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 400 }); return true; } catch { return false; } }, "source WebView", 15000);
-  await until(() => { page = browser.contexts().flatMap((context) => context.pages()).find((page) => page.url().startsWith("http://127.0.0.1:1420")); return Boolean(page); }, "source frontend page");
+  await until(() => { page = browser.contexts().flatMap((context) => context.pages()).find((page) => /^(?:https?:\/\/127\.0\.0\.1:1420|https?:\/\/tauri\.localhost\/|tauri:\/\/localhost\/)/.test(page.url())); return Boolean(page); }, "source frontend page");
   page.setDefaultTimeout(10000);
   await page.evaluate(() => localStorage.setItem("xim3k-hub:app-updates", "off"));
   await page.reload();
   page.on("pageerror", (error) => report.pageErrors.push(error.message));
   const codex = page.locator('[data-client-id="codex"]');
-  const prompt = page.getByRole("dialog", { name: "Restart to load your MCPs", exact: true });
+  const prompt = page.getByRole("dialog", { name: "Refresh MCP servers", exact: true });
   const rescan = async () => {
     await page.getByRole("button", { name: "Scan again", exact: true }).click();
     await page.getByRole("button", { name: "Scan again", exact: true }).waitFor();
   };
-  await check("Connect detects the running native app and opens a real modal after safe additive writes", async () => {
+  await check("Connect detects the running native app and offers its session refresh guidance after safe additive writes", async () => {
     await page.getByRole("button", { name: "AI clients", exact: true }).click();
     await codex.getByRole("button", { name: "Connect to Codex", exact: true }).click();
     await prompt.waitFor();
-    await prompt.getByRole("button", { name: "Restart now", exact: true }).waitFor();
+    await prompt.getByRole("button", { name: "Done", exact: true }).waitFor();
+    assert.equal(await prompt.getByRole("button", { name: "Restart app (last resort)", exact: true }).count(), 1);
+    assert.match(await prompt.innerText(), /application restart is a last resort/i);
     assert.match(await readFile(fixture.config, "utf8"), /byte-for-byte personal fixture/);
     assert.match(await readFile(fixture.config, "utf8"), /mcp_servers.personal/);
-    assert.equal(await prompt.getByRole("button", { name: "Not now", exact: true }).evaluate((element) => element === document.activeElement), true);
-    await privateScreenshot(page, { path: path.join(screenshots, "01-restart-prompt-dev.png") });
+    assert.equal(await prompt.getByRole("button", { name: "Done", exact: true }).evaluate((element) => element === document.activeElement), true);
+    await privateScreenshot(page, { path: path.join(screenshots, "01-refresh-guidance-dev.png") });
   });
-  await check("Not now persists Restart required across navigation and a new native scan", async () => {
-    await prompt.getByRole("button", { name: "Not now", exact: true }).click();
-    await codex.getByRole("button", { name: "Codex restart required", exact: true }).waitFor();
-    assert.match(await codex.locator(".ai-status").innerText(), /Restart required/);
+  await check("Done preserves New session needed without falsely claiming a whole-app restart", async () => {
+    await prompt.getByRole("button", { name: "Done", exact: true }).click();
+    await codex.getByRole("button", { name: "Codex new session needed", exact: true }).waitFor();
+    assert.match(await codex.locator(".ai-status").innerText(), /New session needed/);
     await page.getByRole("button", { name: "Discover", exact: true }).click();
     await page.getByRole("button", { name: "AI clients", exact: true }).click();
-    await codex.getByRole("button", { name: "Codex restart required", exact: true }).waitFor();
-    assert.equal((await fixture.cli("clients")).clients.find((client) => client.id === "codex").runtime.restartRequired, true);
-    await privateScreenshot(page, { path: path.join(screenshots, "02-restart-required-dev.png") });
+    await codex.getByRole("button", { name: "Codex new session needed", exact: true }).waitFor();
+    const runtime = (await fixture.cli("clients")).clients.find((client) => client.id === "codex").runtime;
+    assert.equal(runtime.restartRequired, false);
+    assert.equal(runtime.refreshRequired, true);
+    await privateScreenshot(page, { path: path.join(screenshots, "02-session-refresh-needed-dev.png") });
   });
-  await check("restart refusal retains pending state and shows an actionable error without touching real clients", async () => {
-    await codex.getByRole("button", { name: "Codex restart required", exact: true }).click();
-    await prompt.getByRole("button", { name: "Restart now", exact: true }).click();
-    await prompt.getByRole("alert").filter({ hasText: "Isolated tests never restart" }).waitFor();
-    await until(async () => await prompt.getAttribute("aria-busy") === "false", "restart refusal finishes rescanning");
+  await check("refresh guidance never offers to restart Codex as a routine config update", async () => {
+    await codex.getByRole("button", { name: "Codex new session needed", exact: true }).click();
+    await prompt.getByRole("button", { name: "Done", exact: true }).waitFor();
+    assert.equal(await prompt.getByRole("button", { name: "Restart app (last resort)", exact: true }).count(), 1);
     await page.keyboard.press("Escape");
     await prompt.waitFor({ state: "hidden" });
-    await codex.getByRole("button", { name: "Codex restart required", exact: true }).waitFor();
+    await codex.getByRole("button", { name: "Codex new session needed", exact: true }).waitFor();
   });
   await check("an observed process generation change clears pending state without reconnecting", async () => {
     await writeProcesses([{ ...standalone, birth: 200 }]);
@@ -90,16 +93,16 @@ try {
     await codex.getByRole("button", { name: "Codex configured", exact: true }).waitFor();
     assert.equal((await fixture.cli("clients")).clients.find((client) => client.id === "codex").runtime.restartRequired, false);
   });
-  await check("T3-hosted Codex requires host restart and never offers to close its sidecar", async () => {
+  await check("T3-hosted Codex identifies its host and never offers to close its sidecar", async () => {
     await fixture.cli("disconnect-client", "codex");
     await writeProcesses([host, sidecar]);
     await rescan();
     await codex.getByRole("button", { name: "Connect to Codex", exact: true }).click();
     await prompt.waitFor();
     await prompt.getByText("T3 Code", { exact: true }).waitFor();
-    assert.equal(await prompt.getByRole("button", { name: "Restart now", exact: true }).count(), 0);
-    await prompt.getByRole("button", { name: "I'll restart manually", exact: true }).click();
-    await codex.getByRole("button", { name: "Codex restart required", exact: true }).waitFor();
+    assert.equal(await prompt.getByRole("button", { name: "Restart app (last resort)", exact: true }).count(), 0);
+    await prompt.getByRole("button", { name: "Done", exact: true }).click();
+    await codex.getByRole("button", { name: "Codex new session needed", exact: true }).waitFor();
     await writeProcesses([]);
     await rescan();
     await codex.getByRole("button", { name: "Codex configured", exact: true }).waitFor();
@@ -111,7 +114,7 @@ try {
     await codex.getByRole("button", { name: "Codex configured", exact: true }).waitFor();
     assert.equal(await prompt.count(), 0);
   });
-  await check("Escape dismisses only the restart prompt inside Connect and restores keyboard focus", async () => {
+  await check("Escape dismisses only the refresh prompt inside Connect and restores keyboard focus", async () => {
     await fixture.cli("disconnect-client", "codex");
     await writeProcesses([{ ...standalone, birth: 300 }]);
     await page.getByRole("button", { name: "Discover", exact: true }).click();
@@ -122,7 +125,7 @@ try {
     await page.keyboard.press("Escape");
     await prompt.waitFor({ state: "hidden" });
     assert.equal(await outer.isVisible(), true);
-    const restart = outer.getByRole("button", { name: "Codex restart required", exact: true });
+    const restart = outer.getByRole("button", { name: "Codex new session needed", exact: true });
     assert.equal(await restart.evaluate((element) => element === document.activeElement), true);
     await outer.getByRole("button", { name: "Close dialog", exact: true }).click();
   });

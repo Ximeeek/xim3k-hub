@@ -36,7 +36,7 @@ try {
     localStorage.setItem("xim3k-hub:appearance", JSON.stringify({ theme: "dark", motion: "full" }));
     window.isTauri = true;
     const state = JSON.parse(sessionStorage.getItem("workspace-fixture") || "null") || {
-      excluded: [], clients: ["codex", "claude"], installed: ["unknowncheats", "reddit", "stackoverflow"], calls: [], failNext: false, delay: 150, reads: 0,
+      excluded: [], clients: ["codex", "claude"], installed: ["unknowncheats", "reddit", "stackoverflow"], calls: [], activeMcp: null, unknownMcp: null, failNext: false, delay: 150, reads: 0,
     };
     const persist = () => sessionStorage.setItem("workspace-fixture", JSON.stringify(state));
     const repos = { unknowncheats: "unknowcheats-mcp", reddit: "reddit-hacking-mcp", stackoverflow: "stackoverflow-mcp", "bugbounty-forum": "bugbounty-forum-mcp", underc0de: "underc0de-mcp", elhacker: "elhacker-mcp" };
@@ -46,7 +46,7 @@ try {
       preferences: { autoUpdate: false }, runtime: { ready: true, nodeVersion: "v22" }, activity: [], busy: [] });
     const edge = (clientId, mcpId) => ({ mcpId, enabled: !state.excluded.includes(`${clientId}:${mcpId}`), connected: !state.excluded.includes(`${clientId}:${mcpId}`), removable: true, conflict: false, problem: null });
     const graph = () => ({ clients: state.clients.map((id) => ({ id, name: names[id], running: id === "codex", restartRequired: false, problem: null, edges: state.installed.map((mcpId) => edge(id, mcpId)) })) });
-    window.__workspaceFixture = { state: () => structuredClone(state), delay(ms) { state.delay = ms; persist(); }, six() { state.installed = Object.keys(repos); persist(); }, failNext() { state.failNext = true; persist(); }, many() { state.clients = Array.from({ length: 18 }, (_, i) => `test-${i}`); for (const id of state.clients) names[id] = `Client ${id}`; persist(); }, clear() { state.clients = []; persist(); } };
+    window.__workspaceFixture = { state: () => structuredClone(state), delay(ms) { state.delay = ms; persist(); }, active(id) { state.activeMcp = id; persist(); }, unknown(id) { state.unknownMcp = id; persist(); }, six() { state.installed = Object.keys(repos); persist(); }, failNext() { state.failNext = true; persist(); }, many() { state.clients = Array.from({ length: 18 }, (_, i) => `test-${i}`); for (const id of state.clients) names[id] = `Client ${id}`; persist(); }, clear() { state.clients = []; persist(); } };
     let sequence = 0;
     const callbacks = new Map(), listeners = new Map();
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -55,7 +55,7 @@ try {
       transformCallback(callback) { const id = ++sequence; callbacks.set(id, callback); return id; }, unregisterCallback(id) { callbacks.delete(id); },
       async invoke(command, args = {}) {
         if (command === "get_dashboard") return dashboard();
-        if (command === "get_mcp_usage") return [];
+        if (command === "get_mcp_usage") return Object.keys(repos).map((id) => ({ id, sessions: id === state.activeMcp ? [{ sessionId: "fixture-session", clientId: "codex", clientName: "Codex", activeRequests: 1, phase: "working" }] : [], untrackedSession: id === state.unknownMcp }));
         if (command === "restore_app_update") return null;
         if (command === "get_workspace_graph") { ++state.reads; persist(); return graph(); }
         if (command === "get_client_config") return '{"mcpServers":{}}';
@@ -120,6 +120,25 @@ try {
     assert.match(await page.locator(".workspace-inspector-foot").innerText(), /do not indicate active MCP calls/);
     await page.mouse.move(1000, 70); await page.waitForTimeout(300);
     await privateScreenshot(page, { path: "artifacts/private/workspace-dark.png", fullPage: true });
+  });
+  await check("live MCP work locks disconnection and animates the active route", async () => {
+    await page.getByRole("button", { name: "Select Reddit", exact: true }).click();
+    const before = (await page.evaluate(() => window.__workspaceFixture.state())).calls.length;
+    await page.evaluate(() => window.__workspaceFixture.active("reddit"));
+    await page.waitForFunction(() => document.querySelector(".workspace-wire.working") && document.querySelector(".workspace-node.source.is-working"));
+    const toggle = route("Reddit", "Codex");
+    await page.getByText("Active call · Codex", { exact: true }).waitFor();
+    assert.equal(await toggle.isDisabled(), true);
+    assert.equal((await page.evaluate(() => window.__workspaceFixture.state())).calls.length, before);
+    await page.evaluate(() => window.__workspaceFixture.active(null));
+    await page.waitForFunction(() => !document.querySelector(".workspace-wire.working") && !document.querySelector('[aria-label="Reddit to Codex"]').disabled);
+    assert.equal((await page.evaluate(() => window.__workspaceFixture.state())).calls.length, before);
+    await page.evaluate(() => window.__workspaceFixture.unknown("reddit"));
+    await page.locator(".workspace-active-note.is-unknown").waitFor();
+    assert.equal(await toggle.isDisabled(), true);
+    await page.evaluate(() => window.__workspaceFixture.unknown(null));
+    await page.waitForFunction(() => !document.querySelector('[aria-label="Reddit to Codex"]').disabled);
+    assert.equal((await page.evaluate(() => window.__workspaceFixture.state())).calls.length, before);
   });
   await check("selective disconnection persists through navigation and reload without repeated writes", async () => {
     await page.getByRole("button", { name: "Select UnknownCheats", exact: true }).click();

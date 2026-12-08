@@ -67,6 +67,13 @@ export interface Dashboard {
     ready: boolean;
     nodeVersion?: string | null;
     path?: string | null;
+    appLocation?: string | null;
+    dataDirectory?: string | null;
+    operatingSystem?: string | null;
+    architecture?: string | null;
+    cpuThreads?: number | null;
+    systemDrive?: string | null;
+    systemDriveFreeBytes?: number | null;
   };
   activity: Activity[];
   busy: (string | { id: string; stage?: string; operationId?: string; cancellable?: boolean; cancelRequested?: boolean })[];
@@ -96,6 +103,7 @@ export interface ClientRefreshPolicy {
 }
 export interface ClientRuntime {
   running: boolean;
+  stateUnknown?: boolean;
   refreshRequired?: boolean;
   refresh?: ClientRefreshPolicy;
   /** Legacy alias for a verified full-app restart fallback. */
@@ -145,6 +153,7 @@ export interface ClientConnectionResult {
 }
 export function aiClientStatus(client: AiClient, installedCount: number) {
   if (client.problem) return { label: "Needs attention", tone: "warning" };
+  if (client.runtime?.stateUnknown) return { label: "Status unknown", tone: "warning" };
   if (client.conflicts.length)
     return { label: "Name conflict", tone: "warning" };
   if ((client.connected.length || client.autoSyncEnabled) && clientRefreshPending(client.runtime))

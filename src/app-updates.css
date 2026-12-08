@@ -5,7 +5,7 @@
 .app-update-progress-slot { height: 7px; }
 .app-update-feedback-slot { box-sizing: border-box; min-height: calc(6.8em + 5px); padding-top: 5px; font-size: 11px; line-height: 1.7; }
 .app-update-actions { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-top: 10px; }
-.app-update-actions > .button { flex-shrink: 0; min-width: 157px; justify-content: center; white-space: nowrap; }
+.app-update-actions > .button { flex-shrink: 0; min-width: 178px; justify-content: center; white-space: nowrap; }
 .app-update-actions > .button > svg { flex-shrink: 0; }
 .app-update-actions > span, .app-update-hint { font-size: 10px; color: #747e69; }
 .app-update-panel > .app-update-hint { margin: 12px 0 0; min-height: 5.1em; font-size: 10px; line-height: 1.7; color: #747e69; }

@@ -125,8 +125,8 @@ function ClientCard({
     client.added.length === 0 &&
     !client.conflicts.length && !client.problem;
   const enrolledWithoutServers = configured && installedCount === 0;
-  const refreshPending = configured && clientRefreshPending(client.runtime);
-  const refreshActionNeeded = configured && clientRefreshPending(client.runtime) && clientRefreshNeedsAction(client.runtime);
+  const refreshPending = configured && client.runtime?.running === true && clientRefreshPending(client.runtime);
+  const refreshActionNeeded = configured && client.runtime?.running === true && clientRefreshPending(client.runtime) && clientRefreshNeedsAction(client.runtime);
   const detailsId = `${cardId}-details`;
   const disconnectId = `${cardId}-disconnect`;
   return (
@@ -954,7 +954,9 @@ function ManualSetup({
       <p className="ai-manual-description">
         Use a custom location or another MCP client. Merge these entries into
         your existing configuration and keep its other settings. Account names
-        are hidden in this preview. Copy and export include full launch paths.
+        are hidden in this preview. It refreshes when installed MCPs change.
+        Exported configurations are snapshots; clients without hub integration
+        need the updated entries copied or imported again.
       </p>
       <div className="export-formats" aria-label="Configuration format">
         <button
@@ -962,7 +964,7 @@ function ManualSetup({
           aria-pressed={format === "json"}
           onClick={() => setFormat("json")}
         >
-          Claude / Cursor<span>JSON</span>
+          Standard JSON<span>mcpServers</span>
         </button>
         <button
           className={format === "toml" ? "active" : ""}
@@ -976,7 +978,7 @@ function ManualSetup({
           aria-pressed={format === "vscode"}
           onClick={() => setFormat("vscode")}
         >
-          VS Code (legacy)<span>JSON</span>
+          VS Code editor JSON<span>servers</span>
         </button>
       </div>
       <div className="config-code-header">
@@ -1024,7 +1026,7 @@ function ManualSetup({
           {format === "toml"
             ? "Merge these server tables into your Codex config.toml."
             : format === "vscode"
-              ? "This format is for the editor-managed VS Code Local harness, not Copilot CLI."
+              ? "VS Code uses its editor-managed servers format. Other clients can use Standard JSON or Codex TOML."
               : "For clients that use the mcpServers JSON format, including Claude, Cursor and Antigravity."}{" "}
           Restart or reload the client after changing its configuration.
         </span>

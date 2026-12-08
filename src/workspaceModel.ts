@@ -12,6 +12,7 @@ export interface WorkspaceClient {
   id: string;
   name: string;
   running: boolean;
+  stateUnknown?: boolean;
   restartRequired: boolean;
   refreshRequired?: boolean;
   refresh?: ClientRuntime["refresh"];

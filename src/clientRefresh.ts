@@ -1,13 +1,14 @@
 import type { ClientRefreshPolicy } from "./model";
 
 interface RefreshState {
+  running?: boolean;
   refreshRequired?: boolean;
   restartRequired?: boolean;
   refresh?: ClientRefreshPolicy;
 }
 
 export function clientRefreshPending(state?: RefreshState): boolean {
-  return Boolean(state?.refreshRequired ?? state?.restartRequired);
+  return Boolean(state?.running !== false && (state?.refreshRequired ?? state?.restartRequired));
 }
 
 export function clientRefreshNeedsAction(state?: RefreshState): boolean {
