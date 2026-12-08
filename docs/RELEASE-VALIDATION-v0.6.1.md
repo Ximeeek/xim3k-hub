@@ -82,3 +82,23 @@ uses Tauri's Minisign updater format, not Windows Authenticode. A higher-version
 release must be published before existing installations can discover it. No
 installer is executed during validation. The user's running production app and
 personal AI client configurations are not used as test fixtures.
+
+## Public release verification
+
+Published: https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.6.1
+
+The stable endpoint returned 0.6.1 on 2026-12-08 at 09:47 UTC. All seven uploaded
+asset sizes and SHA-256 digests matched the prepared files before publication.
+The public installer independently matched the local package and verified
+against the original production updater public key.
+
+- Release tag: `95f4c2e` (version and validation commit).
+- Installer: `xim3k-hub_0.6.1_x64-setup.exe`, 3,616,991 bytes.
+- SHA-256: `d2950b071626dd6f47d2f51e772775a621a3e7d41ffeae44f702e8234f73c48b`.
+- The separate native live-release test verified the published package, then
+  reopened its cache offline three times with identical bytes and one payload.
+- No installer was executed. The original running production process and its
+  executable hash were unchanged after publication.
+
+This repository appendix records postpublication checks; published assets were
+not replaced.
