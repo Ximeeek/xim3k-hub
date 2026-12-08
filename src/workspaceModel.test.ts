@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { edgeState, fitGraph, graphLayout, zoomGraph } from "./workspaceModel";
+import { edgeState, fitGraph, graphBounds, graphLayout, parseNodePositions, zoomGraph } from "./workspaceModel";
 
 describe("workspace graph", () => {
   it("keeps every node inside the graph, including a large client collection", () => {
@@ -30,5 +30,22 @@ describe("workspace graph", () => {
     expect(edgeState({ ...connected, removable: true })).toBe("connected");
     expect(edgeState({ ...connected, conflict: true })).toBe("attention");
     expect(edgeState(undefined)).toBe("excluded");
+  });
+  it("fits freely moved nodes, including negative coordinates", () => {
+    const points = [{ x: -800, y: -350 }, { x: 1200, y: 900 }];
+    const viewport = fitGraph(800, 500, graphBounds(points));
+    for (const point of points) {
+      expect(viewport.x + point.x * viewport.scale).toBeGreaterThanOrEqual(0);
+      expect(viewport.y + point.y * viewport.scale).toBeGreaterThanOrEqual(0);
+      expect(viewport.x + (point.x + 216) * viewport.scale).toBeLessThanOrEqual(800);
+      expect(viewport.y + (point.y + 68) * viewport.scale).toBeLessThanOrEqual(500);
+    }
+  });
+  it("ignores malformed, unbounded and unexpected stored node positions", () => {
+    expect(parseNodePositions("broken")).toEqual({});
+    expect(parseNodePositions(JSON.stringify({
+      "mcp:reddit": { x: 17, y: -25 }, "client:codex": { x: 10001, y: 0 },
+      "client:cursor": { x: "12", y: 0 }, "__proto__": { x: 0, y: 0 },
+    }))).toEqual({ "mcp:reddit": { x: 17, y: -25 } });
   });
 });

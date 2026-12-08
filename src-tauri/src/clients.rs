@@ -1137,7 +1137,7 @@ fn set_workspace_target(
             ),
         });
     }
-    let runtime_before = crate::client_runtime::capture();
+    let runtime_before = (!enabled).then(crate::client_runtime::capture);
     let mut pending = previous;
     pending.pending = Some(PendingRouting {
         before_hash: original.hash(),
@@ -1148,8 +1148,11 @@ fn set_workspace_target(
     // The state journal makes a crash between the config replacement and the
     // final preference write recoverable by exact before/after hashes.
     save_routing(root, target, &pending)?;
-    if enabled {
-        connect_snapshot(root, target, &one, original)?;
+    let runtime = if enabled {
+        // connect_snapshot already captures process generations before and
+        // after its verified write. Reuse that result instead of launching
+        // two more Windows process queries for every graph click.
+        connect_snapshot(root, target, &one, original)?.runtime
     } else {
         let dir = connection_dir(root, &target.id);
         let backup = dir.join(format!("{}.route.backup", uuid::Uuid::new_v4()));
@@ -1161,12 +1164,11 @@ fn set_workspace_target(
             );
         }
         commit_config(&target.config_path, &original, &result_bytes)?;
-        let _ = crate::client_runtime::changed(root, &target.id, &runtime_before);
-    }
+        crate::client_runtime::changed(root, &target.id, runtime_before.as_ref().unwrap())
+    };
     // Failure here remains recoverable from the pending journal; do not claim
     // that a committed client change was reverted.
     let saved = save_routing(root, target, &next).is_ok();
-    let runtime = crate::client_runtime::view(root, &target.id, &crate::client_runtime::capture());
     let mut message = if enabled {
         "MCP connected."
     } else {
