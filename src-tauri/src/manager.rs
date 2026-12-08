@@ -1268,6 +1268,29 @@ impl Manager {
     ) -> Result<crate::clients::ConnectionResult, String> {
         crate::clients::connect(&self.root, client_id, &self.ai_client_servers(id)?)
     }
+    pub fn workspace_graph(&self) -> Result<crate::clients::WorkspaceGraph, String> {
+        crate::clients::workspace_graph(
+            &self.root,
+            &self.ai_client_servers(None)?,
+            &self.known_ai_client_launchers()?,
+        )
+    }
+    pub fn set_workspace_connection(
+        &self,
+        client_id: &str,
+        mcp_id: &str,
+        enabled: bool,
+    ) -> Result<crate::clients::WorkspaceConnectionResult, String> {
+        catalog::entry(mcp_id)?;
+        crate::clients::set_workspace_connection(
+            &self.root,
+            client_id,
+            mcp_id,
+            enabled,
+            &self.ai_client_servers(None)?,
+            &self.known_ai_client_launchers()?,
+        )
+    }
     pub fn undo_ai_client(&self, client_id: &str) -> Result<crate::clients::UndoResult, String> {
         crate::clients::undo(&self.root, client_id)
     }
@@ -1603,11 +1626,16 @@ mod tests {
         ] {
             assert!(!allowed_external_url(denied), "{denied}");
         }
-        let mut oversized = reqwest::Url::parse("https://github.com/Ximeeek/xim3k-hub/issues/new").unwrap();
-        oversized.query_pairs_mut().append_pair("title", &"a".repeat(121));
+        let mut oversized =
+            reqwest::Url::parse("https://github.com/Ximeeek/xim3k-hub/issues/new").unwrap();
+        oversized
+            .query_pairs_mut()
+            .append_pair("title", &"a".repeat(121));
         assert!(!allowed_external_url(oversized.as_str()));
         oversized.set_query(None);
-        oversized.query_pairs_mut().append_pair("body", &"a".repeat(6001));
+        oversized
+            .query_pairs_mut()
+            .append_pair("body", &"a".repeat(6001));
         assert!(!allowed_external_url(oversized.as_str()));
     }
 

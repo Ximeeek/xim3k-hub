@@ -198,6 +198,23 @@ async fn connect_ai_client(
     let manager = manager.inner().clone();
     blocking(move || manager.connect_ai_client(&client_id, id.as_deref())).await
 }
+#[tauri::command]
+async fn get_workspace_graph(
+    manager: tauri::State<'_, Manager>,
+) -> Result<clients::WorkspaceGraph, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.workspace_graph()).await
+}
+#[tauri::command(rename_all = "camelCase")]
+async fn set_workspace_connection(
+    client_id: String,
+    mcp_id: String,
+    enabled: bool,
+    manager: tauri::State<'_, Manager>,
+) -> Result<clients::WorkspaceConnectionResult, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.set_workspace_connection(&client_id, &mcp_id, enabled)).await
+}
 #[tauri::command(rename_all = "camelCase")]
 async fn restart_ai_client(
     client_id: String,
@@ -291,6 +308,8 @@ pub fn run() {
             get_client_config,
             detect_ai_clients,
             connect_ai_client,
+            get_workspace_graph,
+            set_workspace_connection,
             restart_ai_client,
             undo_ai_client,
             disconnect_ai_client,
@@ -343,6 +362,18 @@ pub fn run_cli() -> Option<i32> {
             "clients" => as_value(manager.detect_ai_clients(args.get(2).map(String::as_str))?),
             "connect-client" => {
                 as_value(manager.connect_ai_client(id()?, args.get(3).map(String::as_str))?)
+            }
+            "workspace-graph" => as_value(manager.workspace_graph()?),
+            "workspace-connection" => {
+                let mcp_id = args
+                    .get(3)
+                    .ok_or("workspace-connection requires client id, MCP id and true/false")?;
+                let enabled = args
+                    .get(4)
+                    .ok_or("workspace-connection requires true/false")?
+                    .parse::<bool>()
+                    .map_err(|_| "workspace-connection requires true/false")?;
+                as_value(manager.set_workspace_connection(id()?, mcp_id, enabled)?)
             }
             "undo-client" => as_value(manager.undo_ai_client(id()?)?),
             "disconnect-client" => as_value(manager.disconnect_ai_client(id()?)?),

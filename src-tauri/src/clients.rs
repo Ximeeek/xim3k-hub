@@ -36,6 +36,7 @@ pub struct AiClient {
     restart_hint: String,
     added: Vec<String>,
     connected: Vec<String>,
+    excluded: Vec<String>,
     conflicts: Vec<String>,
     problem: Option<String>,
     can_connect: bool,
@@ -136,6 +137,68 @@ struct EnrollmentRecord {
     config_existed: bool,
     after_operation_id: Option<String>,
     created_at: u64,
+}
+
+/// Selection is separate from ownership: opting out never grants permission to
+/// remove an entry, and opting in never adopts a preexisting user's entry.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RoutingState {
+    schema: u32,
+    client_id: String,
+    config_path: PathBuf,
+    excluded: BTreeSet<String>,
+    retired_entries: BTreeMap<String, BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<PendingRouting>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PendingRouting {
+    before_hash: Option<String>,
+    after_hash: Option<String>,
+    excluded: BTreeSet<String>,
+    retired_entries: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGraph {
+    clients: Vec<WorkspaceClient>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceClient {
+    id: String,
+    name: String,
+    running: bool,
+    restart_required: bool,
+    problem: Option<String>,
+    edges: Vec<WorkspaceEdge>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceEdge {
+    mcp_id: String,
+    enabled: bool,
+    connected: bool,
+    removable: bool,
+    conflict: bool,
+    problem: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceConnectionResult {
+    client_id: String,
+    mcp_id: String,
+    enabled: bool,
+    changed: bool,
+    message: String,
+    runtime: crate::client_runtime::ClientRuntime,
 }
 
 struct Snapshot {
@@ -326,6 +389,106 @@ fn enrollment_record(root: &Path, target: &TargetSpec) -> Result<Option<Enrollme
         return Err("The automatic connection destination changed or its consent could not be verified. No client settings were changed.".into());
     }
     Ok(Some(record))
+}
+
+fn routing_name(name: &str) -> bool {
+    name.strip_prefix("xim3k-").is_some_and(|id| {
+        !id.is_empty()
+            && id.len() <= 80
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    })
+}
+
+fn valid_routing_values(
+    excluded: &BTreeSet<String>,
+    retired: &BTreeMap<String, BTreeSet<String>>,
+) -> bool {
+    excluded.len() <= 256
+        && retired.len() <= 256
+        && excluded.iter().all(|name| routing_name(name))
+        && retired.iter().all(|(name, ids)| {
+            routing_name(name)
+                && ids.len() <= 512
+                && ids.iter().all(|id| uuid::Uuid::parse_str(id).is_ok())
+        })
+}
+
+fn routing_state(
+    root: &Path,
+    target: &TargetSpec,
+    current: &Snapshot,
+) -> Result<Option<RoutingState>, String> {
+    let path = connection_dir(root, &target.id).join("routing.json");
+    validate_path(&path)?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let mut state: RoutingState = serde_json::from_slice(&bounded_read(&path, 512 * 1024)?)
+        .map_err(|_| {
+            "The workspace connection selection is damaged. No client settings were changed."
+        })?;
+    if state.schema != 1
+        || state.client_id != target.id
+        || state.config_path != target.config_path
+        || !valid_routing_values(&state.excluded, &state.retired_entries)
+    {
+        return Err("The workspace connection destination or selection could not be verified. No client settings were changed.".into());
+    }
+    if let Some(pending) = state.pending.take() {
+        if pending
+            .before_hash
+            .as_ref()
+            .is_some_and(|hash| !valid_hash(hash))
+            || pending
+                .after_hash
+                .as_ref()
+                .is_some_and(|hash| !valid_hash(hash))
+            || !valid_routing_values(&pending.excluded, &pending.retired_entries)
+        {
+            return Err("The pending workspace connection receipt is damaged. No client settings were changed.".into());
+        }
+        let actual = current.hash();
+        if actual == pending.after_hash {
+            state.excluded = pending.excluded;
+            state.retired_entries = pending.retired_entries;
+        } else if actual != pending.before_hash {
+            return Err("A workspace connection change was interrupted and client settings changed afterwards. Its backup was kept; review the connection before continuing.".into());
+        }
+        // Resolve before any later config operation can change its hash. Only
+        // hub metadata is compacted here; the client's file is never rewritten.
+        save_routing(root, target, &state)?;
+    }
+    Ok(Some(state))
+}
+
+fn empty_routing(target: &TargetSpec) -> RoutingState {
+    RoutingState {
+        schema: 1,
+        client_id: target.id.clone(),
+        config_path: target.config_path.clone(),
+        excluded: BTreeSet::new(),
+        retired_entries: BTreeMap::new(),
+        pending: None,
+    }
+}
+
+fn save_routing(root: &Path, target: &TargetSpec, state: &RoutingState) -> Result<(), String> {
+    let path = connection_dir(root, &target.id).join("routing.json");
+    validate_path(&path)?;
+    let bytes = serde_json::to_vec_pretty(state)
+        .map_err(|_| "Cannot encode workspace connection selection.")?;
+    if bytes.len() > 512 * 1024 || !valid_routing_values(&state.excluded, &state.retired_entries) {
+        return Err("Workspace connection history reached its safety limit. No client settings were changed.".into());
+    }
+    io::atomic_write(&path, &bytes)
+}
+
+fn entry_retired(routing: Option<&RoutingState>, name: &str, operation: &str) -> bool {
+    routing
+        .and_then(|state| state.retired_entries.get(name))
+        .is_some_and(|ids| ids.contains(operation))
 }
 
 fn awaiting_first_addition(
@@ -530,6 +693,7 @@ fn ownership_history(
                     | "disconnect-pending.json"
                     | "enrollment.json"
                     | "restart.json"
+                    | "routing.json"
             )
         {
             continue;
@@ -705,6 +869,309 @@ fn prove_record_entries(
     Ok(None)
 }
 
+fn owned_entries(
+    target: &TargetSpec,
+    history: &OwnershipHistory,
+    current: &Map<String, Value>,
+    known: &Map<String, Value>,
+    routing: Option<&RoutingState>,
+) -> Result<(Map<String, Value>, BTreeSet<String>), String> {
+    let mut owned = Map::new();
+    let mut unverified = BTreeSet::new();
+    for record in history
+        .records
+        .iter()
+        .filter(|record| !history.retired.contains(&record.operation_id))
+    {
+        match prove_record_entries(target, record, history, current, known)? {
+            Some(entries) => {
+                for (name, value) in entries {
+                    if entry_retired(routing, &name, &record.operation_id) {
+                        continue;
+                    }
+                    if owned.get(&name).is_some_and(|previous| previous != &value) {
+                        unverified.insert(name.clone());
+                    }
+                    owned.insert(name, value);
+                }
+            }
+            None => {
+                unverified.extend(
+                    record
+                        .added
+                        .iter()
+                        .filter(|name| {
+                            current.contains_key(*name)
+                                && !entry_retired(routing, name, &record.operation_id)
+                        })
+                        .cloned(),
+                );
+            }
+        }
+    }
+    for name in &unverified {
+        owned.remove(name);
+    }
+    Ok((owned, unverified))
+}
+
+pub fn workspace_graph(
+    root: &Path,
+    servers: &Map<String, Value>,
+    known_launchers: &Map<String, Value>,
+) -> Result<WorkspaceGraph, String> {
+    let _lock = io::locked_file_wait(
+        &root.join("client-connections/operation.lock"),
+        true,
+        Duration::from_secs(15),
+    )?;
+    let targets = client_registry::discover_targets()?;
+    workspace_graph_targets(root, &targets, servers, known_launchers)
+}
+
+fn workspace_graph_targets(
+    root: &Path,
+    targets: &[TargetSpec],
+    servers: &Map<String, Value>,
+    known_launchers: &Map<String, Value>,
+) -> Result<WorkspaceGraph, String> {
+    let runtime_snapshot = crate::client_runtime::capture();
+    let mut clients = Vec::new();
+    for target in targets {
+        // Detection is not consent. A manually configured equal launcher is not
+        // sufficient either: Connect/enrollment must have succeeded in this hub.
+        let enrollment = auto_sync_enabled(root, target);
+        if matches!(enrollment, Ok(false)) {
+            continue;
+        }
+        if enrollment.is_err() && !connection_dir(root, &target.id).exists() {
+            continue;
+        }
+        let runtime = crate::client_runtime::view(root, &target.id, &runtime_snapshot);
+        let prepared = prepared_servers(target, servers);
+        let details = (|| {
+            enrollment?;
+            if let Some(reason) = &target.unsupported {
+                return Err(reason.clone());
+            }
+            let original = snapshot(&target.config_path)?;
+            let routing = routing_state(root, target, &original)?;
+            let current = client_config::server_entries(
+                source_bytes(&original, &target.format),
+                &target.format,
+            )?;
+            let history = ownership_history(root, target, Some(&original))?;
+            let (owned, _) = owned_entries(
+                target,
+                &history,
+                &current,
+                &prepared_servers(target, known_launchers),
+                routing.as_ref(),
+            )?;
+            Ok::<_, String>(prepared.iter().map(|(name, expected)| {
+                let actual = current.get(name);
+                let removable = actual.is_some() && actual == owned.get(name);
+                let connected = actual == Some(expected) || removable;
+                let conflict = actual.is_some() && !connected;
+                let problem = if conflict {
+                    Some("This entry was changed outside the hub. It is protected and must be reviewed in the AI client configuration.".into())
+                } else if actual.is_some() && !removable {
+                    Some("This entry already existed outside the hub. It is connected but protected from removal.".into())
+                } else {
+                    None
+                };
+                WorkspaceEdge {
+                    mcp_id: name.trim_start_matches("xim3k-").into(),
+                    enabled: !routing.as_ref().is_some_and(|state| state.excluded.contains(name)),
+                    connected,
+                    removable,
+                    conflict,
+                    problem,
+                }
+            }).collect::<Vec<_>>())
+        })();
+        let (edges, problem) = match details {
+            Ok(edges) => (edges, None),
+            Err(problem) => (Vec::new(), Some(problem)),
+        };
+        clients.push(WorkspaceClient {
+            id: target.id.clone(),
+            name: target.name.clone(),
+            running: runtime.running,
+            restart_required: runtime.restart_required,
+            problem,
+            edges,
+        });
+    }
+    clients.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(WorkspaceGraph { clients })
+}
+
+pub fn set_workspace_connection(
+    root: &Path,
+    client_id: &str,
+    mcp_id: &str,
+    enabled: bool,
+    servers: &Map<String, Value>,
+    known_launchers: &Map<String, Value>,
+) -> Result<WorkspaceConnectionResult, String> {
+    let target = select_target(client_id)?;
+    let _lock = io::locked_file_wait(
+        &root.join("client-connections/operation.lock"),
+        true,
+        Duration::from_secs(15),
+    )?;
+    set_workspace_target(root, &target, mcp_id, enabled, servers, known_launchers)
+}
+
+fn set_workspace_target(
+    root: &Path,
+    target: &TargetSpec,
+    mcp_id: &str,
+    enabled: bool,
+    servers: &Map<String, Value>,
+    known_launchers: &Map<String, Value>,
+) -> Result<WorkspaceConnectionResult, String> {
+    let name = format!("xim3k-{mcp_id}");
+    let desired = servers
+        .get(&name)
+        .ok_or("Only an installed MCP can be changed in the workspace.")?;
+    if !auto_sync_enabled(root, target)? {
+        return Err(
+            "Connect this AI client in AI clients before editing its workspace connections.".into(),
+        );
+    }
+    if let Some(reason) = &target.unsupported {
+        return Err(reason.clone());
+    }
+    let original = snapshot(&target.config_path)?;
+    let previous = routing_state(root, target, &original)?.unwrap_or_else(|| empty_routing(target));
+    let current =
+        client_config::server_entries(source_bytes(&original, &target.format), &target.format)?;
+    let known = prepared_servers(target, known_launchers);
+    let history = ownership_history(root, target, Some(&original))?;
+    let (owned, _) = owned_entries(target, &history, &current, &known, Some(&previous))?;
+    let mut next = previous.clone();
+    let one = Map::from_iter([(name.clone(), desired.clone())]);
+    let result_bytes = if enabled {
+        let output = merge(target, &original, &one)?;
+        if !output.conflicts.is_empty() {
+            return Err("An existing client entry conflicts with this MCP. It was kept unchanged; review the AI client configuration first.".into());
+        }
+        next.excluded.remove(&name);
+        output.bytes
+    } else {
+        if current.contains_key(&name) && current.get(&name) != owned.get(&name) {
+            return Err("This MCP entry was edited or created outside the hub. It is protected and was not removed.".into());
+        }
+        next.excluded.insert(name.clone());
+        match &original.bytes {
+            Some(bytes) => {
+                client_config::remove_config(
+                    bytes,
+                    &target.format,
+                    &Map::from_iter(owned.get(&name).map(|value| (name.clone(), value.clone()))),
+                )?
+                .bytes
+            }
+            None => source_bytes(&original, &target.format).to_vec(),
+        }
+    };
+    // Removing an edge or explicitly re-adding an absent edge retires only that
+    // name's earlier receipts. Other entries from the same operation stay owned.
+    if !enabled || !current.contains_key(&name) {
+        for record in history.records.iter().filter(|record| {
+            !history.retired.contains(&record.operation_id) && record.added.contains(&name)
+        }) {
+            next.retired_entries
+                .entry(name.clone())
+                .or_default()
+                .insert(record.operation_id.clone());
+        }
+    }
+    let changed = original
+        .bytes
+        .as_ref()
+        .is_some_and(|bytes| bytes != &result_bytes)
+        || (original.bytes.is_none() && enabled);
+    let selection_changed =
+        previous.excluded != next.excluded || previous.retired_entries != next.retired_entries;
+    if !changed {
+        if selection_changed {
+            save_routing(root, target, &next)?;
+        }
+        return Ok(WorkspaceConnectionResult {
+            client_id: target.id.clone(),
+            mcp_id: mcp_id.into(),
+            enabled,
+            changed: selection_changed,
+            message: if selection_changed {
+                "Workspace connection preference saved. No AI client configuration changed."
+            } else {
+                "This workspace connection is already up to date."
+            }
+            .into(),
+            runtime: crate::client_runtime::view(
+                root,
+                &target.id,
+                &crate::client_runtime::capture(),
+            ),
+        });
+    }
+    let runtime_before = crate::client_runtime::capture();
+    let mut pending = previous;
+    pending.pending = Some(PendingRouting {
+        before_hash: original.hash(),
+        after_hash: Some(io::sha256(&result_bytes)),
+        excluded: next.excluded.clone(),
+        retired_entries: next.retired_entries.clone(),
+    });
+    // The state journal makes a crash between the config replacement and the
+    // final preference write recoverable by exact before/after hashes.
+    save_routing(root, target, &pending)?;
+    if enabled {
+        connect_snapshot(root, target, &one, original)?;
+    } else {
+        let dir = connection_dir(root, &target.id);
+        let backup = dir.join(format!("{}.route.backup", uuid::Uuid::new_v4()));
+        let bytes = original.bytes.as_deref().unwrap();
+        write_private_new(&backup, &encode_backup(bytes)?)?;
+        if decode_backup(&bounded_read(&backup, MAX_CONFIG_BYTES + 128 * 1024)?)? != bytes {
+            return Err(
+                "Workspace backup verification failed. No configuration entry was removed.".into(),
+            );
+        }
+        commit_config(&target.config_path, &original, &result_bytes)?;
+        let _ = crate::client_runtime::changed(root, &target.id, &runtime_before);
+    }
+    // Failure here remains recoverable from the pending journal; do not claim
+    // that a committed client change was reverted.
+    let saved = save_routing(root, target, &next).is_ok();
+    let runtime = crate::client_runtime::view(root, &target.id, &crate::client_runtime::capture());
+    let mut message = if enabled {
+        "MCP connected."
+    } else {
+        "MCP disconnected. Future installations keep this selection."
+    }
+    .to_string();
+    if runtime.restart_required {
+        message.push_str(" Restart the AI client to apply this configuration change; existing work was not stopped.");
+    }
+    if !saved {
+        message.push_str(
+            " The final selection receipt needs recovery; its verified journal was retained.",
+        );
+    }
+    Ok(WorkspaceConnectionResult {
+        client_id: target.id.clone(),
+        mcp_id: mcp_id.into(),
+        enabled,
+        changed: true,
+        message,
+        runtime,
+    })
+}
+
 pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, String> {
     // Mounting a connection view can overlap the dashboard's first refresh or
     // another read-only scan. Serialize restart-receipt reconciliation instead
@@ -719,15 +1186,31 @@ pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, Str
     let mut clients = Vec::new();
     for target in targets {
         let current = snapshot(&target.config_path);
+        let routing = current
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|original| routing_state(root, &target, original));
+        let excluded = routing
+            .as_ref()
+            .ok()
+            .and_then(Option::as_ref)
+            .map(|state| state.excluded.iter().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let selected = servers
+            .iter()
+            .filter(|(name, _)| !excluded.contains(name))
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
         let output = current
             .as_ref()
             .map_err(Clone::clone)
-            .and_then(|s| merge(&target, s, servers));
+            .and_then(|s| merge(&target, s, &selected));
         let enrollment = auto_sync_enabled(root, &target);
         let problem = target
             .unsupported
             .clone()
             .or_else(|| output.as_ref().err().cloned())
+            .or_else(|| routing.as_ref().err().cloned())
             .or_else(|| enrollment.as_ref().err().cloned());
         let (added, connected, conflicts) = match output {
             Ok(output) => (output.added, output.unchanged, output.conflicts),
@@ -773,6 +1256,7 @@ pub fn scan(root: &Path, servers: &Map<String, Value>) -> Result<ClientScan, Str
             restart_hint: target.restart_hint,
             added,
             connected,
+            excluded,
             conflicts,
             problem,
             can_connect,
@@ -1177,6 +1661,19 @@ fn sync_connected_target(
         "The client configuration could not be safely read. Review it in AI clients before reconnecting."
             .to_string()
     })?;
+    let routing = routing_state(root, target, &original)?;
+    let selected: Map<_, _> = servers
+        .iter()
+        .filter(|(name, _)| {
+            !routing
+                .as_ref()
+                .is_some_and(|state| state.excluded.contains(*name))
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    if selected.is_empty() {
+        return Ok(None);
+    }
     if initial_consent.is_some() {
         ownership_history(root, target, Some(&original)).map_err(|_| {
             "Initial automatic connection consent has inconsistent ownership history. Review this client before reconnecting.".to_string()
@@ -1188,7 +1685,29 @@ fn sync_connected_target(
     // The exact post-connect hash also verifies legacy enrollment if the hub
     // executable has moved. It authorizes only this addition; existing launcher
     // commands remain byte-for-byte untouched. No receipt migration is needed.
-    if let Some(record) = record.filter(|_| initial_consent.is_none()) {
+    if let Some(routing) = &routing {
+        // Graph removals can intentionally remove the latest connection anchor,
+        // including every existing edge. Verify the remaining owned names, not
+        // a stale all-or-nothing operation; consent remains explicit and bound
+        // to the original target path even when no edge remains.
+        let current =
+            client_config::server_entries(source_bytes(&original, &target.format), &target.format)?;
+        let history = ownership_history(root, target, Some(&original))?;
+        let (owned, unverified) = owned_entries(
+            target,
+            &history,
+            &current,
+            &prepared_servers(target, known_launchers),
+            Some(routing),
+        )?;
+        if !unverified.is_empty()
+            || owned.iter().any(|(name, value)| {
+                !routing.excluded.contains(name) && current.get(name) != Some(value)
+            })
+        {
+            return Err("A workspace launcher was edited or removed outside the hub. Automatic additions are paused; review this client before reconnecting.".into());
+        }
+    } else if let Some(record) = record.filter(|_| initial_consent.is_none()) {
         if record.added.is_empty() {
             return Err("The saved connection has no verified launcher. Reconnect this client to enable automatic additions.".into());
         }
@@ -1218,7 +1737,7 @@ fn sync_connected_target(
     }
     // Use the exact snapshot whose enrollment anchors were checked. The normal
     // optimistic commit then rejects any intervening external editor save.
-    let result = connect_snapshot(root, target, servers, original).map_err(|_| {
+    let result = connect_snapshot(root, target, &selected, original).map_err(|_| {
         "The client configuration could not be safely updated. Open AI clients and retry Connect; existing settings and recovery files were retained."
             .to_string()
     })?;
@@ -1250,7 +1769,17 @@ fn connect_target(
     if servers.is_empty() {
         return enroll_empty_target(root, target, original);
     }
-    connect_snapshot(root, target, servers, original)
+    let routing = routing_state(root, target, &original)?;
+    let selected = servers
+        .iter()
+        .filter(|(name, _)| {
+            !routing
+                .as_ref()
+                .is_some_and(|state| state.excluded.contains(*name))
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    connect_snapshot(root, target, &selected, original)
 }
 
 fn validate_connection(root: &Path, target: &TargetSpec) -> Result<(), String> {
@@ -1339,6 +1868,15 @@ fn connect_snapshot(
             message,
             runtime: crate::client_runtime::view(root, &target.id, &runtime_before),
         });
+    }
+    // Graph editing makes repeated additions a normal user action. Refuse a new
+    // receipt before the existing bounded ownership ledger would become unreadable.
+    if ownership_history(root, target, Some(&original))?
+        .records
+        .len()
+        >= 512
+    {
+        return Err("Connection history reached its safety limit. No client settings were changed; preserve the hub's connection backups before reviewing this client.".into());
     }
     let dir = connection_dir(root, &target.id);
     validate_path(&dir.join("latest.json"))?;
@@ -1484,6 +2022,7 @@ fn disconnect_target(
     }
     let runtime_before = crate::client_runtime::capture();
     let original = snapshot(&target.config_path)?;
+    let routing = routing_state(root, target, &original)?;
     let history = ownership_history(root, target, Some(&original))?;
     let active: Vec<_> = history
         .records
@@ -1495,33 +2034,7 @@ fn disconnect_target(
         None => Map::new(),
     };
     let known = prepared_servers(target, known_launchers);
-    let mut owned = Map::new();
-    let mut unverified = BTreeSet::new();
-    for record in &active {
-        match prove_record_entries(target, record, &history, &current, &known)? {
-            Some(entries) => {
-                for (name, value) in entries {
-                    // Conflicting historical values are not silently selected.
-                    if owned.get(&name).is_some_and(|previous| previous != &value) {
-                        unverified.insert(name.clone());
-                    }
-                    owned.insert(name, value);
-                }
-            }
-            None => {
-                unverified.extend(
-                    record
-                        .added
-                        .iter()
-                        .filter(|name| current.contains_key(*name))
-                        .cloned(),
-                );
-            }
-        }
-    }
-    for name in &unverified {
-        owned.remove(name);
-    }
+    let (owned, unverified) = owned_entries(target, &history, &current, &known, routing.as_ref())?;
     let removal = match &original.bytes {
         Some(bytes) => client_config::remove_config(bytes, &target.format, &owned)?,
         None => client_config::RemovalOutput {
@@ -1751,6 +2264,339 @@ mod tests {
         let mut value = servers()["xim3k-reddit"].clone();
         value["args"] = serde_json::json!(["--mcp", id]);
         Map::from_iter([(format!("xim3k-{id}"), value)])
+    }
+
+    #[test]
+    fn workspace_detection_never_implies_connection_consent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        let spec = target(path.clone());
+        fs::write(&path, b"{\"personal\":true}").unwrap();
+        let found = workspace_graph_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &servers(),
+            &servers(),
+        )
+        .unwrap();
+        assert!(found.clients.is_empty());
+        assert!(
+            set_workspace_target(dir.path(), &spec, "reddit", true, &servers(), &servers())
+                .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"{\"personal\":true}");
+        connect_target(dir.path(), &spec, &Map::new()).unwrap();
+        let found = workspace_graph_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &Map::new(),
+            &servers(),
+        )
+        .unwrap();
+        assert_eq!(found.clients.len(), 1);
+        assert!(found.clients[0].edges.is_empty());
+        disconnect_target(dir.path(), &spec, &servers()).unwrap();
+        assert!(
+            workspace_graph_targets(dir.path(), &[spec], &servers(), &servers())
+                .unwrap()
+                .clients
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn workspace_selective_roundtrip_preserves_other_settings_in_every_format() {
+        for (format, original) in [
+            (ConfigFormat::Json { server_key: "mcpServers".into(), vscode: false }, "{\"personal\":\"KEEP-EXACT\",\"mcpServers\":{\"other\":{\"command\":\"private-user-server\"}}}"),
+            (ConfigFormat::Jsonc { server_key: "mcpServers".into(), vscode: false }, "{\n// KEEP-EXACT\n\"personal\":true,\"mcpServers\":{\"other\":{\"command\":\"private-user-server\"},},}\n"),
+            (ConfigFormat::Toml, "# KEEP-EXACT\nmodel='personal'\n[mcp_servers.other]\ncommand='private-user-server'\n"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("client-config");
+            fs::write(&path, original).unwrap();
+            let mut spec = target(path.clone());
+            spec.format = format;
+            let mut all = servers();
+            all.extend(launcher("elhacker"));
+            connect_target(dir.path(), &spec, &all).unwrap();
+            let removed = set_workspace_target(dir.path(), &spec, "reddit", false, &all, &all).unwrap();
+            assert!(removed.changed);
+            let after_remove = fs::read(&path).unwrap();
+            let entries = client_config::server_entries(&after_remove, &spec.format).unwrap();
+            assert!(!entries.contains_key("xim3k-reddit"));
+            assert!(entries.contains_key("xim3k-elhacker"));
+            assert_eq!(entries["other"]["command"], "private-user-server");
+            assert!(String::from_utf8_lossy(&after_remove).contains("KEEP-EXACT"));
+            let duplicate = set_workspace_target(dir.path(), &spec, "reddit", false, &all, &all).unwrap();
+            assert!(!duplicate.changed);
+            assert_eq!(fs::read(&path).unwrap(), after_remove);
+            connect_target(dir.path(), &spec, &all).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), after_remove, "Connect must honor exclusions");
+            let graph = workspace_graph_targets(dir.path(), std::slice::from_ref(&spec), &all, &all).unwrap();
+            let reddit = graph.clients[0].edges.iter().find(|edge| edge.mcp_id == "reddit").unwrap();
+            assert!(!reddit.enabled && !reddit.connected);
+            let restored = set_workspace_target(dir.path(), &spec, "reddit", true, &all, &all).unwrap();
+            assert!(restored.changed);
+            let after_add = fs::read(&path).unwrap();
+            assert!(client_config::server_entries(&after_add, &spec.format).unwrap().contains_key("xim3k-reddit"));
+            assert!(!set_workspace_target(dir.path(), &spec, "reddit", true, &all, &all).unwrap().changed);
+            assert_eq!(fs::read(&path).unwrap(), after_add);
+            disconnect_target(dir.path(), &spec, &all).unwrap();
+            let final_entries = client_config::server_entries(&fs::read(&path).unwrap(), &spec.format).unwrap();
+            assert_eq!(final_entries.len(), 1);
+            assert!(final_entries.contains_key("other"));
+        }
+    }
+
+    #[test]
+    fn workspace_exclusions_survive_all_edges_removed_and_future_installs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{\"personal\":true}").unwrap();
+        let spec = target(path.clone());
+        connect_target(dir.path(), &spec, &servers()).unwrap();
+        let mut all = servers();
+        all.extend(launcher("elhacker"));
+        set_workspace_target(dir.path(), &spec, "reddit", false, &servers(), &all).unwrap();
+        let no_edges = fs::read(&path).unwrap();
+        assert!(
+            sync_connected_targets(dir.path(), std::slice::from_ref(&spec), &servers(), &all)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(fs::read(&path).unwrap(), no_edges);
+        let outcomes = sync_connected_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &launcher("elhacker"),
+            &all,
+        )
+        .unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert!(outcomes[0].result.is_ok());
+        let entries =
+            client_config::server_entries(&fs::read(&path).unwrap(), &spec.format).unwrap();
+        assert!(!entries.contains_key("xim3k-reddit"));
+        assert!(entries.contains_key("xim3k-elhacker"));
+        let routing = routing_state(dir.path(), &spec, &snapshot(&path).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(routing.excluded.contains("xim3k-reddit"));
+        disconnect_target(dir.path(), &spec, &all).unwrap();
+        assert!(set_workspace_target(dir.path(), &spec, "reddit", true, &all, &all).is_err());
+        let disconnected = fs::read(&path).unwrap();
+        assert!(sync_connected_targets(dir.path(), &[spec], &all, &all)
+            .unwrap()
+            .is_empty());
+        assert_eq!(fs::read(&path).unwrap(), disconnected);
+    }
+
+    #[test]
+    fn workspace_never_removes_edited_or_preexisting_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{}").unwrap();
+        let spec = target(path.clone());
+        connect_target(dir.path(), &spec, &Map::new()).unwrap();
+        let manual = client_config::merge_config(b"{}", &spec.format, &servers())
+            .unwrap()
+            .bytes;
+        fs::write(&path, &manual).unwrap();
+        let graph = workspace_graph_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &servers(),
+            &servers(),
+        )
+        .unwrap();
+        assert!(graph.clients[0].edges[0].connected);
+        assert!(!graph.clients[0].edges[0].removable);
+        assert!(
+            set_workspace_target(dir.path(), &spec, "reddit", false, &servers(), &servers())
+                .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), manual);
+        fs::write(&path, b"{}").unwrap();
+        connect_target(dir.path(), &spec, &servers()).unwrap();
+        let edited = fs::read_to_string(&path)
+            .unwrap()
+            .replace("Program Files", "Personal Files");
+        fs::write(&path, &edited).unwrap();
+        let graph = workspace_graph_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &servers(),
+            &servers(),
+        )
+        .unwrap();
+        assert!(graph.clients[0].edges[0].conflict);
+        assert!(!graph.clients[0].edges[0].removable);
+        assert!(
+            set_workspace_target(dir.path(), &spec, "reddit", false, &servers(), &servers())
+                .is_err()
+        );
+        assert!(
+            set_workspace_target(dir.path(), &spec, "reddit", true, &servers(), &servers())
+                .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), edited.as_bytes());
+    }
+
+    #[test]
+    fn workspace_retired_name_does_not_poison_other_entries_in_same_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{}").unwrap();
+        let spec = target(path.clone());
+        let mut all = servers();
+        all.extend(launcher("elhacker"));
+        connect_target(dir.path(), &spec, &all).unwrap();
+        set_workspace_target(dir.path(), &spec, "reddit", false, &all, &all).unwrap();
+        let mut moved = all.clone();
+        moved.get_mut("xim3k-reddit").unwrap()["command"] =
+            Value::String("C:\\Moved Hub\\xim3k-hub.exe".into());
+        set_workspace_target(dir.path(), &spec, "reddit", true, &moved, &moved).unwrap();
+        let result = disconnect_target(dir.path(), &spec, &moved).unwrap();
+        assert_eq!(result.removed.len(), 2);
+        assert!(result.retained.is_empty());
+        assert!(
+            client_config::server_entries(&fs::read(&path).unwrap(), &spec.format)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn workspace_pending_routing_recovers_only_exact_before_or_after_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{}").unwrap();
+        let spec = target(path.clone());
+        connect_target(dir.path(), &spec, &servers()).unwrap();
+        let before = snapshot(&path).unwrap();
+        let after = client_config::remove_config(
+            before.bytes.as_deref().unwrap(),
+            &spec.format,
+            &servers(),
+        )
+        .unwrap()
+        .bytes;
+        let mut pending = empty_routing(&spec);
+        pending.pending = Some(PendingRouting {
+            before_hash: before.hash(),
+            after_hash: Some(io::sha256(&after)),
+            excluded: BTreeSet::from(["xim3k-reddit".into()]),
+            retired_entries: BTreeMap::new(),
+        });
+        save_routing(dir.path(), &spec, &pending).unwrap();
+        assert!(routing_state(dir.path(), &spec, &before)
+            .unwrap()
+            .unwrap()
+            .excluded
+            .is_empty());
+        save_routing(dir.path(), &spec, &pending).unwrap();
+        fs::write(&path, &after).unwrap();
+        assert!(routing_state(dir.path(), &spec, &snapshot(&path).unwrap())
+            .unwrap()
+            .unwrap()
+            .excluded
+            .contains("xim3k-reddit"));
+        let resolved: RoutingState = serde_json::from_slice(
+            &fs::read(connection_dir(dir.path(), &spec.id).join("routing.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(resolved.pending.is_none());
+        save_routing(dir.path(), &spec, &pending).unwrap();
+        fs::write(&path, b"{\"external\":true}").unwrap();
+        assert!(routing_state(dir.path(), &spec, &snapshot(&path).unwrap()).is_err());
+        assert!(
+            set_workspace_target(dir.path(), &spec, "reddit", true, &servers(), &servers())
+                .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), b"{\"external\":true}");
+    }
+
+    #[test]
+    fn workspace_selection_does_not_weaken_external_launcher_edit_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        fs::write(&path, b"{}").unwrap();
+        let spec = target(path.clone());
+        let mut all = servers();
+        all.extend(launcher("elhacker"));
+        all.extend(launcher("underc0de"));
+        let mut initial = servers();
+        initial.extend(launcher("elhacker"));
+        connect_target(dir.path(), &spec, &initial).unwrap();
+        set_workspace_target(dir.path(), &spec, "reddit", false, &initial, &all).unwrap();
+        let edited = fs::read_to_string(&path)
+            .unwrap()
+            .replace("Program Files", "Edited Files");
+        fs::write(&path, &edited).unwrap();
+        let result = sync_connected_targets(
+            dir.path(),
+            std::slice::from_ref(&spec),
+            &launcher("underc0de"),
+            &all,
+        )
+        .unwrap();
+        assert_eq!(result.len(), 1);
+        assert!(result[0].result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), edited.as_bytes());
+        fs::write(
+            connection_dir(dir.path(), &spec.id).join("routing.json"),
+            b"{bad}",
+        )
+        .unwrap();
+        assert!(disconnect_target(dir.path(), &spec, &all).is_err());
+        assert!(set_workspace_target(dir.path(), &spec, "reddit", true, &all, &all).is_err());
+        let graph = workspace_graph_targets(dir.path(), &[spec], &all, &all).unwrap();
+        assert!(graph.clients[0].problem.is_some());
+        assert!(graph.clients[0].edges.is_empty());
+        assert_eq!(fs::read(&path).unwrap(), edited.as_bytes());
+    }
+
+    #[test]
+    fn workspace_repeated_additions_cannot_overflow_the_ownership_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.json");
+        let spec = target(path.clone());
+        connect_target(dir.path(), &spec, &servers()).unwrap();
+        let original = fs::read(&path).unwrap();
+        let record = latest_record(dir.path(), &spec).unwrap().unwrap();
+        for _ in 1..512 {
+            let mut copy = record.clone();
+            copy.operation_id = uuid::Uuid::new_v4().to_string();
+            io::atomic_json(
+                &connection_dir(dir.path(), &spec.id).join(format!("{}.json", copy.operation_id)),
+                &copy,
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            ownership_history(dir.path(), &spec, Some(&snapshot(&path).unwrap()))
+                .unwrap()
+                .records
+                .len(),
+            512
+        );
+        assert!(set_workspace_target(
+            dir.path(),
+            &spec,
+            "elhacker",
+            true,
+            &launcher("elhacker"),
+            &launcher("elhacker")
+        )
+        .is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(
+            ownership_history(dir.path(), &spec, Some(&snapshot(&path).unwrap()))
+                .unwrap()
+                .records
+                .len(),
+            512
+        );
     }
 
     #[test]
