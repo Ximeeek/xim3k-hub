@@ -15,6 +15,7 @@ use std::{
 #[serde(rename_all = "camelCase")]
 pub struct ClientRuntime {
     pub running: bool,
+    pub state_unknown: bool,
     pub refresh_required: bool,
     pub restart_required: bool,
     pub can_restart: bool,
@@ -293,20 +294,19 @@ pub fn capture() -> RuntimeSnapshot {
 pub fn view(root: &Path, client: &str, snapshot: &RuntimeSnapshot) -> ClientRuntime {
     let mut runtime = inspect(root, client, snapshot);
     let older_generation = runtime.restart_required;
-    let tracking_unknown = runtime.message.starts_with("Restart tracking could not be saved")
-        || runtime.message.starts_with("Refresh tracking could not be saved")
-        || runtime.message.starts_with("Client runtime state could not be verified")
-        || runtime.message.starts_with("Restart state could not")
-        || runtime.message.starts_with("Restart tracking is redirected");
+    let tracking_unknown = runtime.state_unknown;
     runtime.refresh = if tracking_unknown {
         crate::client_refresh::RefreshPolicy::default()
     } else {
         crate::client_refresh::policy(client)
     };
+    runtime.state_unknown = tracking_unknown;
     runtime.restart_required = older_generation
+        && !tracking_unknown
         && runtime.refresh.mode == crate::client_refresh::RefreshMode::AppRestart;
-    runtime.refresh_required = tracking_unknown
-        || (older_generation && runtime.refresh.mode != crate::client_refresh::RefreshMode::Automatic);
+    runtime.refresh_required = older_generation
+        && !tracking_unknown
+        && runtime.refresh.mode != crate::client_refresh::RefreshMode::Automatic;
     runtime
 }
 
@@ -321,7 +321,7 @@ fn inspect(root: &Path, client: &str, snapshot: &RuntimeSnapshot) -> ClientRunti
                 pending.processes.extend(processes.iter().filter(|process| matches_client(client, process)).map(Process::identity));
                 pending.unknown = false;
                 if io::atomic_json(&path, pending).is_err() {
-                    return ClientRuntime { running: !hosts.is_empty(), restart_required: true, message: "Refresh tracking could not be saved. Check MCP status inside the client; no process was changed.".into(), ..ClientRuntime::default() };
+                    return ClientRuntime { running: !hosts.is_empty(), state_unknown: true, message: "Refresh tracking could not be saved. Check MCP status inside the client; no process was changed.".into(), ..ClientRuntime::default() };
                 }
             }
             let live: BTreeSet<_> = processes.iter().map(Process::identity).collect();
@@ -340,7 +340,7 @@ fn inspect(root: &Path, client: &str, snapshot: &RuntimeSnapshot) -> ClientRunti
             };
             ClientRuntime { running: !hosts.is_empty(), restart_required: required, can_restart, refresh, message, hosts: labels.into_iter().collect(), ..ClientRuntime::default() }
         }
-        _ => ClientRuntime { running: false, restart_required: true, can_restart: false, message: "Client runtime state could not be verified. Check MCP status inside the client; no process was changed.".into(), ..ClientRuntime::default() },
+        _ => ClientRuntime { running: false, state_unknown: true, message: "Client runtime state could not be verified. Check MCP status inside the client; no process was changed.".into(), ..ClientRuntime::default() },
     }
 }
 
@@ -354,7 +354,10 @@ pub fn changed(root: &Path, client: &str, before: &RuntimeSnapshot) -> ClientRun
     }
     let mut pending = match read_pending(&path) {
         Ok(Some(pending)) => pending,
-        Ok(None) => Pending { schema: 1, ..Pending::default() },
+        Ok(None) => Pending {
+            schema: 1,
+            ..Pending::default()
+        },
         Err(_) => return tracking_failure(client),
     };
     for snapshot in [before, &after] {
@@ -380,7 +383,7 @@ pub fn changed(root: &Path, client: &str, before: &RuntimeSnapshot) -> ClientRun
 
 fn tracking_failure(_client: &str) -> ClientRuntime {
     ClientRuntime {
-        refresh_required: true,
+        state_unknown: true,
         message: "Configuration saved, but refresh tracking could not be verified. Check MCP status inside the client. No application was interrupted.".into(),
         ..ClientRuntime::default()
     }
@@ -898,7 +901,8 @@ mod tests {
                 processes: Ok(vec![]),
             },
         );
-        assert!(state.refresh_required);
+        assert!(state.state_unknown);
+        assert!(!state.refresh_required);
         assert!(!state.restart_required);
         assert!(!state.can_restart);
         assert_eq!(fs::read(receipt).unwrap(), b"unverified");
@@ -941,6 +945,36 @@ mod tests {
         );
         assert!(!receipt.exists());
     }
+
+    #[test]
+    fn closed_client_clears_restart_requirement_for_every_client_type() {
+        for client in ["codex", "claude-code", "cursor", "gemini-cli"] {
+            let dir = tempfile::tempdir().unwrap();
+            let process = process(1, 0, 100, "C:/tools/client.exe", false);
+            io::atomic_json(
+                &receipt_path(dir.path(), client),
+                &Pending {
+                    schema: 1,
+                    processes: BTreeSet::from([process.identity()]),
+                    unknown: false,
+                },
+            )
+            .unwrap();
+            let state = view(
+                dir.path(),
+                client,
+                &RuntimeSnapshot {
+                    processes: Ok(vec![]),
+                },
+            );
+            assert!(!state.running, "{client}");
+            assert!(!state.state_unknown, "{client}");
+            assert!(!state.refresh_required, "{client}");
+            assert!(!state.restart_required, "{client}");
+            assert!(!receipt_path(dir.path(), client).exists(), "{client}");
+        }
+    }
+
     #[test]
     fn discovery_failure_never_clears_pending_and_receipt_has_no_paths() {
         let dir = tempfile::tempdir().unwrap();
@@ -962,7 +996,8 @@ mod tests {
                 processes: Err("unavailable".into()),
             },
         );
-        assert!(view.refresh_required);
+        assert!(view.state_unknown);
+        assert!(!view.refresh_required);
         assert!(!view.restart_required);
         assert!(!view.can_restart);
         assert!(receipt.exists());
@@ -984,11 +1019,20 @@ mod tests {
             },
         )
         .unwrap();
-        let runtime = view(dir.path(), "cursor", &RuntimeSnapshot { processes: Ok(vec![p]) });
+        let runtime = view(
+            dir.path(),
+            "cursor",
+            &RuntimeSnapshot {
+                processes: Ok(vec![p]),
+            },
+        );
         assert!(runtime.running);
         assert!(!runtime.refresh_required);
         assert!(!runtime.restart_required);
-        assert_eq!(runtime.refresh.mode, crate::client_refresh::RefreshMode::Automatic);
+        assert_eq!(
+            runtime.refresh.mode,
+            crate::client_refresh::RefreshMode::Automatic
+        );
     }
 
     #[test]
@@ -1004,10 +1048,19 @@ mod tests {
             },
         )
         .unwrap();
-        let runtime = view(dir.path(), "codex", &RuntimeSnapshot { processes: Ok(vec![p]) });
+        let runtime = view(
+            dir.path(),
+            "codex",
+            &RuntimeSnapshot {
+                processes: Ok(vec![p]),
+            },
+        );
         assert!(runtime.refresh_required);
         assert!(!runtime.restart_required);
-        assert_eq!(runtime.refresh.mode, crate::client_refresh::RefreshMode::NewSession);
+        assert_eq!(
+            runtime.refresh.mode,
+            crate::client_refresh::RefreshMode::NewSession
+        );
         assert!(runtime.message.contains("new Codex session"));
     }
 }

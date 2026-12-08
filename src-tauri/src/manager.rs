@@ -1309,6 +1309,29 @@ impl Manager {
         enabled: bool,
     ) -> Result<crate::clients::WorkspaceConnectionResult, String> {
         catalog::entry(mcp_id)?;
+        // MCP calls hold a shared activity gate for their full lifetime. Taking
+        // it exclusively makes graph disconnects fail fast during a live call
+        // and prevents a new call from racing the config write.
+        let _activity_gate = if enabled {
+            None
+        } else {
+            Some(crate::io::locked_file(
+                &crate::mcp_usage::gate_path(&self.root, mcp_id),
+                true,
+            ).map_err(|_| "This MCP is handling a request. Disconnect is locked until the call finishes.".to_string())?)
+        };
+        if !enabled {
+            let usage = self.mcp_usage()?.into_iter().find(|usage| usage.id == mcp_id)
+                .ok_or("MCP activity could not be verified. Disconnect is locked until its session closes.")?;
+            if usage.untracked_session
+                || usage
+                    .sessions
+                    .iter()
+                    .any(|session| session.active_requests > 0)
+            {
+                return Err("MCP activity is active or cannot be verified. Disconnect is locked until the session is idle.".into());
+            }
+        }
         crate::clients::set_workspace_connection(
             &self.root,
             client_id,
@@ -2630,6 +2653,7 @@ mod tests {
                 path: Some("private-executable-location".into()),
                 npm_cli: Some("private-package-manager-location".into()),
                 managed: true,
+                ..Default::default()
             })),
             reporter: Default::default(),
         };

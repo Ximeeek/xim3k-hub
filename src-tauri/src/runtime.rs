@@ -13,6 +13,22 @@ pub struct RuntimeInfo {
     pub ready: bool,
     pub node_version: Option<String>,
     pub path: Option<String>,
+    /// The executable path of the running hub, shown only in local Settings.
+    #[serde(default)]
+    pub app_location: Option<String>,
+    #[serde(default)]
+    pub data_directory: Option<String>,
+    /// Safe machine facts; no account names, hostnames, or command lines.
+    #[serde(default)]
+    pub operating_system: Option<String>,
+    #[serde(default)]
+    pub architecture: Option<String>,
+    #[serde(default)]
+    pub cpu_threads: Option<usize>,
+    #[serde(default)]
+    pub system_drive: Option<String>,
+    #[serde(default)]
+    pub system_drive_free_bytes: Option<u64>,
     #[serde(skip_serializing)]
     pub npm_cli: Option<String>,
     pub managed: bool,
@@ -54,26 +70,58 @@ fn inspect(path: &Path, managed: bool) -> Option<RuntimeInfo> {
     ]
     .into_iter()
     .find(|p| p.is_file())?;
-    Some(RuntimeInfo {
-        ready: true,
-        node_version: Some(info.get("version")?.as_str()?.into()),
-        path: Some(executable.to_string_lossy().into()),
-        npm_cli: Some(npm.to_string_lossy().into()),
-        managed,
-    })
+    let mut runtime = machine_info(managed);
+    runtime.ready = true;
+    runtime.node_version = Some(info.get("version")?.as_str()?.into());
+    runtime.path = Some(executable.to_string_lossy().into());
+    runtime.npm_cli = Some(npm.to_string_lossy().into());
+    Some(runtime)
 }
+
+fn machine_info(managed: bool) -> RuntimeInfo {
+    let system_drive = if cfg!(windows) {
+        std::env::var_os("SystemDrive")
+            .filter(|drive| !drive.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("C:"))
+    } else {
+        PathBuf::from("/")
+    };
+    let drive_root = if cfg!(windows) {
+        system_drive.join("\\")
+    } else {
+        system_drive.clone()
+    };
+    RuntimeInfo {
+        operating_system: Some(std::env::consts::OS.into()),
+        architecture: Some(std::env::consts::ARCH.into()),
+        cpu_threads: std::thread::available_parallelism().ok().map(|n| n.get()),
+        system_drive: Some(system_drive.to_string_lossy().into()),
+        system_drive_free_bytes: fs2::available_space(&drive_root).ok(),
+        managed,
+        ..Default::default()
+    }
+}
+
+fn local_details(mut runtime: RuntimeInfo, root: &Path) -> RuntimeInfo {
+    runtime.app_location = std::env::current_exe()
+        .ok()
+        .map(|path| path.to_string_lossy().into());
+    runtime.data_directory = Some(root.to_string_lossy().into());
+    runtime
+}
+
 pub fn discover(root: &Path) -> RuntimeInfo {
     let managed = root.join("runtime/node").join(if cfg!(windows) {
         "node.exe"
     } else {
         "bin/node"
     });
-    if let Some(info) = inspect(&managed, true).filter(|r| r.major() >= 22) {
-        return info;
-    }
-    inspect(Path::new("node"), false)
+    let runtime = inspect(&managed, true)
         .filter(|r| r.major() >= 22)
-        .unwrap_or_default()
+        .or_else(|| inspect(Path::new("node"), false).filter(|r| r.major() >= 22))
+        .unwrap_or_else(|| machine_info(false));
+    local_details(runtime, root)
 }
 pub fn ensure(
     client: &Client,
@@ -88,7 +136,7 @@ pub fn ensure(
     // A newer system runtime can satisfy an upgraded manifest even when an
     // older managed runtime remains available for existing MCP revisions.
     if let Some(system) = inspect(Path::new("node"), false).filter(|r| r.major() >= minimum) {
-        return Ok(system);
+        return Ok(local_details(system, root));
     }
     if minimum > 24 {
         return Err(format!("This MCP requires Node {minimum}+. Install a compatible Node runtime and reopen the hub. The current MCP version is preserved."));
@@ -180,7 +228,7 @@ pub fn ensure(
         crate::install_jobs::check()?;
         fs::rename(&staged, &target)
             .map_err(|e| format!("Could not activate Node runtime: {e}"))?;
-        inspect(
+        let activated = inspect(
             &target.join(if cfg!(windows) {
                 "node.exe"
             } else {
@@ -188,7 +236,8 @@ pub fn ensure(
             }),
             true,
         )
-        .ok_or("Activated runtime is unavailable".into())
+        .ok_or("Activated runtime is unavailable")?;
+        Ok(local_details(activated, root))
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(&staged);
