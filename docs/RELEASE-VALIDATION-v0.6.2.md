@@ -83,3 +83,15 @@ required by Tauri's guarded close-request handler after the queue has drained.
 - SHA-256: `12a2f1752ce6209e977ed44132c943d7e27aa436fc5313aed2ea1fcd159d0180`.
 - The original production executable hash and all original production processes
   remained unchanged through validation. No installer was executed.
+
+## Public release verification
+
+Published: https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.6.2
+
+All seven uploaded asset sizes and SHA-256 digests matched the prepared files
+before publication. At 10:23 UTC on 2026-12-08, the stable updater endpoint
+returned version 0.6.2. Its public installer matched the local package and
+independently verified against the original production updater public key.
+
+The release tag points to `8e96179`, the package-verification commit. This
+appendix records postpublication checks; published assets were not replaced.
