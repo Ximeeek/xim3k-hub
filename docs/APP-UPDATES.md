@@ -1,7 +1,9 @@
 # Signed application updates
 
-The application updater starts with **v0.5.0**. v0.4.0 has no application
-updater and needs this one-time installer. MCP revision updates remain separate.
+The signed application updater was introduced in **v0.5.0**. Existing v0.4.0
+installations need that one-time installer to enter the signed release channel.
+The current published release is [v0.6.3](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.6.3).
+MCP revision updates remain a separate mechanism.
 
 ## User behavior
 
@@ -18,10 +20,11 @@ A newer stable Windows x64 release downloads in the background. The native Tauri
 updater must successfully verify its signature before **Restart and update** is
 offered. A download-finished event alone never counts as verified completion.
 
-Source commits on `main` do not themselves create an application update. If
-v0.5.0 is installed while v0.5.0 is the latest published release, **You have the
-latest published version** is the correct result even when newer source changes
-exist. A new signed release and its public `latest.json` must be published first.
+Source commits on `main` do not themselves create an application update. For
+example, if v0.5.0 is installed while v0.5.0 is the latest published release,
+**You have the latest published version** is the correct result even when newer
+source changes exist. A newer signed release and its public `latest.json` must
+be published first.
 
 Starting with v0.5.5, completed downloads persist in the hub's dedicated
 `app-update-cache` directory. Opening the app restores a verified candidate

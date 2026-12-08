@@ -6,7 +6,7 @@ The collection includes Underc0de, elhacker, bugbounty.forum, UnknownCheats, Red
 
 ## Download
 
-Download the [Windows x64 installer from GitHub Releases](https://github.com/Ximeeek/xim3k-hub/releases/latest). Install and open the desktop application, then choose the MCP servers to install. SHA-256 checksums accompany the release assets.
+The current release is [xim3k hub v0.6.3](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.6.3). Download the [latest Windows x64 installer](https://github.com/Ximeeek/xim3k-hub/releases/latest). Install and open the desktop application, then choose the MCP servers to install. SHA-256 checksums accompany the release assets.
 
 ## Development
 
@@ -91,16 +91,25 @@ Settings includes **Report a bug**. Choose the hub or a catalog MCP and describe
 the problem; the hub opens the corresponding GitHub issue draft for review and
 submission. It includes only the text entered in the form.
 
-- [Compatibility contract](docs/COMPATIBILITY.md)
-- [Adding and maintaining a compatible MCP](docs/ADDING-MCPS.md)
-- [Design references](docs/DESIGN.md)
-- [Validation evidence](docs/VALIDATION.md)
-- [GitHub publication and compatibility PRs](docs/PUBLICATION.md)
-- [AI client connection, backup and recovery](docs/AI-CLIENTS.md)
-- [AI client validation](docs/AI-CLIENT-VALIDATION.md)
-- [Client logo sources and presentation](docs/CLIENT-LOGOS.md)
-- [Privacy audit, corrections and remaining historical exposure](docs/PRIVACY-AUDIT.md)
-- [Motion standards and GitHub skill analysis](docs/MOTION-RESEARCH.md)
-- [v0.3.0 UX and lifecycle validation](docs/UX-VALIDATION.md)
+### Maintainer and integration guides
+
+- [MCP compatibility contract](docs/COMPATIBILITY.md)
+- [Adding and maintaining an MCP](docs/ADDING-MCPS.md)
+- [AI client connection and recovery](docs/AI-CLIENTS.md)
+- [Client refresh and restart behavior](docs/CLIENT-RESTARTS.md)
+- [Automatic MCP synchronization](docs/AUTOMATIC-CLIENT-SYNC.md)
+- [Workspace graph and saved connections](docs/WORKSPACE-CONNECTIONS.md)
+- [Live MCP activity and idle-session behavior](docs/MCP-LIVE-ACTIVITY.md)
+- [Safe client disconnection](docs/SAFE-CLIENT-DISCONNECT.md)
+- [Signed application updates](docs/APP-UPDATES.md)
+- [Privacy audit and remaining limits](docs/PRIVACY-AUDIT.md)
+
+### Research and release history
+
+- [Client refresh research and verdict](docs/research/AI-CLIENT-MCP-HOT-REFRESH-2026-12-08.md)
+- [Design and motion references](docs/DESIGN.md) · [motion research](docs/MOTION-RESEARCH.md)
+- [Current and historical publication record](docs/PUBLICATION.md)
+- [Latest detailed release validation (v0.6.2)](docs/RELEASE-VALIDATION-v0.6.2.md) and [all GitHub releases](https://github.com/Ximeeek/xim3k-hub/releases)
+- [Initial delivery validation](docs/VALIDATION.md) and [historical UX validation](docs/UX-VALIDATION.md)
 
 The application has no hosted account service or analytics. Downloads go directly to GitHub, the Node.js distribution service and the dependency registries used by the catalog. The MCPs continue to use the source transports documented in their own repositories.

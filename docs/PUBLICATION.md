@@ -1,4 +1,24 @@
-# GitHub publication
+# Selected GitHub publication milestones
+
+This page records selected release milestones and compatibility pull requests;
+it is not a complete changelog. See [all published releases](https://github.com/Ximeeek/xim3k-hub/releases)
+for the authoritative release list. Release-specific validation reports retain
+the checks and limits recorded at the time each version was prepared.
+
+## v0.6.3 — current Windows release
+
+[Release v0.6.3](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.6.3)
+was published on 2026-12-08 from tag commit `08bc3cdbb51b93d24bf46767e7cac28fd31c09a1`.
+It includes current-user installation support, improved AI-client setup and
+workspace feedback, client runtime tracking and guards for changes during active
+MCP work, plus a Windows build-path correction. The published installer is
+`xim3k-hub_0.6.3_x64-setup.exe` (3,651,857 bytes; GitHub SHA-256
+`c56574dcebe68aa1acb5aacffb8441c379454e28e653f7b1e576445755f7d067`).
+
+These package details were read from the public GitHub release metadata. This
+entry does not claim that the installer was executed or that a separate v0.6.3
+validation report exists. See the [v0.6.2 report](RELEASE-VALIDATION-v0.6.2.md)
+for the previous release's test evidence and limits.
 
 ## v0.5.1 — live MCP activity and discoverable application updates
 
@@ -20,8 +40,8 @@ adds ownership-safe complete client disconnection, stable Automatic/Manual panes
 hidden scrollbar chrome with accessible scrolling, a native 1100 × 760 minimum,
 ADP badges, native resting text rasterization, and signed app updates. Updates
 download automatically and wait for an explicit idle restart. The production
-installer and installed app are in the requested `Documents/realse/xim3k-hub`
-directory. Existing v0.4.0 users need this one-time installer.
+installer is the one-time entry into the signed release channel for existing
+v0.4.0 users.
 
 The code is split into `0cd71b7` (native disconnect/guards), `7601890` (setup and
 layout), and `d43b856` (signed updater/release tooling), followed by separate
@@ -100,7 +120,12 @@ Every PR adds four compatibility files: `xim3k-hub.json`, `HUB-COMPATIBILITY.md`
 | UnknownCheats | [#1](https://github.com/Ximeeek/unknowcheats-mcp/pull/1) | `91d332d34100e9e64fa54209699b0fd351e4574c` |
 | Reddit | [#1](https://github.com/Ximeeek/reddit-hacking-mcp/pull/1) | `997093f1e02195a3d0a32e3e8b2d6b6db847aadf` |
 
-The PRs are open for review; they have not been merged. Their Checks tabs report the contract matrix and existing project checks. The hub already supports the current `main` revisions through its explicit legacy recipes, so installation does not depend on merging the metadata PRs.
+At the last read-only GitHub check on 2026-12-08, these PRs remained open. The
+five repositories' current `main` branches already contain their manifests and
+compatibility guides; the hub reads a manifest when present and retains explicit
+legacy recipes for older revisions that do not have one. The PR status and the
+contents currently published on `main` are separate facts. Their Checks tabs
+report the contract matrix and existing project checks.
 
 The initial remote checks passed for Underc0de (9 jobs), elhacker (9), bugbounty.forum (8), and UnknownCheats (12). Reddit's four Hub contract jobs also passed, but its existing format gate reported the new validator and two audit documents. Formatting was corrected in follow-up commit `997093f1e02195a3d0a32e3e8b2d6b6db847aadf`; the scoped formatting check and a fresh local MCP discovery probe passed. GitHub runs the full matrix again for that commit.
 

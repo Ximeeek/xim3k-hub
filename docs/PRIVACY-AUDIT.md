@@ -60,7 +60,7 @@ Gitleaks reported **zero credential findings** in the original source history an
 
 Saved MCP environment settings use Windows account-scoped DPAPI in this supported Windows build. A synthetic token was absent from saved bytes and ordinary dashboard/diagnostic responses, while the explicit local settings command could still retrieve it for editing. Existing encrypted client-backup tests remain green. Secret form fields use password inputs; advanced environment values are also masked. Secrets are neither embedded into the hub-generated client launch entries nor included in the diagnostic allowlist.
 
-Source review found no hosted analytics, account service or automatic diagnostic upload. Hub update/download destinations are GitHub and Node.js; dependency installation also invokes the package registries declared by the MCP projects. The five MCP subprocesses are separate projects and inherit an execution environment: this audit is not a proof about every network action of their dependencies, future upstream changes or a compromised local process.
+Source review found no hosted analytics, account service or automatic diagnostic upload. Hub update/download destinations are GitHub and Node.js; dependency installation also invokes the package registries declared by the MCP projects. The five MCP subprocesses in the audited v0.2.2 build were separate projects and inherited an execution environment: this audit is not a proof about every network action of their dependencies, future upstream changes or a compromised local process.
 
 ## Verification
 

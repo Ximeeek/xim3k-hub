@@ -14,6 +14,7 @@ example.
 | `bugbounty-forum` | `Ximeeek/bugbounty-forum-mcp` | `node dist/cli.js serve` |
 | `unknowncheats`   | `Ximeeek/unknowcheats-mcp`    | `node dist/cli.js serve` |
 | `reddit`          | `Ximeeek/reddit-hacking-mcp`  | `node dist/bin.js`       |
+| `stackoverflow`    | `Ximeeek/stackoverflow-mcp`    | `node dist/server.js`    |
 
 Each repository carries `xim3k-hub.json` and `HUB-COMPATIBILITY.md`. The manifest version is independent of the package version. This permits a new package version, dependency change, tool addition, or launch-path change to reach the hub without embedding a new package recipe in the application, provided the manifest still follows the supported schema.
 
@@ -68,7 +69,7 @@ The hub resolves a branch to an exact commit, downloads that immutable revision,
 
 Mutable data lives outside revision folders: `UC_DATA_DIR`, `UNDERC0DE_DATA_DIR`, and `REDDIT_LOCAL_ARCHIVE_DB` are assigned durable locations. The launcher uses a durable working directory. Client configuration points to `xim3k-hub --mcp <stable-id>`; it does not embed a commit folder.
 
-When an older repository revision has no manifest, the hub can use the source's explicit built-in launch recipe. Stack Overflow has a distinct `dist/server.js` recipe without arguments and a ten-tool discovery threshold. A present but malformed or unsupported manifest is an error, never a reason to silently fall back. The six-source catalog includes Stack Overflow as **In development — May not work as expected**; admission checks establish installability and startup, not reliable access to every Stack Overflow page.
+When an older repository revision has no manifest, the hub can use the source's explicit built-in launch recipe. Stack Overflow has a distinct `dist/server.js` recipe without arguments and a ten-tool discovery threshold. A present but malformed or unsupported manifest is an error, never a reason to silently fall back. Stack Overflow is included in the current catalog as **In development — May not work as expected**; admission checks establish installability and startup, not reliable access to every Stack Overflow page.
 
 ## Compatibility boundary
 

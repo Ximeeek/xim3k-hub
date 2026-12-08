@@ -13,8 +13,12 @@ development — May not work as expected**. Its stable ID is `stackoverflow`,
 repository name is `stackoverflow-mcp`, and environment prefix is
 `STACKOVERFLOW_`. Its actual launch recipe is `dist/server.js` with no arguments;
 the examples below explain the general contract and do not replace its committed
-manifest. See [the admission record](STACKOVERFLOW-INTEGRATION.md). Installing a
-desktop release that predates this catalog addition will not expose the source.
+manifest. A desktop release that predates this catalog addition will not expose
+the source.
+The admitted server researches public Stack Overflow HTML and can use its
+documented local-helper profiles; it requires no Stack Overflow account, API key,
+or OpenAI token. Its current manifest, setup contract, and limits are recorded
+in the [admission record](STACKOVERFLOW-INTEGRATION.md) and the source repository.
 
 ## 1. Repository contract
 
@@ -66,14 +70,20 @@ This is a complete manifest for the example:
     "entrypoint": "dist/server.js",
     "args": [],
     "env": {
-      "STACKOVERFLOW_TIMEOUT_MS": "20000"
+      "STACKOVERFLOW_TRANSPORT": "auto",
+      "STACKOVERFLOW_TIMEOUT_MS": "20000",
+      "STACKOVERFLOW_OPERATION_TIMEOUT_MS": "120000"
     }
   },
   "health": {
-    "minimumTools": 2
+    "minimumTools": 10
   }
 }
 ```
+
+This example uses the admitted Stack Overflow ID and its current discovery
+threshold. Keep repository-specific launch defaults synchronized with that
+repository's committed manifest; do not copy unrelated server settings.
 
 The parser rejects unknown fields at every object level. Do not add comments,
 trailing commas, custom extension keys, or fields copied from another MCP host's
@@ -126,57 +136,12 @@ open the first-install configuration screen, test the keyless profile, test
 missing and synthetic required values, then verify that unrelated environment
 settings survive save, update, rollback and uninstall.
 
-For example, a future Stack Overflow integration could declare this complete
-setup file. The variables below are an example contract for that future MCP;
-implement and document them in the server before publishing this metadata.
-
-```json
-{
-  "schemaVersion": 1,
-  "title": "Choose your Stack Overflow access",
-  "description": "Public research needs no credential. The optional application key increases the upstream quota.",
-  "fields": [
-    {
-      "key": "STACKOVERFLOW_ACCESS_MODE",
-      "label": "Access mode",
-      "description": "Public access or an application key.",
-      "secret": false,
-      "placeholder": "public",
-      "options": [
-        { "value": "public", "label": "Public" },
-        { "value": "application", "label": "Application key" }
-      ]
-    },
-    {
-      "key": "STACKOVERFLOW_API_KEY",
-      "label": "Stack Apps application key",
-      "description": "A key issued for your Stack Apps application. This is not an OpenAI key or a Stack Exchange password.",
-      "secret": true,
-      "placeholder": "Your application key"
-    }
-  ],
-  "profiles": [
-    {
-      "id": "public",
-      "label": "Public research",
-      "description": "No credential is needed. Upstream anonymous quotas apply.",
-      "values": { "STACKOVERFLOW_ACCESS_MODE": "public" },
-      "clear": ["STACKOVERFLOW_API_KEY"],
-      "fields": [],
-      "required": []
-    },
-    {
-      "id": "application-key",
-      "label": "Application key",
-      "description": "Use your existing Stack Apps key for the higher application quota.",
-      "values": { "STACKOVERFLOW_ACCESS_MODE": "application" },
-      "clear": [],
-      "fields": ["STACKOVERFLOW_API_KEY"],
-      "required": ["STACKOVERFLOW_API_KEY"]
-    }
-  ]
-}
-```
+The admitted Stack Overflow repository is a live example of guided setup:
+[`xim3k-hub.setup.json`](https://github.com/Ximeeek/stackoverflow-mcp/blob/main/xim3k-hub.setup.json)
+offers automatic public research, an existing local helper, and HTTP-only
+profiles. None requires an account or API key. Use that file as a reference for
+the current schema; choose fields and profiles according to the new server's
+actual behavior.
 
 The first profile is the default for an empty configuration. `fields` is the
 complete list of configurable variables; each profile's `fields` chooses which
@@ -280,11 +245,14 @@ tests in the MCP repository.
 
 ## 4. Complete minimal Stack Overflow server example
 
-These files form a small read-only Node/TypeScript server. It exposes an offline
-status tool and a bounded public question lookup. It is an integration starting
-point, not a claim of a finished research suite or approved API access. Review
-current Stack Exchange API usage rules and attribution requirements before
-publishing. API backoff applies across both successful and failed responses.
+This self-contained sample is a read-only Node/TypeScript server using the Stack
+Exchange API. It demonstrates an offline status tool, bounded lookup, attribution,
+and quota handling; it is not the admitted Stack Overflow MCP implementation.
+The catalog integration uses public HTML and optional local-helper recovery, and
+does not require an API key. Review the current source and
+[admission record](STACKOVERFLOW-INTEGRATION.md) for its actual behavior. Review
+current Stack Exchange API usage rules before publishing a separate API-based
+server. API backoff applies across both successful and failed responses.
 
 Use this `package.json`:
 
@@ -482,44 +450,27 @@ Exchange API query or admission to the production hub was performed by that
 sample verification. The Node 22/24 CI matrix remains a requirement for a real
 new repository; one local check is not evidence for both runtimes.
 
-## 5. Register the source in the hub
+## 5. Register a new source in the hub
 
 A maintainer must review and update these integration points together. Merely
-updating the frontend preview does not authorize a backend download.
+updating the frontend preview does not authorize a backend download. Stack
+Overflow is already admitted; the following checklist applies to a new source.
 
-| Integration point | Required change for the example |
+| Integration point | Required change for a new source |
 | --- | --- |
-| `src-tauri/src/catalog.rs`, `catalog()` | Add `CatalogEntry` with ID `stackoverflow`, name `Stack Overflow`, repo `stackoverflow-mcp`, relevant description/tags, prefix `STACKOVERFLOW_`. The owner and tracked branch are currently fixed elsewhere; do not put a full URL in `repo`. |
-| `src-tauri/src/catalog.rs`, `config_fields()` | Add explicit fields for `STACKOVERFLOW_TIMEOUT_MS` and optional `STACKOVERFLOW_API_KEY`; mark the key secret. Do not fall through to the existing default BBF field. |
-| `src-tauri/src/catalog.rs`, `legacy_manifest()` | Check whether its default recipe would be appropriate. New source commits must carry the actual manifest. Do not claim the fallback launches `dist/server.js` unless the fallback is deliberately updated and tested. |
-| `src-tauri/src/health.rs`, `effective_env()` | Only needed for additional explicit durable-path injection. The launch cwd is already `data/stackoverflow`. A new `STACKOVERFLOW_DATA_DIR` will not be injected automatically just because the prefix is allowed. |
-| `src/model.ts` | Add the source to `CATALOG` for preview and ordering, to `envPrefix()` for frontend environment validation, and to the intended explicit `selectCatalog()` filter membership. Keep the frontend and backend prefixes identical. |
-| `src/App.tsx`, `sourceNotes` | Add accurate source detail copy and limitations for the new server. Remove fixed-count assumptions if any remain in onboarding, actions or test fixtures. |
-| `src/SourceLogo.tsx` and artwork | Add appropriate vector/high-resolution artwork and its provenance/license. Test card and enlarged detail sizes in both themes. Unknown IDs currently receive fallback presentation; they do not acquire a source logo automatically. |
-| Tests and scripts | Update explicit expected source lists in desktop/lifecycle/usage/privacy smoke fixtures and add new manifest/environment/launch assertions. Search for the old ID list and count assumptions instead of only appending a card. |
-| Documentation | Update the compatibility table, source-specific guide, privacy/transport requirements and relevant release notes. |
-
-The backend catalog entry would be:
-
-```rust
-CatalogEntry {
-    id: "stackoverflow",
-    name: "Stack Overflow",
-    repo: "stackoverflow-mcp",
-    description: "Read public technical questions with exact sources and attribution.",
-    tags: vec!["Technical research", "Questions", "Stack Overflow"],
-    prefix: "STACKOVERFLOW_",
-},
-```
-
-This snippet is an addition inside `catalog()`'s existing vector, not a standalone
-Rust file. The example optional key is user configuration; never commit its real
-value or place it in the public manifest. Add backend `ConfigField` entries in
-the existing tuple format and a matching frontend prefix mapping.
+| `src-tauri/src/catalog.rs`, `catalog()` | Add the stable ID, display name, repository name, description, tags, environment prefix and maturity. The owner and tracked branch are compiled separately; do not put a full URL in `repo`. |
+| `src-tauri/src/catalog.rs`, `legacy_manifest()` | Add a fallback only when older source revisions genuinely need one. New source commits must carry the actual manifest; test any fallback against its exact entrypoint and arguments. |
+| `src-tauri/src/catalog.rs`, `config_fields()` | Add only intentional pre-install settings or public defaults needed by the UI. Keep secret values out of defaults, and mark user credentials secret. Guided metadata should describe the source's real modes. |
+| `src-tauri/src/health.rs`, `effective_env()` | Add explicit handling only for a required durable-path override or other supported launch behavior. A prefix alone does not cause a custom variable to be injected. |
+| `src/model.ts` | Add the source to the preview catalog/order, frontend environment-prefix validation and intended explicit filter membership. Keep the frontend and backend IDs/prefixes identical. |
+| `src/App.tsx`, `sourceNotes` | Add accurate source details, setup guidance and limitations. Remove fixed-count assumptions in onboarding, actions and fixtures. |
+| `src/SourceLogo.tsx` and artwork | Add appropriate vector/high-resolution artwork and provenance/license. Check card and detail sizes in both themes. Unknown IDs receive fallback presentation until their artwork is added. |
+| Tests and scripts | Update explicit expected-source lists and add manifest, environment, launch and maturity assertions. Search for old ID lists and count assumptions instead of only appending a card. |
+| Documentation | Update the compatibility table, source guide, privacy/transport requirements and release notes. |
 
 Do not modify client config-format adapters for a normal new stdio source. The
 hub generates each server registration as its stable executable plus
-`--mcp stackoverflow`; AI clients must not receive `node_modules`, commit-folder
+`--mcp <stable-id>`; AI clients must not receive `node_modules`, commit-folder
 paths or source credentials. Automatic additions use each client's explicit
 enrollment, and config writes preserve unrelated entries. Reload requirements
 depend on the client/host; a process still running from the previous configuration
@@ -641,26 +592,24 @@ repository or download bundle.
 
 ## Repository maintenance note to copy
 
-Create `HUB-COMPATIBILITY.md` in the new MCP repository, adapting this concrete
-example only when the implementation changes:
+Create `HUB-COMPATIBILITY.md` in the new MCP repository. Replace the placeholders
+with that server's real contract; do not copy Stack Overflow credentials or
+transport claims into another integration:
 
 ```markdown
 # xim3k hub compatibility
 
-Stable ID: stackoverflow. Repository: Ximeeek/stackoverflow-mcp, tracked branch main.
-Manifest: xim3k-hub.json, schema 1. Runtime: Node 22+, npm with committed package-lock.json.
-Build: npm ci, then npm run build. Launch: node dist/server.js, no arguments, stdio only.
+Stable ID: <stable-id>. Repository: Ximeeek/<repository>, tracked branch main.
+Manifest: xim3k-hub.json, supported schema. Runtime and package manager: document exact requirements.
+Build: document the frozen install and build commands. Launch: document the entrypoint, arguments, and stdio contract.
 
-Startup and tools/list require no network, credentials, API key or browser.
+State whether startup and tools/list require network access or credentials.
 stdout is newline-delimited JSON-RPC only. Diagnostics use stderr without secrets.
-source_status is local. get_question accesses only the public Stack Exchange API
-when explicitly called; it retains source/author/license attribution and declares
-that answers/comments are not included. Tool calls honor returned API backoff.
+Document each tool's source, attribution, coverage, pagination and rate-limit behavior.
 
-Public defaults: STACKOVERFLOW_TIMEOUT_MS=20000.
-Optional secret: STACKOVERFLOW_API_KEY, set locally through the hub.
-The initial server persists no research data. Future caches must live in the
-durable data cwd or an explicitly validated external location, never beside dist/server.js.
+Document public defaults, optional credentials, and durable state. Keep mutable data
+in the hub's durable data cwd or an explicitly validated external location, never
+beside immutable built files.
 
 Keep the stable ID, existing tool contracts and environment names compatible.
 Regenerate and commit package-lock.json when dependencies change. Keep the previous
@@ -668,7 +617,7 @@ revision able to read any persistent state needed for rollback. Changes requirin
 a new runtime, required credential, destructive migration or manifest schema must
 be coordinated with the hub before publication.
 
-Verification: npm ci; npm run build; npm run test:health; independent source tests;
+Verification: frozen install; build; offline health/discovery; independent source tests;
 then isolated hub install/update/rollback/uninstall/reinstall and client-sync checks.
 Push compatible source updates to main; local edits and npm publication alone do
 not update hub users. Admission to the curated catalog needs a hub release first.

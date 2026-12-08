@@ -6,7 +6,7 @@ Date: 2026-12-07. Target: Windows x64, Tauri 2, MSVC, WebView2. Project: the rep
 
 ## Delivered behavior
 
-The application contains exactly the five public MCP repositories owned by Ximeeek. It installs immutable GitHub commits, provisions Node if required, installs frozen npm or pinned pnpm dependencies, builds the package, and checks MCP initialization and tool discovery before activation. Candidate servers are checked again from their final path after staging. Configurations use a stable `--mcp <id>` command.
+At that initial v0.1.0 delivery, the application contained five public MCP repositories owned by Ximeeek. It installed immutable GitHub commits, provisioned Node if required, installed frozen npm or pinned pnpm dependencies, built each package, and checked MCP initialization and tool discovery before activation. Candidate servers were checked again from their final path after staging. Configurations used a stable `--mcp <id>` command.
 
 Automatic checks run on application startup and every 30 minutes while the application remains open. Automatic activation is enabled by default and can be disabled in Settings. Rollback excludes the rejected commit from automatic reinstallation; a manual update can explicitly retry it. Unused old versions are pruned while preserving the active revision, the previous revision, and versions held by running MCP processes.
 

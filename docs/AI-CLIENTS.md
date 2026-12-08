@@ -1,4 +1,4 @@
-# AI client connections — v0.2.0
+# AI client connections
 
 Research and validation date: 2026-12-07. Supported build: Windows x64.
 
@@ -56,7 +56,10 @@ The hub serializes its own connection operations, checks original bytes immediat
 
 This integration targets known native local user configurations. It cannot infer arbitrary executable flags, private account suffixes, portable editor data directories, every custom profile or remote SSH/WSL/cloud host. An executable found on PATH may be a shim; discovery labels it as a candidate and does not execute it for a version probe. Detection is bounded and cannot prove every installation on a machine. Remote and Linux-hosted clients need a launcher/runtime valid on that host, not a pasted Windows executable path. Continue's documented workspace YAML can be added manually in a selected workspace; the hub does not guess a workspace or rewrite global YAML.
 
-The first release's MCP launch/update behavior remains the same. No five-source MCP repository runtime changes were needed for this feature.
+This client-connection feature did not modify the original five MCP repository
+runtimes. Those five-source references describe the initial v0.2.0 integration;
+the current catalog and source-specific launch contracts are in
+[COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Developer verification
 
