@@ -123,6 +123,92 @@ open the first-install configuration screen, test the keyless profile, test
 missing and synthetic required values, then verify that unrelated environment
 settings survive save, update, rollback and uninstall.
 
+For example, a future Stack Overflow integration could declare this complete
+setup file. The variables below are an example contract for that future MCP;
+implement and document them in the server before publishing this metadata.
+
+```json
+{
+  "schemaVersion": 1,
+  "title": "Choose your Stack Overflow access",
+  "description": "Public research needs no credential. The optional application key increases the upstream quota.",
+  "fields": [
+    {
+      "key": "STACKOVERFLOW_ACCESS_MODE",
+      "label": "Access mode",
+      "description": "Public access or an application key.",
+      "secret": false,
+      "placeholder": "public",
+      "options": [
+        { "value": "public", "label": "Public" },
+        { "value": "application", "label": "Application key" }
+      ]
+    },
+    {
+      "key": "STACKOVERFLOW_API_KEY",
+      "label": "Stack Apps application key",
+      "description": "A key issued for your Stack Apps application. This is not an OpenAI key or a Stack Exchange password.",
+      "secret": true,
+      "placeholder": "Your application key"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "public",
+      "label": "Public research",
+      "description": "No credential is needed. Upstream anonymous quotas apply.",
+      "values": { "STACKOVERFLOW_ACCESS_MODE": "public" },
+      "clear": ["STACKOVERFLOW_API_KEY"],
+      "fields": [],
+      "required": []
+    },
+    {
+      "id": "application-key",
+      "label": "Application key",
+      "description": "Use your existing Stack Apps key for the higher application quota.",
+      "values": { "STACKOVERFLOW_ACCESS_MODE": "application" },
+      "clear": [],
+      "fields": ["STACKOVERFLOW_API_KEY"],
+      "required": ["STACKOVERFLOW_API_KEY"]
+    }
+  ]
+}
+```
+
+The first profile is the default for an empty configuration. `fields` is the
+complete list of configurable variables; each profile's `fields` chooses which
+inputs to show. `values` sets public constants and `clear` removes incompatible
+credentials when changing modes. Other saved variables are preserved. Missing
+`clear`, `required`, and field `options` default to empty lists. Mark credentials
+with `secret: true`; the UI masks their input. The example placeholder is a
+hint only and is never saved as a credential.
+
+The file limit is 64 KiB, with at most 30 fields and 8 profiles. Titles/labels
+are limited to 120 UTF-8 bytes, the top-level description to 2,000, field and
+profile descriptions to 1,000, and placeholders to 160. Profile IDs contain
+lowercase ASCII letters, digits or hyphens and have a 64-byte limit. Options
+have unique values, at most 20 entries per field, with value/label limits of
+160/120 bytes. Public profile values are limited to 1,000 bytes. Unknown JSON
+properties are rejected at every level. Runtime validation in
+`src-tauri/src/setup.rs` is authoritative.
+
+For a server with no keyless research mode, keep MCP `initialize` and
+`tools/list` credential-free, declare the credential as required in every
+profile, and return a clear setup error from research tools until it is saved.
+Installation validates startup before presenting the first-install form; it
+cannot run an interactive login during health checks. The current contract
+supports local text/secret values and choices. It does not automate browser
+OAuth consent, issue accounts, refresh a manually entered token, install a
+solver service, or verify upstream access while displaying the form. Document
+those prerequisites and token renewal in the source repository.
+
+Existing installations can open **MCP details → Configuration** at any time.
+The form is prompted automatically only after a first installation. Updating
+an existing MCP does not overwrite saved values or silently select a new mode.
+An older revision without setup metadata keeps the built-in fields; Reddit
+also has bundled guided metadata for older compatible revisions. Invalid
+present metadata fails installation instead of silently using a fallback.
+
 The manifest file itself is limited to 128 KiB. A missing manifest invokes the
 hub's legacy recipe; an invalid, unsupported or mismatched manifest fails the
 installation. New sources must always commit their manifest rather than rely on
