@@ -31,6 +31,17 @@ pub fn cancel() -> Result<(), String> {
     Ok(())
 }
 
+pub fn require_prepared() -> Result<(), String> {
+    if GATE
+        .read()
+        .map_err(|_| "Application update lock failed.")?
+        .is_none()
+    {
+        return Err("Prepare the application update before opening its installer.".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,10 +53,13 @@ mod tests {
         drop(active);
         assert!(prepare(|| Err("A session is active".into())).is_err());
         assert!(operation().is_ok());
+        assert!(require_prepared().is_err());
         prepare(|| Ok(Vec::new())).unwrap();
+        assert!(require_prepared().is_ok());
         assert!(operation().is_err());
         assert!(prepare(|| Ok(Vec::new())).is_err());
         cancel().unwrap();
+        assert!(require_prepared().is_err());
         assert!(operation().is_ok());
     }
 }

@@ -12,6 +12,7 @@ mod mcp_usage;
 mod runtime;
 mod secrets;
 mod setup;
+mod update_cache;
 
 use manager::{Dashboard, Manager, Preferences};
 use serde::Serialize;
@@ -53,6 +54,51 @@ async fn prepare_app_update(manager: tauri::State<'_, Manager>) -> Result<(), St
 #[tauri::command]
 fn cancel_app_update() -> Result<(), String> {
     app_updates::cancel()
+}
+#[tauri::command]
+async fn restore_app_update(
+    webview: tauri::Webview,
+    manager: tauri::State<'_, Manager>,
+) -> Result<Option<update_cache::Metadata>, String> {
+    let root = manager.root.clone();
+    tauri::async_runtime::spawn_blocking(move || update_cache::restore(webview, root))
+        .await
+        .map_err(|_| "The saved application update could not be restored.".to_string())?
+}
+#[tauri::command]
+async fn check_app_update(
+    webview: tauri::Webview,
+    manager: tauri::State<'_, Manager>,
+) -> Result<Option<update_cache::Metadata>, String> {
+    let root = manager.root.clone();
+    tauri::async_runtime::spawn_blocking(move || update_cache::check(webview, root))
+        .await
+        .map_err(|_| "The application update could not be checked.".to_string())?
+}
+#[tauri::command]
+async fn download_app_update(
+    webview: tauri::Webview,
+    manager: tauri::State<'_, Manager>,
+    rid: u32,
+    on_event: tauri::ipc::Channel<update_cache::DownloadEvent>,
+) -> Result<(), String> {
+    let root = manager.root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        update_cache::download(webview, root, rid, on_event)
+    })
+    .await
+    .map_err(|_| "The application update could not be saved.".to_string())?
+}
+#[tauri::command]
+async fn install_app_update(
+    webview: tauri::Webview,
+    manager: tauri::State<'_, Manager>,
+    rid: u32,
+) -> Result<(), String> {
+    let root = manager.root.clone();
+    tauri::async_runtime::spawn_blocking(move || update_cache::install(webview, root, rid))
+        .await
+        .map_err(|_| "The application installer could not start.".to_string())?
 }
 #[tauri::command]
 async fn refresh_catalog(manager: tauri::State<'_, Manager>) -> Result<Dashboard, String> {
@@ -227,6 +273,10 @@ pub fn run() {
             get_mcp_usage,
             prepare_app_update,
             cancel_app_update,
+            restore_app_update,
+            check_app_update,
+            download_app_update,
+            install_app_update,
             get_dashboard,
             refresh_catalog,
             install_mcp,

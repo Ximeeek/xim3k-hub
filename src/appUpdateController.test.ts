@@ -10,7 +10,7 @@ function deferred<T>() {
 }
 function fixture(automatic = true) {
   const candidate = { version: "0.6.0", download: vi.fn(async () => {}), install: vi.fn(async () => {}), close: vi.fn(async () => {}) } satisfies AppUpdatePackage;
-  const adapter: UpdateAdapter = { check: vi.fn(async () => candidate), prepare: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
+  const adapter: UpdateAdapter = { restore: vi.fn(async () => null), check: vi.fn(async () => candidate), prepare: vi.fn(async () => {}), cancel: vi.fn(async () => {}),
     restart: vi.fn(async () => {}), saveAutomatic: vi.fn(), now: () => 1234 };
   const controller = new AppUpdateController(adapter, automatic);
   return { candidate, adapter, controller };
@@ -49,8 +49,7 @@ describe("signed application update lifecycle", () => {
       await wait.promise;
     }) as typeof candidate.download;
     const run = controller.check();
-    await Promise.resolve();
-    expect(controller.snapshot()).toMatchObject({ phase: "verifying", progress: null });
+    await vi.waitFor(() => expect(controller.snapshot()).toMatchObject({ phase: "verifying", progress: null }));
     expect(adapter.prepare).not.toHaveBeenCalled();
     wait.resolve(); await run;
     expect(controller.snapshot()).toMatchObject({ phase: "ready", progress: 100 });
@@ -86,6 +85,7 @@ describe("signed application update lifecycle", () => {
     const wait = deferred<AppUpdatePackage | null>();
     adapter.check = vi.fn(() => wait.promise);
     const run = controller.check();
+    await vi.waitFor(() => expect(adapter.check).toHaveBeenCalled());
     controller.setAutomatic(false);
     wait.resolve(candidate); await run;
     expect(candidate.close).toHaveBeenCalled();
@@ -123,7 +123,45 @@ describe("signed application update lifecycle", () => {
     const run = controller.install(false);
     await controller.install(false);
     expect(adapter.prepare).toHaveBeenCalledTimes(1);
+    expect(controller.snapshot().phase).toBe("preparing");
     wait.resolve(); await run;
     expect(candidate.install).toHaveBeenCalledTimes(1);
+  });
+  it("restores a verified download offline with automatic checks disabled", async () => {
+    const { adapter, candidate, controller } = fixture(false);
+    adapter.restore = vi.fn(async () => ({ ...candidate, cached: true }));
+    await Promise.all([controller.restore(), controller.restore(), controller.check(true)]);
+    expect(adapter.restore).toHaveBeenCalledTimes(1);
+    expect(adapter.check).not.toHaveBeenCalled();
+    expect(candidate.download).not.toHaveBeenCalled();
+    expect(controller.snapshot()).toMatchObject({ phase: "ready", version: "0.6.0", progress: 100 });
+    await controller.install(false);
+    expect(candidate.install).toHaveBeenCalledTimes(1);
+  });
+  it("does not download a candidate another hub window has already cached", async () => {
+    const { adapter, candidate, controller } = fixture();
+    adapter.check = vi.fn(async () => ({ ...candidate, cached: true }));
+    await controller.check(true);
+    expect(candidate.download).not.toHaveBeenCalled();
+    expect(controller.snapshot().phase).toBe("ready");
+  });
+  it("permits a fresh check after local cache restoration fails", async () => {
+    const { adapter, controller } = fixture();
+    vi.mocked(adapter.restore).mockRejectedValueOnce(new Error("private cache path"));
+    await controller.check(true);
+    expect(controller.snapshot()).toMatchObject({ phase: "ready", error: null });
+  });
+  it("releases an invalid cached candidate and permits redownload without restarting", async () => {
+    const { adapter, candidate, controller } = fixture();
+    await controller.check(true);
+    candidate.install.mockRejectedValueOnce("APP_UPDATE_CACHE_INVALID");
+    await controller.install(false);
+    expect(controller.snapshot()).toMatchObject({ phase: "error", version: null });
+    expect(candidate.close).toHaveBeenCalledTimes(1);
+    expect(adapter.cancel).toHaveBeenCalledTimes(1);
+    expect(adapter.restart).not.toHaveBeenCalled();
+    await controller.check(true);
+    expect(candidate.download).toHaveBeenCalledTimes(2);
+    expect(controller.snapshot().phase).toBe("ready");
   });
 });
