@@ -47,7 +47,8 @@
         "languages": [
           "English"
         ],
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "template": "nsis/installer.nsi"
       }
     },
     "createUpdaterArtifacts": true
