@@ -22,6 +22,7 @@ Commit these files at the repository root:
 | `package.json` | A nonempty `version` shorter than 100 characters and a working `build` script. Use SemVer for maintenance. |
 | `package-lock.json` or `pnpm-lock.yaml` | The committed lockfile matching the selected package manager and current package manifest. |
 | `xim3k-hub.json` | The exact supported manifest schema described below. |
+| `xim3k-hub.setup.json` (optional) | Guided setup profiles for optional credentials or connection modes. Validated separately; never contains real secrets. |
 | `HUB-COMPATIBILITY.md` | The repository's maintenance contract: stable ID, launch command, environment, durable data, offline startup, update/rollback compatibility, and verification commands. |
 | Source and build configuration | Everything needed by a clean checkout to produce the declared `dist/*.js` entrypoint. |
 | License and source documentation | Dependencies, optional browsers/services, API permissions, source attribution and operational limits. |
@@ -97,6 +98,30 @@ hub displays. The following constraints are enforced by
 general environment escape hatch for new servers. A new source can choose its
 own prefixed transport variable, but the hub-managed launch must use stdio.
 Manifest environment values are public defaults, never secrets.
+
+### Optional guided setup
+
+Use `xim3k-hub.setup.json` when a source has a useful no-credential mode plus
+optional upstream authentication, or when a user must choose one of several
+safe launch modes. The file is parsed before activation and its fields are
+returned to the desktop UI. Keep it small, deterministic and free of network
+calls. The hub stores entered values encrypted for the local Windows account;
+the source receives them only as environment variables for a new MCP process.
+
+Profile `values` are public mode switches only. A profile's `required` keys
+must be listed in `fields`; `clear` cannot overlap `values` or editable fields.
+Secret fields cannot have a public `options` list. The validator rejects loader
+keys, unknown fields, duplicate IDs, control characters, oversized values and
+credential-like public defaults. The profile must explain the account or
+service that issued a credential and whether it is read-only, expires or is
+required only for a specific upstream route. Do not request an OpenAI token
+unless the MCP actually calls an OpenAI service and documents that dependency.
+
+When the source has a new guided mode, add its setup metadata and source docs in
+the same commit. Run the validator, install the commit in an isolated hub home,
+open the first-install configuration screen, test the keyless profile, test
+missing and synthetic required values, then verify that unrelated environment
+settings survive save, update, rollback and uninstall.
 
 The manifest file itself is limited to 128 KiB. A missing manifest invokes the
 hub's legacy recipe; an invalid, unsupported or mismatched manifest fails the

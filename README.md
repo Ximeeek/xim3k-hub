@@ -52,7 +52,7 @@ Its evidence is written to `artifacts/desktop-smoke.json`. It performs MCP disco
 1. Choose **Install** on a source card, or **Install all** for the current collection filter. Different MCPs install concurrently; each card and the transfer panel show its own stage. Shared runtime provisioning is coordinated without serializing the remaining downloads. The hub downloads the exact GitHub commit, installs frozen dependencies and builds the server.
 2. The server must pass MCP initialization and tool discovery before it becomes active.
 3. Open **AI clients**, then choose **Connect** beside a detected client. The hub adds missing installed servers, saves a backup, and leaves existing settings and colliding server names intact. You can connect before installing any MCP: this enables automatic additions without changing the client's configuration until a server is installed. A source card's Connect action limits the initial connection to that MCP.
-4. Add optional source settings through the server's configuration panel. Browser sessions and optional source services retain their original setup requirements.
+4. If a source declares guided setup metadata, the hub opens its configuration panel after the first install. Choose the documented profile, enter only the requested local values, and save. Secrets are encrypted in the hub's local data store and are passed only to new MCP sessions. A source may offer a keyless mode as well as optional OAuth or service credentials; the hub never invents an OpenAI key or asks for a client password unless the source contract explicitly declares it.
 
 Client configuration uses the hub's stable `--mcp <id>` launcher. Future MCP updates change the active revision without requiring a new path in every client. Restart a client connection when you want it to use a newly activated revision; an already running MCP process keeps its original revision.
 
@@ -86,4 +86,4 @@ The hub application has a separate signed updater, available in **Updates** and 
 - [Motion standards and GitHub skill analysis](docs/MOTION-RESEARCH.md)
 - [v0.3.0 UX and lifecycle validation](docs/UX-VALIDATION.md)
 
-The application has no hosted account service or analytics. Downloads go directly to GitHub, the Node.js distribution service and the dependency registries used by the five projects. The MCPs continue to use the source transports documented in their own repositories.
+The application has no hosted account service or analytics. Downloads go directly to GitHub, the Node.js distribution service and the dependency registries used by the catalog. The MCPs continue to use the source transports documented in their own repositories.

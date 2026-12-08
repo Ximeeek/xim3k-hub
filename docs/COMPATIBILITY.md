@@ -38,6 +38,30 @@ Each repository carries `xim3k-hub.json` and `HUB-COMPATIBILITY.md`. The manifes
 
 For pnpm packages, `packageManagerVersion` pins the package manager. Launch environment defaults may be declared using `launch.env`. Runtime secrets are local user settings, never repository metadata.
 
+## Guided setup metadata
+
+An MCP that has optional credentials or mutually exclusive connection modes may
+commit a second file named `xim3k-hub.setup.json`. This file is presentation and
+validation metadata; it does not change the schema-1 launch contract. The hub
+validates the file before activation, shows its profiles after a first install,
+and writes selected values through the same encrypted local configuration store.
+
+The file is deliberately separate from `xim3k-hub.json` so a source can add a
+new optional field without changing the startup contract. Every field must use
+the compiled environment prefix. A profile can set public mode values, clear
+other fields, expose a bounded list of editable fields, and require a secret.
+Never put a token, password, client secret, API key or private default in this
+file. Do not label an unrelated credential as an OpenAI token. Explain whether
+the server has a keyless mode, which upstream account owns a credential, what
+the credential unlocks, expiry behavior and any restart requirement.
+
+The current Reddit integration uses this contract for three profiles: archive
+research without credentials, live Reddit with an existing bearer token, and
+live Reddit with an approved application client ID and secret. Reddit's own
+OAuth values are `REDDIT_*`; no OpenAI key is involved. The hub does not perform
+an authenticated probe while displaying the form and never copies these values
+into an AI client's config file.
+
 ## Activation rules
 
 The hub resolves a branch to an exact commit, downloads that immutable revision, checks the manifest, installs locked dependencies, builds the package and performs an MCP `initialize` / `notifications/initialized` / `tools/list` exchange. Only a candidate that passes these checks can replace the active pointer. A previous working revision is retained for rollback. An MCP process already launched from a revision continues to use that revision.
