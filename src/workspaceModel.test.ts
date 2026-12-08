@@ -48,4 +48,11 @@ describe("workspace graph", () => {
       "client:cursor": { x: "12", y: 0 }, "__proto__": { x: 0, y: 0 },
     }))).toEqual({ "mcp:reddit": { x: 17, y: -25 } });
   });
+  it("can fit both extremes of the allowed layout at a small canvas size", () => {
+    const viewport = fitGraph(500, 340, graphBounds([{ x: -10000, y: -10000 }, { x: 10000, y: 10000 }]));
+    expect(viewport.x - 10000 * viewport.scale).toBeGreaterThanOrEqual(0);
+    expect(viewport.y - 10000 * viewport.scale).toBeGreaterThanOrEqual(0);
+    expect(viewport.x + 10216 * viewport.scale).toBeLessThanOrEqual(500);
+    expect(viewport.y + 10068 * viewport.scale).toBeLessThanOrEqual(340);
+  });
 });

@@ -67,11 +67,11 @@ export function graphLayout(sourceCount: number, clientCount: number) {
   return { width, height, sources: points(sourceCount, 60), clients: points(clientCount, width - NODE_WIDTH - 60) };
 }
 export function fitGraph(width: number, height: number, graph: { width: number; height: number; x?: number; y?: number }): GraphViewport {
-  const scale = Math.max(0.02, Math.min(1.25, (width - 30) / graph.width, (height - 28) / graph.height));
+  const scale = Math.max(0.01, Math.min(1.25, (width - 30) / graph.width, (height - 28) / graph.height));
   return { scale, x: (width - graph.width * scale) / 2 - (graph.x || 0) * scale, y: (height - graph.height * scale) / 2 - (graph.y || 0) * scale };
 }
 export function zoomGraph(current: GraphViewport, scale: number, anchor: GraphPoint): GraphViewport {
-  const next = Math.max(0.02, Math.min(1.8, scale));
+  const next = Math.max(0.01, Math.min(1.8, scale));
   return { scale: next,
     x: anchor.x - (anchor.x - current.x) * next / current.scale,
     y: anchor.y - (anchor.y - current.y) * next / current.scale };
