@@ -23,14 +23,53 @@ v0.5.0 is installed while v0.5.0 is the latest published release, **You have the
 latest published version** is the correct result even when newer source changes
 exist. A new signed release and its public `latest.json` must be published first.
 
+Starting with v0.5.5, completed downloads persist in the hub's dedicated
+`app-update-cache` directory. Opening the app restores a verified candidate
+without network access, including when automatic checks are disabled. One
+payload and its receipt are retained, rather than a new file for each check.
+The native verifier checks the signature and signed version again on restore
+and install, using the current application's key, target, and installation path.
+The cache is removed when that version is installed or its data fails validation;
+interrupted atomic writes are cleaned up on the next cache access. An interrupted
+network download stays in memory and never becomes a ready or partial disk file.
+The payload limit is 128 MiB and metadata limit is 256 KiB. No arbitrary operating
+system temporary directories or other applications' installers are deleted.
+
+Earlier versions kept downloaded bytes only in a native WebView resource. Exiting
+lost those bytes and required another download. Download alone did not extract
+or write a Tauri installer to disk; repeated downloads do not by themselves prove
+that multiple installers accumulated. Installer extraction is a later operation.
+
 Installation requires an explicit restart. It refuses active hub operations,
-configuration writes, and MCP sessions using the hub's usage locks. Close the
-corresponding AI sessions first; the updater does not kill them to make progress.
+configuration writes, unfinished MCP requests, and unmonitored legacy processes.
+Before installation, the updater freezes request/startup gates across all MCPs,
+preflights all sessions, then asks demonstrably idle hub-owned relays to retire
+their own child jobs. It waits up to four seconds for their revision leases.
+Current and retained revisions are included, even after client configuration was
+removed. AI clients themselves are never terminated to make progress. An active
+call or unknown legacy process refuses the update before any idle retirement.
+Idle frames arriving during a refused preflight can resume after the gate opens.
+
+Disconnecting an AI client edits only verified hub-owned configuration entries;
+it does not unload the client's existing processes or stop pending requests.
+Configuration removals now record a pending reload for running client generations,
+just as additions do. Restart/reload that client to unload its cached configuration.
+This reload notice does not turn an idle connection into an active tool call.
 The native installer restarts the hub after applying an update. Network,
 signature, and installer-start errors remain retryable and retain the current
 application. The updater never edits AI configuration documents or removes MCP
 packages. Do not claim that an installation completed merely because its process
 was launched; subsequent startup supplies the installed-version evidence.
+
+The UI distinguishes preparation from installer launch and reserves status,
+progress, feedback, action, and hint space in both update panels. Repeated
+preflight refusals retain the verified candidate. A missing/corrupted candidate
+instead exposes **Check app updates** again, without requiring a hub restart.
+
+The fix runs after installing v0.5.5. An already running older hub retains its
+old gate and memory-only download behavior. If that gate is blocked, close the
+AI client holding the cached MCP process after finishing its work, or use the
+signed v0.5.5 installer once. MCP packages do not need to be uninstalled.
 
 ## Trust and keys
 

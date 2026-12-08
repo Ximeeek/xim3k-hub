@@ -1,6 +1,6 @@
 {
   "name": "xim3k-hub",
-  "version": "0.5.4",
+  "version": "0.5.5",
   "private": true,
   "type": "module",
   "scripts": {
@@ -27,6 +27,8 @@
     "test:client-restart-ui": "node scripts/client-restart-ui-smoke.mjs",
     "test:install-cancel-ui": "node scripts/install-cancellation-ui-smoke.mjs",
     "test:startup-ui": "node scripts/startup-ui-smoke.mjs",
+    "test:app-updates-ui": "node scripts/app-update-visibility-smoke.mjs",
+    "test:app-update-runtime": "node scripts/app-update-runtime-smoke.mjs",
     "test:client-enrollment-ui": "node scripts/client-enrollment-ui-smoke.mjs",
     "test:mcp-setup-ui": "node scripts/mcp-setup-ui-smoke.mjs"
   },
