@@ -88,7 +88,7 @@ fn machine_info(managed: bool) -> RuntimeInfo {
         PathBuf::from("/")
     };
     let drive_root = if cfg!(windows) {
-        system_drive.join("\\")
+        PathBuf::from(format!("{}\\", system_drive.display()))
     } else {
         system_drive.clone()
     };
