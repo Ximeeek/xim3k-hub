@@ -64,7 +64,8 @@ validation uses actual GitHub bytes and the production verification key. Tests
 never execute an installer, restart a real AI client, edit personal client
 configuration, or replace/launch the user's production installation.
 
-This version cannot change code already running inside v0.5.2. Its first upgrade
+This version cannot change code already running inside older hubs, including
+v0.5.2 and v0.5.4. Their first upgrade
 may require closing an idle AI client manually or running the signed installer
 once. Uninstalling MCP packages is unnecessary. Verified-cache persistence applies
 to downloads made by v0.5.5 and later, not bytes lost by an older process exit.
@@ -72,3 +73,27 @@ to downloads made by v0.5.5 and later, not bytes lost by an older process exit.
 Signed updater artifacts are not Authenticode signatures. The existing updater
 public key and endpoint remain unchanged. Public release verification is recorded
 after publication; installer launch alone is never claimed as successful updating.
+
+## Public release verification
+
+Published release: https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.5.5
+
+The public stable endpoint returned v0.5.5 on 2026-12-08 at 07:31:59 UTC.
+All seven uploaded asset sizes and GitHub SHA-256 digests matched the local
+prepared files. The public installer matched the prepared bytes and passed
+independent signature verification against the original updater key.
+The opt-in native integration test was repeated against the newly published
+v0.5.5: 3,568,920 actual downloaded bytes passed native signed-version verification
+and three network-disabled cache reopens, retaining one payload. No installer ran.
+
+- Source tag: `dd90a428cc16ef89326c53a89094f81511a79231`.
+- Installer: `xim3k-hub_0.5.5_x64-setup.exe`, 3,568,920 bytes.
+- SHA-256: `719eba6fca0ffdeb740368b9782178c9ba07448ff1965de72f5f37686ce771a1`.
+- The installed production executable inspected during this work was v0.5.4,
+  already running before this task's checks. Its timestamp precedes this work;
+  its hash remained `07e4ea4f3b321f8b97786278ebec46afcac66d89cdf19decd529f6e9e8bed80d`.
+  It was not replaced, launched, or restarted by this work. Earlier handoff notes
+  identifying that current copy as v0.5.2 were stale.
+
+Actual application installation/relaunch remains a user action. Public fetch,
+signature verification, and cache reopen checks do not claim it was installed.
