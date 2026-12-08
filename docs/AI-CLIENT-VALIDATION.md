@@ -15,7 +15,7 @@ Date: 2026-12-07. Host/build: Windows x64, MSVC, Tauri 2/WebView2.
 | Existing native catalog/export/settings regressions | 7 checks passed, no page errors | `artifacts/webview-smoke.json` |
 | Real personal-client discovery | 7 configuration destinations detected; read-only scan | Native AI clients screenshot |
 
-The packaged-executable integration and new UI checks use the hub's existing five real installed MCP records and exact stable launch commands. MCP source tools were not executed as part of these connection tests. No new anticheat or security research functionality was added.
+At v0.2.0, the packaged-executable integration and new UI checks used the hub's original five installed MCP records and their stable launch commands. MCP source tools were not executed as part of these connection tests. No new anticheat or security research functionality was added.
 
 All Connect/Undo writes in integration tests are confined to dedicated client homes under `.test-data`. Real personal-client files were inspected only by detection. The screenshot showing seven detected configurations comes from that real read-only scan; the connection and Undo screenshots come from isolated test configurations. The native UI lane attaches only to a deliberately launched packaged application at `http://tauri.localhost/` using a loopback debugging port and its own WebView2 profile. Debugging flags are not shipped in Tauri configuration.
 

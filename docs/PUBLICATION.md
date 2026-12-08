@@ -20,6 +20,15 @@ entry does not claim that the installer was executed or that a separate v0.6.3
 validation report exists. See the [v0.6.2 report](RELEASE-VALIDATION-v0.6.2.md)
 for the previous release's test evidence and limits.
 
+## v0.5.4 — guided setup and automatic client enrollment
+
+[Release v0.5.4](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.5.4)
+added source-declared setup profiles and allowed users to enroll an AI-client
+destination before installing an MCP. Later installations could then be added
+automatically. The release also included updated source artwork, a startup
+recovery screen, and a GitHub link to the hub project. Its detailed validation
+record is [RELEASE-VALIDATION-v0.5.4.md](RELEASE-VALIDATION-v0.5.4.md).
+
 ## v0.5.1 — live MCP activity and discoverable application updates
 
 [Release v0.5.1](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.5.1)

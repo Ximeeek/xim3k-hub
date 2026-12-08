@@ -1,6 +1,6 @@
 # Delivery and validation
 
-This file records the initial v0.1.0 delivery. For the current v0.2.0 AI-client detection and one-click connection checks, see [AI-CLIENT-VALIDATION.md](AI-CLIENT-VALIDATION.md).
+This file records the initial v0.1.0 delivery. For the v0.2.0 AI-client detection and one-click connection checks, see [AI-CLIENT-VALIDATION.md](AI-CLIENT-VALIDATION.md); both reports are historical evidence.
 
 Date: 2026-12-07. Target: Windows x64, Tauri 2, MSVC, WebView2. Project: the repository root.
 

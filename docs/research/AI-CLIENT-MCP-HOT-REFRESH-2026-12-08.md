@@ -1,7 +1,7 @@
 # AI-client MCP refresh research and verdict
 
 Date: 2026-12-08  
-Repository baseline: Xim3k Hub 0.6.2  
+Research baseline: Xim3k Hub 0.6.2; the resulting refresh-policy UI and runtime were integrated in 0.6.3
 Purpose: determine which supported clients can discover changed MCP definitions without restarting the full AI application, test those claims against shipped/source behavior, and make the hub show a conservative client-specific next step.
 
 ## Executive verdict

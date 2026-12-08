@@ -6,7 +6,7 @@ SVG geometry comes from the product's public site or the attributed MIT-licensed
 
 ## Presentation
 
-SVGs are transparent monochrome masks, with their original vector paths retained. Unrelated favicon backgrounds, wordmarks, filters and excess padding were removed where necessary. Tile colors, optical sizing and spacing match the hub's cream, charcoal and muted accent palette. Gemini uses a restrained gradient through the original mask. Raster files are scaled within their tiles without changing the source image bytes.
+SVGs are transparent monochrome masks, with their original vector paths retained. Unrelated favicon backgrounds, wordmarks, filters and excess padding were removed where necessary. Tile colors, optical sizing and spacing work with both the hub's near-black and light-paper themes, using muted product accents. Gemini uses a restrained gradient through the original mask. Raster files are scaled within their tiles without changing the source image bytes.
 
 These are product identifiers, not hub branding or an endorsement. The upstream artwork and trademarks remain attributable to their respective owners. No affiliation or additional trademark rights are claimed.
 

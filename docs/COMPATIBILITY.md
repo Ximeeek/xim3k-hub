@@ -4,8 +4,8 @@ The current curated catalog manages these GitHub repositories on their `main`
 branches. The collection can grow through a reviewed catalog change and a new
 hub release; repositories are not discovered merely by adding a manifest.
 For the full authoring and admission workflow, see
-[Adding and maintaining an MCP](ADDING-MCPS.md), including a complete Stack Overflow
-example.
+[Adding and maintaining an MCP](ADDING-MCPS.md), including the current Stack
+Overflow admission reference.
 
 | Stable ID         | Repository                    | Initial launch           |
 | ----------------- | ----------------------------- | ------------------------ |

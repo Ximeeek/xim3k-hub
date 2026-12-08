@@ -1,10 +1,12 @@
 # AI client connections
 
-Research and validation date: 2026-12-07. Supported build: Windows x64.
+Configuration-write validation: 2026-12-07. Supported packaged build: Windows x64.
+The destination table describes the hub's implemented targets; point-in-time
+vendor research and MCP refresh behavior are recorded separately below.
 
 ## Connection behavior
 
-Open **AI clients** or an installed MCP's **Connect to your AI** action. The hub inspects known configuration locations, immediate extension directories, and executable candidates on PATH. Detection never executes a client. An existing configuration directory or file is evidence, not proof that its application is currently installed or running; **Details** displays the evidence and the exact destination.
+Open **AI clients** or an installed MCP's **Connect to your AI** action. The hub inspects known configuration locations, immediate extension directories, and executable candidates on PATH. Detection never executes a client. An existing configuration directory or file is evidence, not proof that its application is currently installed or running. **Details** shows the evidence; local account paths stay hidden by default and can be explicitly revealed for manual setup.
 
 Choose **Connect** for one detected destination. The default scope includes all installed hub MCPs; the source-card action includes only its source. The backend resolves the destination from an allowlisted registry rather than accepting a renderer-supplied filesystem path. A client with a shared configuration has one destination and multiple surface badges. This avoids adding the same MCP repeatedly for its CLI, IDE and desktop variants.
 

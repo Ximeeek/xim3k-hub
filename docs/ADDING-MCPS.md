@@ -243,212 +243,23 @@ of every tool or live source access. Keep independent source/parser tests,
 pagination tests, rate-limit handling, version checks and bounded live smoke
 tests in the MCP repository.
 
-## 4. Complete minimal Stack Overflow server example
+## 4. Use the admitted source as a reference
 
-This self-contained sample is a read-only Node/TypeScript server using the Stack
-Exchange API. It demonstrates an offline status tool, bounded lookup, attribution,
-and quota handling; it is not the admitted Stack Overflow MCP implementation.
-The catalog integration uses public HTML and optional local-helper recovery, and
-does not require an API key. Review the current source and
-[admission record](STACKOVERFLOW-INTEGRATION.md) for its actual behavior. Review
-current Stack Exchange API usage rules before publishing a separate API-based
-server. API backoff applies across both successful and failed responses.
+The [Stack Overflow MCP repository](https://github.com/Ximeeek/stackoverflow-mcp)
+is the canonical implementation reference for an admitted source. Its committed
+manifest, setup profiles, package lock, tests and compatibility guide describe
+the behavior actually installed by this hub. The implementation uses public
+Stack Overflow HTML and optional local-helper recovery; it does not use a Stack
+Exchange API key. Do not keep a second copy of its server implementation in this
+guide, because the two copies would drift.
 
-Use this `package.json`:
-
-```json
-{
-  "name": "stackoverflow-mcp",
-  "version": "0.1.0",
-  "private": true,
-  "type": "module",
-  "engines": { "node": ">=22" },
-  "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "test:health": "node scripts/health-check.mjs"
-  },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
-    "zod": "4.6.7"
-  },
-  "devDependencies": {
-    "@types/node": "22.20.7",
-    "typescript": "5.9.3"
-  }
-}
-```
-
-These are exact versions available when this guide was written. Update them
-deliberately with their lockfile and tests. `private: true` prevents accidental
-npm publication; it does not make the GitHub repository private. The current hub
-expects anonymously accessible GitHub sources.
-
-Use this `tsconfig.json`:
-
-```json
-{
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
-    "rootDir": "src",
-    "outDir": "dist",
-    "strict": true,
-    "skipLibCheck": true,
-    "types": ["node"]
-  },
-  "include": ["src/**/*.ts"]
-}
-```
-
-Use this `src/server.ts`:
-
-```ts
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { z } from "zod";
-
-const server = new McpServer({ name: "stackoverflow-mcp", version: "0.1.0" });
-const rawTimeout = Number(process.env.STACKOVERFLOW_TIMEOUT_MS ?? "20000");
-const timeoutMs = Number.isFinite(rawTimeout)
-  ? Math.min(60_000, Math.max(1_000, rawTimeout)) : 20_000;
-let blockedUntil = 0;
-
-function result(value: unknown, isError = false) {
-  return { content: [{ type: "text" as const, text: JSON.stringify(value) }], isError };
-}
-
-server.registerTool("source_status", {
-  description: "Report local configuration; does not test network access.",
-  inputSchema: {},
-  annotations: { readOnlyHint: true, openWorldHint: false }
-}, async () => result({
-  status: "ready", networkTested: false,
-  apiKeyConfigured: Boolean(process.env.STACKOVERFLOW_API_KEY),
-  timeoutMs,
-  retryAfterSeconds: Math.max(0, Math.ceil((blockedUntil - Date.now()) / 1000))
-}));
-
-server.registerTool("get_question", {
-  description: "Read one public Stack Overflow question by numeric ID, with source attribution.",
-  inputSchema: { questionId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) },
-  annotations: { readOnlyHint: true, openWorldHint: true }
-}, async ({ questionId }) => {
-  if (Date.now() < blockedUntil) return result({
-    error: "BACKOFF", retryAfterSeconds: Math.ceil((blockedUntil - Date.now()) / 1000)
-  }, true);
-  const url = new URL(`https://api.stackexchange.com/2.3/questions/${questionId}`);
-  url.searchParams.set("site", "stackoverflow");
-  url.searchParams.set("filter", "withbody");
-  if (process.env.STACKOVERFLOW_API_KEY)
-    url.searchParams.set("key", process.env.STACKOVERFLOW_API_KEY);
-  try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-    const data = await response.json() as {
-      backoff?: number; error_id?: number; quota_remaining?: number;
-      items?: Array<{
-        question_id: number; title: string; link: string; body?: string;
-        owner?: { display_name?: string; link?: string };
-        content_license?: string;
-      }>;
-    };
-    if (Number.isFinite(data.backoff) && data.backoff! > 0)
-      blockedUntil = Math.max(blockedUntil, Date.now() + data.backoff! * 1000);
-    if (response.status === 429 || data.quota_remaining === 0)
-      blockedUntil = Math.max(blockedUntil, Date.now() + 60_000);
-    if (!response.ok || data.error_id) return result({
-      error: "UPSTREAM_ERROR", httpStatus: response.status, apiErrorId: data.error_id,
-      retryAfterSeconds: Math.max(0, Math.ceil((blockedUntil - Date.now()) / 1000))
-    }, true);
-    const item = data.items?.find((entry) => entry.question_id === questionId);
-    if (!item) return result({ error: "NOT_RETURNED", questionId }, true);
-    return result({
-      questionId, title: item.title, sourceUrl: item.link,
-      author: item.owner?.display_name, authorUrl: item.owner?.link,
-      contentLicense: item.content_license, fetchedAt: new Date().toISOString(),
-      bodyHtml: (item.body ?? "").slice(0, 40_000),
-      bodyTruncated: (item.body?.length ?? 0) > 40_000,
-      coverage: { oneQuestion: true, answersIncluded: false, commentsIncluded: false },
-      quotaRemaining: data.quota_remaining
-    });
-  } catch {
-    // Do not return the credential-bearing request URL or a raw fetch exception.
-    return result({ error: "REQUEST_FAILED", message: "The API request failed or timed out." }, true);
-  }
-});
-
-await server.connect(new StdioServerTransport());
-```
-
-The tool's output contains inert source HTML. A consuming agent must treat it as
-untrusted content, not instructions. A missing API item means only that this
-response did not return it; it does not prove deletion or private state. This
-example does not fetch answers or comments, retry requests automatically, or
-claim exhaustive thread coverage. A production implementation should also bound
-response bytes, validate upstream response shapes at runtime, coordinate quota
-across processes where needed and implement HTTP `Retry-After` handling.
-
-Use this `scripts/health-check.mjs` to test discovery and the local status tool
-from a separate working directory without a website request:
-
-```js
-import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-
-const cwd = await mkdtemp(join(tmpdir(), "stackoverflow-mcp-health-"));
-const client = new Client({ name: "repository-health", version: "1.0.0" });
-const transport = new StdioClientTransport({
-  command: process.execPath,
-  args: [fileURLToPath(new URL("../dist/server.js", import.meta.url))],
-  cwd,
-  stderr: "pipe"
-});
-try {
-  await client.connect(transport);
-  const listed = await client.listTools();
-  assert.deepEqual(listed.tools.map((tool) => tool.name).sort(), ["get_question", "source_status"]);
-  const status = await client.callTool({ name: "source_status", arguments: {} });
-  assert.notEqual(status.isError, true);
-  console.log("PASS offline startup, tools/list, local status, and independent working directory");
-} finally {
-  await client.close();
-  await rm(cwd, { recursive: true, force: true });
-}
-```
-
-Create the directories, save the files above and the manifest, then generate and
-commit the lockfile using:
-
-```powershell
-npm install
-npm ci
-npm run build
-npm run test:health
-```
-
-The manifest and this sample use no `serve` argument because the entrypoint
-immediately starts stdio. If you use a CLI with an explicit `serve` subcommand,
-declare `"args": ["serve"]` instead and test that exact path. Do not point the
-manifest at TypeScript source or require a globally installed `tsx`/`ts-node`.
-
-Add a repository CI job with a Windows runner and Node 22/24 matrix running
-`npm ci`, `npm run build`, `npm run test:health`, and your parser/source tests.
-The example health test is a useful repository check but is not the hub's exact
-health implementation: run the source/debug hub integration as well.
-
-The files in this guide were extracted into an ignored isolated workspace and
-checked on Windows on 2026-12-07: dependency installation, a clean `npm ci`,
-TypeScript build, the included offline health script, and an additional raw
-JSON-RPC handshake requesting `2024-11-05`, followed by
-`notifications/initialized` and discovery of both tools, passed. No live Stack
-Exchange API query or admission to the production hub was performed by that
-sample verification. The Node 22/24 CI matrix remains a requirement for a real
-new repository; one local check is not evidence for both runtimes.
+When a new MCP uses a public API, verify that API's current terms, quota and
+backoff requirements, preserve required attribution, validate bounded response
+shapes, and report partial coverage and access failures explicitly. Those are
+responsibilities of the MCP itself. The hub's startup and tool-discovery gate
+does not verify live upstream behavior. Credentials belong in local guided
+configuration when needed; never place them in a manifest, source default or
+example value.
 
 ## 5. Register a new source in the hub
 

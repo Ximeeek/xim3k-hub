@@ -94,7 +94,7 @@ submission. It includes only the text entered in the form.
 ### Maintainer and integration guides
 
 - [MCP compatibility contract](docs/COMPATIBILITY.md)
-- [Adding and maintaining an MCP](docs/ADDING-MCPS.md)
+- [Adding and maintaining an MCP](docs/ADDING-MCPS.md), including the current Stack Overflow admission reference
 - [AI client connection and recovery](docs/AI-CLIENTS.md)
 - [Client refresh and restart behavior](docs/CLIENT-RESTARTS.md)
 - [Automatic MCP synchronization](docs/AUTOMATIC-CLIENT-SYNC.md)
