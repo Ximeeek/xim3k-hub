@@ -503,7 +503,7 @@ export default function App() {
             icon={RefreshCw}
             label="Updates"
             active={page === "updates"}
-            count={(updates.length + (appUpdates.state.version && ["downloading", "verifying", "ready", "installing"].includes(appUpdates.state.phase) ? 1 : 0)) || undefined}
+            count={(updates.length + (appUpdates.state.version && ["downloading", "verifying", "ready", "preparing", "installing"].includes(appUpdates.state.phase) ? 1 : 0)) || undefined}
             accent
             onClick={() => navigate("updates")}
           />
