@@ -11,6 +11,7 @@ mod manager;
 mod mcp_usage;
 mod runtime;
 mod secrets;
+mod setup;
 
 use manager::{Dashboard, Manager, Preferences};
 use serde::Serialize;
@@ -107,6 +108,16 @@ async fn save_mcp_config(
 ) -> Result<Dashboard, String> {
     let manager = manager.inner().clone();
     blocking(move || manager.save_config(&id, env)).await
+}
+#[tauri::command(rename_all = "camelCase")]
+async fn save_mcp_setup(
+    id: String,
+    profile_id: String,
+    env: BTreeMap<String, String>,
+    manager: tauri::State<'_, Manager>,
+) -> Result<Dashboard, String> {
+    let manager = manager.inner().clone();
+    blocking(move || manager.save_setup(&id, &profile_id, env)).await
 }
 #[tauri::command]
 async fn get_mcp_config(
@@ -225,6 +236,7 @@ pub fn run() {
             uninstall_mcp,
             set_preferences,
             save_mcp_config,
+            save_mcp_setup,
             get_mcp_config,
             get_client_config,
             detect_ai_clients,

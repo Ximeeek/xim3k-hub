@@ -5,6 +5,23 @@ export interface ConfigField {
   secret?: boolean;
   placeholder?: string;
   defaultValue?: string;
+  options?: { value: string; label: string }[];
+}
+export interface SetupProfile {
+  id: string;
+  label: string;
+  description: string;
+  values: Record<string, string>;
+  clear?: string[];
+  fields: string[];
+  required?: string[];
+}
+export interface SetupSpec {
+  schemaVersion: number;
+  title: string;
+  description: string;
+  fields: ConfigField[];
+  profiles: SetupProfile[];
 }
 export interface McpView {
   id: string;
@@ -22,6 +39,7 @@ export interface McpView {
   installedAt?: string | null;
   toolCount?: number | null;
   configFields: ConfigField[];
+  setup?: SetupSpec | null;
   error?: string | null;
   previousCommit?: string | null;
   canRollback?: boolean;

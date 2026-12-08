@@ -52,6 +52,8 @@ pub struct Revision {
     pub node_path: String,
     pub source_sha256: String,
     pub manifest: Manifest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<crate::setup::SetupSpec>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Installation {
@@ -125,6 +127,7 @@ pub struct McpView {
     pub previous_commit: Option<String>,
     pub can_rollback: bool,
     pub config_fields: Vec<ConfigField>,
+    pub setup: Option<crate::setup::SetupSpec>,
     pub error: Option<String>,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -305,7 +308,7 @@ impl Manager {
         let state = self.read_state()?;
         let catalog=catalog::catalog().into_iter().map(|e|{
             let installed=state.installed.get(e.id);let current=installed.map(|i|&i.current);let latest=state.latest.get(e.id);let previous=installed.and_then(|i|i.previous.as_ref());
-            McpView{id:e.id.into(),name:e.name.into(),repository:format!("https://github.com/Ximeeek/{}",e.repo),description:e.description.into(),category:"hacking-mcp".into(),tags:e.tags.iter().map(|s|s.to_string()).collect(),transport:"stdio".into(),installed:current.is_some(),installed_version:current.map(|r|r.version.clone()),installed_commit:current.map(|r|r.commit.clone()),latest_commit:latest.map(|r|r.commit.clone()),update_available:matches!((current,latest),(Some(a),Some(b))if a.commit!=b.commit),installed_at:current.map(|r|r.installed_at),tool_count:current.map(|r|r.tool_count),previous_commit:previous.map(|r|r.commit.clone()),can_rollback:previous.is_some(),config_fields:catalog::config_fields(&e),error:state.errors.get(e.id).cloned()}
+            McpView{id:e.id.into(),name:e.name.into(),repository:format!("https://github.com/Ximeeek/{}",e.repo),description:e.description.into(),category:"hacking-mcp".into(),tags:e.tags.iter().map(|s|s.to_string()).collect(),transport:"stdio".into(),installed:current.is_some(),installed_version:current.map(|r|r.version.clone()),installed_commit:current.map(|r|r.commit.clone()),latest_commit:latest.map(|r|r.commit.clone()),update_available:matches!((current,latest),(Some(a),Some(b))if a.commit!=b.commit),installed_at:current.map(|r|r.installed_at),tool_count:current.map(|r|r.tool_count),previous_commit:previous.map(|r|r.commit.clone()),can_rollback:previous.is_some(),config_fields:current.and_then(|r|r.setup.as_ref()).map(|s|s.fields.clone()).or_else(||crate::setup::legacy(&e).map(|s|s.fields)).unwrap_or_else(||catalog::config_fields(&e)),setup:current.and_then(|r|r.setup.clone()).or_else(||crate::setup::legacy(&e)),error:state.errors.get(e.id).cloned()}
         }).collect();
         Ok(Dashboard {
             catalog,
@@ -481,6 +484,24 @@ impl Manager {
             return Err("MCP environment configuration exceeds its size limit.".into());
         }
         crate::secrets::decode(&bytes)
+    }
+    pub fn save_setup(
+        &self,
+        id: &str,
+        profile_id: &str,
+        env: BTreeMap<String, String>,
+    ) -> Result<Dashboard, String> {
+        let entry = catalog::entry(id)?;
+        let state = self.read_state()?;
+        let spec = state
+            .installed
+            .get(id)
+            .and_then(|r| r.current.setup.clone())
+            .or_else(|| crate::setup::legacy(&entry))
+            .ok_or("This MCP has no guided setup.")?;
+        crate::setup::validate(&spec, &entry)?;
+        crate::setup::validate_profile(&spec, profile_id, &env)?;
+        self.save_config(id, env)
     }
     pub fn save_config(
         &self,
@@ -778,6 +799,21 @@ impl Manager {
                 catalog::legacy_manifest(e)
             };
             catalog::validate_manifest(&manifest, e)?;
+            let setup_path = stage.join("xim3k-hub.setup.json");
+            let setup = if setup_path.exists() {
+                let bytes = fs::read(&setup_path).map_err(|_| "Cannot read MCP setup metadata.")?;
+                if bytes.len() > 64 * 1024 {
+                    return Err("MCP setup metadata exceeds 64 KiB.".into());
+                }
+                let spec =
+                    serde_json::from_slice::<crate::setup::SetupSpec>(&bytes).map_err(|_| {
+                        "Invalid xim3k-hub.setup.json. Check the repository setup contract."
+                    })?;
+                crate::setup::validate(&spec, e)?;
+                Some(spec)
+            } else {
+                crate::setup::legacy(e)
+            };
             let package: Value = serde_json::from_slice(
                 &fs::read(stage.join("package.json"))
                     .map_err(|_| "Repository is missing package.json.")?,
@@ -878,6 +914,7 @@ impl Manager {
                 node_path: runtime.node()?.to_string_lossy().into(),
                 source_sha256,
                 manifest,
+                setup,
             };
             let destination = packages.join(&remote.commit);
             if destination.exists() {
@@ -1441,6 +1478,7 @@ pub fn open_external(url: &str) -> Result<(), String> {
     let allowed = catalog::catalog()
         .iter()
         .any(|e| url == format!("https://github.com/Ximeeek/{}", e.repo))
+        || url == "https://github.com/Ximeeek/xim3k-hub"
         || url == "https://github.com/Ximeeek";
     if !allowed {
         return Err("Only verified catalog GitHub pages can be opened from the hub.".into());
@@ -1472,6 +1510,7 @@ mod tests {
             node_path: "node".into(),
             source_sha256: "0".repeat(64),
             manifest: catalog::legacy_manifest(&catalog::entry(id).unwrap()),
+            setup: None,
         }
     }
 
@@ -2076,6 +2115,7 @@ mod tests {
             node_path: "node".into(),
             source_sha256: "b".repeat(64),
             manifest: catalog::legacy_manifest(&e),
+            setup: None,
         };
         let mut s = State::default();
         s.installed.insert(
@@ -2111,6 +2151,7 @@ mod tests {
             node_path: "node".into(),
             source_sha256: "0".repeat(64),
             manifest: catalog::legacy_manifest(&entry),
+            setup: None,
         };
         let install = Installation {
             current,
@@ -2183,6 +2224,7 @@ mod tests {
             node_path: "node".into(),
             source_sha256: "0".repeat(64),
             manifest: catalog::legacy_manifest(&entry),
+            setup: None,
         };
         let current = revision('a');
         let previous = revision('b');

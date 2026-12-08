@@ -44,7 +44,8 @@ pub struct HealthSpec {
     pub minimum_tools: usize,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigField {
     pub key: String,
@@ -52,6 +53,14 @@ pub struct ConfigField {
     pub description: String,
     pub secret: bool,
     pub placeholder: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<ConfigOption>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfigOption {
+    pub value: String,
+    pub label: String,
 }
 #[derive(Clone)]
 pub struct CatalogEntry {
@@ -289,15 +298,47 @@ pub fn config_fields(e: &CatalogEntry) -> Vec<ConfigField> {
     };
     definitions
         .into_iter()
-        .map(
-            |(key, label, description, secret, placeholder)| ConfigField {
+        .map(|(key, label, description, secret, placeholder)| {
+            let options = match key {
+                "REDDIT_AUTH_MODE" => vec![
+                    ConfigOption {
+                        value: "auto".into(),
+                        label: "Automatic".into(),
+                    },
+                    ConfigOption {
+                        value: "authenticated".into(),
+                        label: "Require Reddit OAuth".into(),
+                    },
+                ],
+                "REDDIT_SEARCH_BACKEND" => vec![
+                    ConfigOption {
+                        value: "auto".into(),
+                        label: "Automatic".into(),
+                    },
+                    ConfigOption {
+                        value: "reddit".into(),
+                        label: "Live Reddit".into(),
+                    },
+                    ConfigOption {
+                        value: "arctic".into(),
+                        label: "Arctic Shift archive".into(),
+                    },
+                    ConfigOption {
+                        value: "local".into(),
+                        label: "Existing local index".into(),
+                    },
+                ],
+                _ => Vec::new(),
+            };
+            ConfigField {
                 key: key.into(),
                 label: label.into(),
                 description: description.into(),
                 secret,
                 placeholder: placeholder.into(),
-            },
-        )
+                options,
+            }
+        })
         .collect()
 }
 

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "title": "Choose how Reddit connects",
+  "description": "Archive research works without a token. Live Reddit search needs your own approved Reddit OAuth access. OpenAI keys, ChatGPT tokens, Reddit passwords and browser cookies do not belong here.",
+  "fields": [
+    { "key": "REDDIT_AUTH_MODE", "label": "Authentication mode", "description": "auto uses Reddit OAuth when configured and keyless access otherwise.", "secret": false, "placeholder": "auto", "options": [{ "value": "auto", "label": "Automatic" }, { "value": "authenticated", "label": "Require Reddit OAuth" }] },
+    { "key": "REDDIT_SEARCH_BACKEND", "label": "Search backend", "description": "Live Reddit requires OAuth; archives can lag and are not exhaustive.", "secret": false, "placeholder": "auto", "options": [{ "value": "auto", "label": "Automatic" }, { "value": "reddit", "label": "Live Reddit" }, { "value": "arctic", "label": "Arctic Shift archive" }, { "value": "local", "label": "Existing local index" }] },
+    { "key": "REDDIT_ACCESS_TOKEN", "label": "Reddit OAuth access token", "description": "An existing Reddit bearer token with read access. Replace it when it expires; the hub does not refresh it.", "secret": true, "placeholder": "Your Reddit OAuth token" },
+    { "key": "REDDIT_CLIENT_ID", "label": "Reddit application client ID", "description": "Client ID of your existing approved Reddit application.", "secret": false, "placeholder": "Approved application client ID" },
+    { "key": "REDDIT_CLIENT_SECRET", "label": "Reddit application client secret", "description": "The matching Reddit application secret. The MCP handles its token exchange.", "secret": true, "placeholder": "Approved application client secret" }
+  ],
+  "profiles": [
+    { "id": "archive", "label": "Archive research", "description": "No credentials needed. Searches bounded third-party archives; data may lag Reddit.", "values": { "REDDIT_AUTH_MODE": "auto", "REDDIT_SEARCH_BACKEND": "arctic" }, "clear": ["REDDIT_ACCESS_TOKEN", "REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET"], "fields": [], "required": [] },
+    { "id": "oauth-token", "label": "Live Reddit · access token", "description": "Use your existing Reddit OAuth bearer token. Live search returns Reddit access errors directly.", "values": { "REDDIT_AUTH_MODE": "auto", "REDDIT_SEARCH_BACKEND": "reddit" }, "clear": ["REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET"], "fields": ["REDDIT_ACCESS_TOKEN"], "required": ["REDDIT_ACCESS_TOKEN"] },
+    { "id": "oauth-app", "label": "Live Reddit · approved application", "description": "Use an approved Reddit application's client ID and secret. API access must already be granted by Reddit.", "values": { "REDDIT_AUTH_MODE": "auto", "REDDIT_SEARCH_BACKEND": "reddit" }, "clear": ["REDDIT_ACCESS_TOKEN"], "fields": ["REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET"], "required": ["REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET"] }
+  ]
+}

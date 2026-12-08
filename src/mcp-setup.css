@@ -1,0 +1,8 @@
+.mcp-setup-intro { display: grid; gap: 12px; padding: 16px; margin-bottom: 16px; background: var(--surface-soft); border: 1px solid var(--border); border-radius: 12px; }
+.mcp-setup-intro h3 { font-size: 15px; font-weight: 600; }
+.mcp-setup-intro p { font-size: 12px; line-height: 1.65; color: var(--text-secondary); }
+.mcp-setup-intro .hub-select-trigger { width: 100%; }
+.mcp-setup-mode { animation: setup-mode-in 180ms ease-out; }
+.config-fields .hub-select-trigger { width: 100%; }
+@keyframes setup-mode-in { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+:root[data-motion="reduced"] .mcp-setup-mode { animation: none; }

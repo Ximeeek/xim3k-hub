@@ -59,6 +59,9 @@ import { AppearanceSettings } from "./AppearanceSettings";
 import type { AppearanceProps } from "./AppearanceSettings";
 import { ProgressBar } from "./ProgressBar";
 import { SourceLogo } from "./SourceLogo";
+import { Select } from "./Select";
+import { applySetupProfile, selectedSetupProfile, setupError } from "./setupModel";
+import "./mcp-setup.css";
 import { AppUpdateNotice, AppUpdateScheduler, AppUpdateSettings, useAppUpdates } from "./AppUpdates";
 import type { AppUpdates } from "./AppUpdates";
 import { APP_VERSION } from "./version";
@@ -225,6 +228,8 @@ export default function App() {
     null,
   );
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [setupQueue, setSetupQueue] = useState<string[]>([]);
+  const [detailsTab, setDetailsTab] = useState<"overview" | "configure">("overview");
   const [modal, setModal] = useState<"connect" | "guide" | null>(null);
   const [connectId, setConnectId] = useState<string | undefined>();
   const [confirm, setConfirm] = useState<{
@@ -349,6 +354,7 @@ export default function App() {
     if (isBusy(dashboard, id) || !beginOperation(activeOperations.current, id))
       return;
     connectionWarnings.current.delete(id);
+    const wasInstalled = dashboard.catalog.find((item) => item.id === id)?.installed ?? false;
     setOperations((p) => ({ ...p, [id]: action }));
     setProgress((p) => ({
       ...p,
@@ -367,6 +373,13 @@ export default function App() {
         [id]: { id, stage: "confirmed", message: "Operation completed", percent: 100 },
       }));
       await getDashboard();
+      if (action === "install_mcp" && !wasInstalled) {
+        const installedMcp = result.catalog.find((item) => item.id === id);
+        if (installedMcp?.setup) {
+          if (selectedId === id) setDetailsTab("configure");
+          else setSetupQueue((queue) => queue.includes(id) ? queue : [...queue, id]);
+        }
+      }
       notify(
         action === "install_mcp"
           ? syncProblem
@@ -434,6 +447,12 @@ export default function App() {
     setConnectId(id);
     setModal("connect");
   };
+  useEffect(() => {
+    if (selectedId || modal || !setupQueue.length) return;
+    setDetailsTab("configure");
+    setSelectedId(setupQueue[0]);
+    setSetupQueue((queue) => queue.slice(1));
+  }, [selectedId, modal, setupQueue]);
   const primaryAction = (m: McpView) =>
     void operate(m.installed ? "update_mcp" : "install_mcp", m.id);
 
@@ -568,7 +587,7 @@ export default function App() {
             <span className="top-divider" />
             <button
               className="github-link"
-              onClick={() => void external("https://github.com/Ximeeek")}
+              onClick={() => void external("https://github.com/Ximeeek/xim3k-hub")}
             >
               <Github size={15} />
               <span>GitHub</span>
@@ -824,7 +843,10 @@ export default function App() {
                         busy={busy(m.id)}
                         progress={toolProgress(m.id)}
                         action={operations[m.id]}
-                        onDetail={() => setSelectedId(m.id)}
+                        onDetail={() => {
+                          setDetailsTab("overview");
+                          setSelectedId(m.id);
+                        }}
                         onInstall={() => primaryAction(m)}
                         onConnect={() => connect(m.id)}
                         onUninstall={() =>
@@ -1002,10 +1024,12 @@ export default function App() {
       )}
       {selected && (
         <Details
+          key={selected.id}
           mcp={selected}
           usage={mcpUsage}
           busy={busy(selected.id)}
           onClose={() => setSelectedId(null)}
+          initialTab={detailsTab}
           onAction={() => primaryAction(selected)}
           onConnect={() => connect(selected.id)}
           onExternal={external}
@@ -1292,6 +1316,7 @@ function Details({
   onConfirm,
   onSaved,
   notify,
+  initialTab = "overview",
 }: {
   mcp: McpView;
   usage: McpUsageSnapshot;
@@ -1303,11 +1328,14 @@ function Details({
   onConfirm: (action: "uninstall_mcp" | "rollback_mcp") => void;
   onSaved: (d: Dashboard) => void;
   notify: (text: string, error?: boolean) => void;
+  initialTab?: "overview" | "configure";
 }) {
-  const [tab, setTab] = useState<"overview" | "configure">("overview");
+  const [tab, setTab] = useState<"overview" | "configure">(initialTab);
   const [env, setEnv] = useState<Record<string, string>>({});
   const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [profileId, setProfileId] = useState("custom");
+  const [configError, setConfigError] = useState("");
   const [customOpen, setCustomOpen] = useState(false);
   const [customKey, setCustomKey] = useState("");
   const [customValue, setCustomValue] = useState("");
@@ -1334,27 +1362,40 @@ function Details({
     setCustomKey("");
     setCustomValue("");
   };
-  const readConfig = async () => {
-    setTab("configure");
-    if (loaded || !native) return;
-    try {
-      setEnv(
-        await invoke<Record<string, string>>("get_mcp_config", { id: m.id }),
-      );
-      setLoaded(true);
-    } catch (e) {
-      notify(errorText(e), true);
-    }
-  };
+  useEffect(() => {
+    if (initialTab === "configure") setTab("configure");
+  }, [initialTab]);
+  useEffect(() => {
+    if (tab !== "configure" || loaded) return;
+    let active = true;
+    const load = async () => {
+      try {
+        const saved = native ? await invoke<Record<string, string>>("get_mcp_config", { id: m.id }) : {};
+        if (!active) return;
+        const selected = m.setup ? selectedSetupProfile(m.setup, saved) : "custom";
+        const profile = m.setup?.profiles.find((item) => item.id === selected);
+        setEnv(!Object.keys(saved).length && profile ? applySetupProfile(saved, profile) : saved);
+        setProfileId(selected);
+        setLoaded(true);
+      } catch (error) { if (active) setConfigError(errorText(error)); }
+    };
+    void load();
+    return () => { active = false; };
+  }, [tab, loaded, m.id, m.setup]);
+  const readConfig = () => setTab("configure");
   const save = async () => {
     if (!native) {
       notify("Configuration is saved in the desktop app.");
       return;
     }
+    const validation = m.setup ? setupError(m.setup, profileId, env) : "";
+    if (validation) { setConfigError(validation); return; }
+    setConfigError("");
     setSaving(true);
     try {
       onSaved(
-        await invoke<Dashboard>("save_mcp_config", {
+        await invoke<Dashboard>(m.setup && profileId !== "custom" ? "save_mcp_setup" : "save_mcp_config", {
+          profileId,
           id: m.id,
           env: Object.fromEntries(
             Object.entries(env).filter(([, value]) => value !== ""),
@@ -1363,12 +1404,14 @@ function Details({
       );
       notify("Configuration saved for new MCP sessions.");
     } catch (e) {
-      notify(errorText(e), true);
+      setConfigError(errorText(e));
     } finally {
       setSaving(false);
     }
   };
   const notes = sourceNotes[m.id];
+  const profile = m.setup?.profiles.find((item) => item.id === profileId);
+  const fields = profile ? m.configFields.filter((field) => profile.fields.includes(field.key)) : m.configFields;
   return (
     <Modal title="Inside the toolkit" onClose={onClose} wide>
       <div className="details-header">
@@ -1463,12 +1506,23 @@ function Details({
         </div>
       ) : (
         <div className="config-fields">
-          <p className="form-description">
-            Optional settings for this MCP. Changes apply to new sessions. Leave
-            a field empty to use the server’s default.
-          </p>
-          {m.configFields?.length ? (
-            m.configFields.map((field) => (
+          {m.setup && <div className="mcp-setup-intro">
+            <h3>{m.setup.title}</h3>
+            <p>{m.setup.description}</p>
+            <Select label="Connection mode" value={profileId}
+              options={[...m.setup.profiles.map((item) => ({ value: item.id, label: item.label })), { value: "custom", label: "Custom configuration" }]}
+              onChange={(value) => {
+                const next = m.setup?.profiles.find((item) => item.id === value);
+                setProfileId(value); setConfigError("");
+                if (next) setEnv((current) => applySetupProfile(current, next));
+              }} />
+            {profile && <p className="mcp-setup-mode" key={profileId}>{profile.description}</p>}
+          </div>}
+          <p className="form-description">Settings stay on this computer. Changes apply to new MCP sessions; restart your AI client when needed. Saved secrets are encrypted for your Windows account.</p>
+          {configError && <div className="info-box error" role="alert"><Info size={16} /><p>{configError}</p></div>}
+          {!loaded ? <div className="loading-state"><LoaderCircle size={20} className="spin" />Loading configuration...</div> :
+          fields?.length ? (
+            fields.map((field) => (
               <label className="form-field" key={field.key}>
                 <span>
                   {field.label || field.key}
@@ -1476,17 +1530,24 @@ function Details({
                     <span className="private-label">PRIVATE</span>
                   )}
                 </span>
-                <input
-                  type={field.secret ? "password" : "text"}
-                  autoComplete="off"
-                  value={env[field.key] ?? ""}
-                  placeholder={
-                    field.placeholder || field.defaultValue || field.key
-                  }
-                  onChange={(e) =>
-                    setEnv((v) => ({ ...v, [field.key]: e.target.value }))
-                  }
-                />
+                {field.options?.length ? (
+                  <Select
+                    label={field.label || field.key}
+                    value={env[field.key] ?? field.options[0].value}
+                    options={field.options}
+                    onChange={(value) => setEnv((v) => ({ ...v, [field.key]: value }))}
+                  />
+                ) : (
+                  <input
+                    aria-required={profile?.required?.includes(field.key) || undefined}
+                    spellCheck={false}
+                    type={field.secret ? "password" : "text"}
+                    autoComplete="off"
+                    value={env[field.key] ?? ""}
+                    placeholder={field.placeholder || field.defaultValue || field.key}
+                    onChange={(e) => setEnv((v) => ({ ...v, [field.key]: e.target.value }))}
+                  />
+                )}
                 <small>{field.description}</small>
               </label>
             ))
@@ -1494,13 +1555,11 @@ function Details({
             <div className="info-box">
               <Check size={16} />
               <p>
-                No extra configuration is required to start this server. Some
-                research features may need a browser session or optional service
-                settings.
+                {profile ? "No credentials are needed for this mode. Save to use it in new MCP sessions." : "No extra configuration is required to start this server. Some features may need a browser session or optional service settings."}
               </p>
             </div>
           )}
-          {Boolean(m.configFields?.length) && (
+          {Boolean(m.configFields?.length || m.setup) && (
             <button
               className="button dark"
               disabled={saving || busy || (native && !loaded)}
@@ -1529,6 +1588,7 @@ function Details({
           </button>
           {customOpen && (
             <div className="advanced-content">
+              {profile && <button className="button light" onClick={() => setProfileId("custom")}>Edit custom configuration</button>}
               <p>
                 For additional settings supported by this MCP, add a variable
                 beginning with <code>{envPrefix(m.id)}</code>. Check the
