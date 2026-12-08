@@ -70,3 +70,16 @@ Node layout preferences contain only node IDs and coordinates.
 
 The existing production updater identity and endpoint are retained. Release
 signatures use Tauri Minisign rather than Windows Authenticode.
+
+## Package verification
+
+The final signed production build passed the executable privacy gate. Release
+preparation independently checked all seven prepared assets for privacy findings
+and verified the installer against the existing production updater public key.
+Generated native capabilities include the main window's destroy permission,
+required by Tauri's guarded close-request handler after the queue has drained.
+
+- Installer: `xim3k-hub_0.6.2_x64-setup.exe`, 3,619,225 bytes.
+- SHA-256: `12a2f1752ce6209e977ed44132c943d7e27aa436fc5313aed2ea1fcd159d0180`.
+- The original production executable hash and all original production processes
+  remained unchanged through validation. No installer was executed.
