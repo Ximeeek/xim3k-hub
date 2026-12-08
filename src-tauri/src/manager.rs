@@ -1515,6 +1515,61 @@ mod tests {
     }
 
     #[test]
+    fn guided_setup_validates_before_writing_and_encrypts_only_local_configuration() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let spec = crate::setup::legacy(&catalog::entry("reddit").unwrap()).unwrap();
+        let mut env = spec.profiles[2].values.clone();
+        env.insert("REDDIT_CLIENT_ID".into(), "fixture-application".into());
+        env.insert("REDDIT_CLIENT_SECRET".into(), "fixture-private-value".into());
+        env.insert("REDDIT_TIMEOUT_MS".into(), "15000".into());
+        manager.save_setup("reddit", "oauth-app", env.clone()).unwrap();
+        assert_eq!(manager.get_config("reddit").unwrap(), env);
+        let config_path = directory.path().join("config/reddit.json");
+        let original = fs::read(&config_path).unwrap();
+        #[cfg(windows)]
+        assert!(!String::from_utf8_lossy(&original).contains("fixture-private-value"));
+        let state_before = manager.read_state().unwrap();
+        assert!(!serde_json::to_string(&state_before).unwrap().contains("fixture-private-value"));
+
+        let mut missing = env.clone();
+        missing.remove("REDDIT_CLIENT_SECRET");
+        assert!(manager.save_setup("reddit", "oauth-app", missing).is_err());
+        assert!(manager.save_setup("reddit", "unknown", env.clone()).is_err());
+        assert!(manager.save_setup("reddit", "archive", env).is_err());
+        assert_eq!(fs::read(&config_path).unwrap(), original);
+        assert_eq!(serde_json::to_value(manager.read_state().unwrap()).unwrap(),
+            serde_json::to_value(state_before).unwrap());
+
+        let mut archive = spec.profiles[0].values.clone();
+        archive.insert("REDDIT_TIMEOUT_MS".into(), "15000".into());
+        manager.save_setup("reddit", "archive", archive.clone()).unwrap();
+        assert_eq!(manager.get_config("reddit").unwrap(), archive);
+        assert!(!manager.get_config("reddit").unwrap().contains_key("REDDIT_CLIENT_SECRET"));
+    }
+
+    #[test]
+    fn setup_metadata_survives_revision_storage_and_legacy_revisions_still_load() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let mut current = fixture_revision("reddit", 'a');
+        let mut legacy = serde_json::to_value(&current).unwrap();
+        legacy.as_object_mut().unwrap().remove("setup");
+        assert!(serde_json::from_value::<Revision>(legacy).unwrap().setup.is_none());
+        current.setup = crate::setup::legacy(&catalog::entry("reddit").unwrap());
+        let expected = serde_json::to_value(&current.setup).unwrap();
+        let mut state = State::default();
+        state.installed.insert("reddit".into(), Installation {
+            current, previous: Some(fixture_revision("reddit", 'b')), blocked_commit: None,
+        });
+        manager.save(&state).unwrap();
+        let dashboard = manager.dashboard().unwrap();
+        let reddit = dashboard.catalog.iter().find(|item| item.id == "reddit").unwrap();
+        assert_eq!(serde_json::to_value(&reddit.setup).unwrap(), expected);
+        assert_eq!(reddit.config_fields.len(), 5);
+    }
+
+    #[test]
     fn cancelled_install_reports_terminal_state_preserves_previous_config_and_allows_retry() {
         let directory = tempfile::tempdir().unwrap();
         let manager = fixture_manager(directory.path());
