@@ -85,6 +85,7 @@ export type Page =
   | "updates"
   | "activity"
   | "clients"
+  | "workspace"
   | "settings";
 export interface ClientRuntime {
   running: boolean;
@@ -110,6 +111,7 @@ export interface AiClient {
   problem: string | null;
   canConnect: boolean;
   autoSyncEnabled?: boolean;
+  excluded?: string[];
   undoAvailable: boolean;
   undoProblem?: string | null;
   disconnectAvailable?: boolean;
@@ -135,13 +137,15 @@ export function aiClientStatus(client: AiClient, installedCount: number) {
   if (client.problem) return { label: "Needs attention", tone: "warning" };
   if (client.conflicts.length)
     return { label: "Name conflict", tone: "warning" };
-  if (client.connected.length && client.runtime?.restartRequired)
+  if ((client.connected.length || client.autoSyncEnabled) && client.runtime?.restartRequired)
     return { label: "Restart required", tone: "warning" };
   if (!client.detected) return { label: "Not detected", tone: "muted" };
   if (!installedCount)
     return client.autoSyncEnabled
       ? { label: "Auto-connect on", tone: "success" }
       : { label: "Ready to connect", tone: "neutral" };
+  if (client.autoSyncEnabled && !client.connected.length && !client.added.length)
+    return { label: "No MCPs selected", tone: "neutral" };
   if (client.connected.length && !client.added.length)
     return { label: "Configured", tone: "success" };
   if (client.connected.length)

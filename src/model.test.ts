@@ -183,6 +183,8 @@ describe("AI client connection state", () => {
     const empty = { ...clientFixture, added: [], connected: [], autoSyncEnabled: true,
       runtime: { running: true, restartRequired: false, canRestart: false, message: "", hosts: ["Codex"] } };
     expect(aiClientStatus(empty, 0)).toEqual({ label: "Auto-connect on", tone: "success" });
+    expect(aiClientStatus(empty, 3)).toEqual({ label: "No MCPs selected", tone: "neutral" });
+    expect(aiClientStatus({ ...empty, runtime: { ...empty.runtime, restartRequired: true } }, 3).label).toBe("Restart required");
     expect(aiClientStatus({ ...empty, autoSyncEnabled: false }, 0).label).toBe("Ready to connect");
     expect(aiClientStatus({ ...empty, detected: false }, 0).label).toBe("Not detected");
     expect(aiClientStatus({ ...empty, problem: "Invalid config" }, 0).label).toBe("Needs attention");

@@ -30,7 +30,9 @@
     "test:app-updates-ui": "node scripts/app-update-visibility-smoke.mjs",
     "test:app-update-runtime": "node scripts/app-update-runtime-smoke.mjs",
     "test:client-enrollment-ui": "node scripts/client-enrollment-ui-smoke.mjs",
-    "test:mcp-setup-ui": "node scripts/mcp-setup-ui-smoke.mjs"
+    "test:mcp-setup-ui": "node scripts/mcp-setup-ui-smoke.mjs",
+    "test:workspace-ui": "node scripts/workspace-ui-smoke.mjs",
+    "test:hints-report-ui": "node scripts/hints-report-ui-smoke.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.8",

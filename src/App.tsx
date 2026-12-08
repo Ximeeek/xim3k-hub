@@ -16,6 +16,7 @@ import {
   ExternalLink,
   FolderCheck,
   Github,
+  GitBranch,
   Grid2X2,
   History,
   Info,
@@ -70,6 +71,9 @@ import type { McpUsageSnapshot } from "./mcpUsageModel";
 import { searchShortcut } from "./selectNavigation";
 import { StartupScreen } from "./StartupScreen";
 import "./transfer-controls.css";
+import { WorkspaceGraph } from "./WorkspaceGraph";
+import { WorkspaceIntroduction, dismissWorkspaceIntroduction } from "./WorkspaceIntroduction";
+import { ReportBug } from "./ReportBug";
 
 const native = isTauri();
 const shortcutLabel = searchShortcut(navigator.platform);
@@ -79,6 +83,7 @@ const pageTitles: Record<Page, string> = {
   updates: "Updates",
   activity: "Activity",
   clients: "AI clients",
+  workspace: "Personal workspace",
   settings: "Settings",
 };
 const sourceNotes: Record<string, { heading: string; items: string[] }> = {
@@ -120,6 +125,14 @@ const sourceNotes: Record<string, { heading: string; items: string[] }> = {
       "Use native forum search and browse public boards.",
       "Read exact messages with their original dates and context.",
       "Extract inert links and code references for further research.",
+    ],
+  },
+  stackoverflow: {
+    heading: "A working answer starts with a source.",
+    items: [
+      "Search public Stack Overflow questions and original answers.",
+      "Read accepted answers, comments, tags, and linked context.",
+      "In development. Some tools or access methods may not work as expected.",
     ],
   },
 };
@@ -340,6 +353,7 @@ export default function App() {
   const activeTools = ordered.filter((m) => busy(m.id));
   const installable = filtered.filter((m) => !m.installed && !busy(m.id));
   const navigate = (next: Page) => {
+    if (next === "workspace") dismissWorkspaceIntroduction();
     setPage(next);
     setFilter("all");
     setQuery("");
@@ -476,14 +490,16 @@ export default function App() {
             <span className="beta">BETA</span>
           </span>
         </button>
-        <div className="workspace-switch">
+        <button className={`workspace-switch workspace-launch ${page === "workspace" ? "is-active" : ""}`}
+          onClick={() => navigate("workspace")} aria-label="Open personal workspace" aria-current={page === "workspace" ? "page" : undefined}>
           <span className="workspace-avatar">
-            <Terminal size={16} />
+            <GitBranch size={16} />
           </span>
           <span>
             Personal workspace<small>Local to this computer</small>
           </span>
-        </div>
+          <ArrowUpRight size={14} />
+        </button>
         <div className="nav-section-label">WORKSPACE</div>
         <nav aria-label="Main navigation">
           <Nav
@@ -529,7 +545,7 @@ export default function App() {
           }}
         >
           <span className="tiny-orange-dot" />
-          Hacking MCPs<span>05</span>
+          Hacking MCPs<span>{String(dashboard.catalog.length).padStart(2, "0")}</span>
         </button>
         <div className="library-item coming">
           <Sparkles size={14} />
@@ -612,7 +628,7 @@ export default function App() {
                   <p>
                     Your security research toolkit, connected.
                     <br />
-                    Five MCPs. One place to make them yours.
+                    Your MCPs. One place to make them yours.
                   </p>
                   <button
                     className="button dark hero-button"
@@ -639,7 +655,7 @@ export default function App() {
                     <i />
                   </div>
                   <div className="orbit-label">
-                    <span />5 SOURCES. ONE HUB.
+                    <span />{dashboard.catalog.length} SOURCES. ONE HUB.
                   </div>
                   <div className="floating-tile tile-terminal">
                     <Terminal size={22} />
@@ -657,7 +673,7 @@ export default function App() {
               </section>
             </>
           )}
-          {page !== "catalog" && (
+          {page !== "catalog" && page !== "workspace" && (
             <div className="page-heading">
               <div className="eyebrow">YOUR WORKSPACE</div>
               <h1>
@@ -903,7 +919,7 @@ export default function App() {
                     Connected by the hub.
                   </span>
                   <span>
-                    5 MCPs <span className="footer-separator">/</span> Open
+                    {dashboard.catalog.length} MCPs <span className="footer-separator">/</span> Open
                     source <span className="footer-separator">/</span> Always
                     evolving
                   </span>
@@ -983,6 +999,8 @@ export default function App() {
               onExplore={() => navigate("catalog")}
             />
           )}
+          {page === "workspace" && <WorkspaceGraph installed={installed} notify={notify}
+            onClients={() => navigate("clients")} onExplore={() => navigate("catalog")} />}
           {page === "settings" && (
             <Settings
               dashboard={dashboard}
@@ -991,6 +1009,7 @@ export default function App() {
               appearance={appearance}
               onAppearance={setAppearance}
               appUpdates={appUpdates}
+              onExternal={external}
               busy={Boolean(Object.keys(operations).length || dashboard.busy.length)}
             />
           )}
@@ -1007,6 +1026,8 @@ export default function App() {
           </footer>
         </main>
       </div>
+      <WorkspaceIntroduction enabled={!loading && installed.length > 0 && page !== "workspace" && !selectedId && !modal && !confirm}
+        onOpen={() => navigate("workspace")} />
       {toast && (
         <div
           className={`toast ${toast.error ? "toast-error" : ""}`}
@@ -1233,6 +1254,7 @@ function McpCard({
       </button>
       <p className="card-description">{m.description}</p>
       <div className="card-tags">
+        {m.maturity === "development" && <span className="development-badge">In development</span>}
         {(m.tags?.length
           ? m.tags
           : CATALOG.find((x) => x.id === m.id)?.tags || []
@@ -1433,6 +1455,9 @@ function Details({
         </div>
       </div>
       {m.installed && <McpUsage id={m.id} snapshot={usage} expanded />}
+      {m.maturity === "development" && <div className="development-note" role="note"><Info size={15} />
+        <p><strong>In development.</strong> This MCP may not work as expected. Tools, access methods, and responses are still being refined.</p>
+      </div>}
       <div className="detail-tabs">
         <button
           className={tab === "overview" ? "active" : ""}
@@ -1748,12 +1773,14 @@ function Settings({
   onAppearance,
   appUpdates,
   busy,
+  onExternal,
 }: {
   dashboard: Dashboard;
   onChange: (d: Dashboard) => void;
   notify: (text: string, error?: boolean) => void;
   appUpdates: AppUpdates;
   busy: boolean;
+  onExternal: (url: string) => Promise<void>;
 } & AppearanceProps) {
   const [saving, setSaving] = useState(false);
   const [diagnostics, setDiagnostics] = useState<string | null>(null);
@@ -1864,6 +1891,7 @@ function Settings({
           <ArrowUpRight size={13} />
         </button>
       </section>
+      <ReportBug catalog={dashboard.catalog} onOpen={onExternal} />
       {diagnostics && (
         <Modal
           title="Workspace diagnostics"
