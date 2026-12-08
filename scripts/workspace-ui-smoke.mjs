@@ -25,6 +25,7 @@ const executablePath = [
 assert.ok(executablePath);
 const checks = [];
 const errors = [];
+const measurements = {};
 let browser;
 try {
   browser = await chromium.launch({ executablePath, headless: true });
@@ -47,10 +48,11 @@ try {
     const graph = () => ({ clients: state.clients.map((id) => ({ id, name: names[id], running: id === "codex", restartRequired: false, problem: null, edges: state.installed.map((mcpId) => edge(id, mcpId)) })) });
     window.__workspaceFixture = { state: () => structuredClone(state), delay(ms) { state.delay = ms; persist(); }, six() { state.installed = Object.keys(repos); persist(); }, failNext() { state.failNext = true; persist(); }, many() { state.clients = Array.from({ length: 18 }, (_, i) => `test-${i}`); for (const id of state.clients) names[id] = `Client ${id}`; persist(); }, clear() { state.clients = []; persist(); } };
     let sequence = 0;
+    const callbacks = new Map(), listeners = new Map();
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
-      transformCallback: () => ++sequence, unregisterCallback() {},
+      transformCallback(callback) { const id = ++sequence; callbacks.set(id, callback); return id; }, unregisterCallback(id) { callbacks.delete(id); },
       async invoke(command, args = {}) {
         if (command === "get_dashboard") return dashboard();
         if (command === "get_mcp_usage") return [];
@@ -70,6 +72,17 @@ try {
         if (command === "connect_ai_client") { if (!state.clients.includes(args.clientId)) state.clients.push(args.clientId); persist(); return { clientId: args.clientId, added: [], unchanged: [], conflicts: [], backupPath: null, operationId: null, message: "Client connected.", runtime }; }
         if (command === "open_external") { window.__openedExternal = args.url; return; }
         if (command === "plugin:window|is_focused") return true;
+        if (command === "plugin:window|close") {
+          state.closeRequests = (state.closeRequests || 0) + 1; persist();
+          for (const [id, listener] of listeners) if (listener.event === "tauri://close-requested") {
+            const callback = callbacks.get(listener.handler);
+            if (callback) await callback({ event: listener.event, id, payload: null });
+          }
+          return;
+        }
+        if (command === "plugin:window|destroy") { state.destroyed = (state.destroyed || 0) + 1; persist(); return; }
+        if (command === "plugin:event|listen") { const id = ++sequence; listeners.set(id, args); return id; }
+        if (command === "plugin:event|unlisten") { listeners.delete(args.eventId); return; }
         if (command.startsWith("plugin:event|")) return ++sequence;
         if (command.startsWith("plugin:window|")) return false;
         throw new Error(`Unexpected fixture command: ${command}`);
@@ -257,7 +270,8 @@ try {
       assert.equal(await toggle.getAttribute("aria-checked"), "false");
       assert.equal(await toggle.isEnabled(), true);
     }
-    assert.ok(Date.now() - start < 2000, "six clicks must not wait for six 600ms writes");
+    measurements.sixEdits = { uiInteractionMs: Date.now() - start, simulatedWriteDelayMs: 600, edges: 6 };
+    assert.ok(measurements.sixEdits.uiInteractionMs < 2000, "six clicks must not wait for six 600ms writes");
     assert.equal(await page.locator(".workspace-graph-shell").getAttribute("aria-busy"), "true");
     await page.getByRole("button", { name: "AI clients", exact: true }).click(); await openGraph();
     await page.getByRole("button", { name: "Select Codex", exact: true }).click();
@@ -272,6 +286,19 @@ try {
     await page.reload(); await openGraph();
     assert.equal(await page.locator(".workspace-wire:not(.preview)").count(), 18);
   });
+  await check("normal window closing waits until queued connection writes have finished", async () => {
+    await page.getByRole("button", { name: "Select Codex", exact: true }).click();
+    await page.evaluate(() => window.__workspaceFixture.delay(800));
+    await route("Reddit", "Codex").click();
+    await page.getByRole("button", { name: "Close window", exact: true }).click();
+    assert.equal((await page.evaluate(() => window.__workspaceFixture.state())).destroyed || 0, 0);
+    await page.waitForFunction(() => window.__workspaceFixture.state().destroyed === 1);
+    const state = await page.evaluate(() => window.__workspaceFixture.state());
+    assert.equal(state.closeRequests, 2);
+    assert.ok(state.excluded.includes("codex:reddit"));
+    await page.evaluate(() => window.__workspaceFixture.delay(150));
+    await route("Reddit", "Codex").click(); await idle();
+  });
   await check("large client collections fit and completely disconnected workspaces explain enrollment", async () => {
     await page.evaluate(() => window.__workspaceFixture.many());
     await page.getByRole("button", { name: "AI clients", exact: true }).click(); await openGraph();
@@ -285,5 +312,5 @@ try {
   });
   assert.deepEqual(errors, []);
   await mkdir("artifacts", { recursive: true });
-  await writeFile("artifacts/workspace-ui-smoke.json", JSON.stringify({ testedAt: new Date().toISOString(), boundary: "Built frontend + synthetic IPC; no personal configs or production process", checks, pageErrors: errors }, null, 2) + "\n");
+  await writeFile("artifacts/workspace-ui-smoke.json", JSON.stringify({ testedAt: new Date().toISOString(), boundary: "Built frontend + synthetic IPC; no personal configs or production process", checks, measurements, pageErrors: errors }, null, 2) + "\n");
 } finally { await browser?.close(); await new Promise((resolve) => server.close(resolve)); }
