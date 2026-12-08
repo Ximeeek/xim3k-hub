@@ -1508,13 +1508,59 @@ fn should_auto_update(installation: &Installation, remote: &RemoteRevision) -> b
         && installation.blocked_commit.as_deref() != Some(&remote.commit)
 }
 
+fn allowed_external_url(value: &str) -> bool {
+    // Keep the launcher limited to compiled project pages and issue drafts.
+    // Text fields never choose the host, repository, action or query names.
+    if value.len() > 32768
+        || !value.starts_with("https://github.com/")
+        || value.chars().any(|c| c.is_control() || c == '\\')
+    {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(value) else {
+        return false;
+    };
+    if url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    if url.path() == "/Ximeeek" {
+        return url.query().is_none();
+    }
+    let repositories = catalog::catalog();
+    let known_path = |path: &str| {
+        path == "/Ximeeek/xim3k-hub"
+            || repositories
+                .iter()
+                .any(|entry| path == format!("/Ximeeek/{}", entry.repo))
+    };
+    if known_path(url.path()) {
+        return url.query().is_none();
+    }
+    let Some(repository_path) = url.path().strip_suffix("/issues/new") else {
+        return false;
+    };
+    if !known_path(repository_path) {
+        return false;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    url.query_pairs().all(|(key, value)| {
+        let limit = match key.as_ref() {
+            "title" => 120,
+            "body" => 6000,
+            _ => return false,
+        };
+        seen.insert(key.into_owned()) && value.chars().count() <= limit
+    })
+}
+
 pub fn open_external(url: &str) -> Result<(), String> {
-    let allowed = catalog::catalog()
-        .iter()
-        .any(|e| url == format!("https://github.com/Ximeeek/{}", e.repo))
-        || url == "https://github.com/Ximeeek/xim3k-hub"
-        || url == "https://github.com/Ximeeek";
-    if !allowed {
+    if !allowed_external_url(url) {
         return Err("Only verified catalog GitHub pages can be opened from the hub.".into());
     }
     open::that(url).map_err(|e| e.to_string())
@@ -1523,6 +1569,45 @@ pub fn open_external(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_pages_and_issue_drafts_stay_inside_the_compiled_catalog() {
+        assert!(allowed_external_url("https://github.com/Ximeeek"));
+        assert!(allowed_external_url("https://github.com/Ximeeek/xim3k-hub"));
+        for entry in catalog::catalog() {
+            let repository = format!("https://github.com/Ximeeek/{}", entry.repo);
+            assert!(allowed_external_url(&repository));
+            let mut draft = reqwest::Url::parse(&format!("{repository}/issues/new")).unwrap();
+            draft
+                .query_pairs_mut()
+                .append_pair("title", "Unicode Łączenie & title=other")
+                .append_pair("body", "first line\nsecond & assignee=someone");
+            assert!(allowed_external_url(draft.as_str()));
+        }
+        for denied in [
+            "https://github.com.evil/Ximeeek/xim3k-hub/issues/new",
+            "https://github.com@evil.example/Ximeeek/xim3k-hub/issues/new",
+            "https://github.com:443/Ximeeek/xim3k-hub/issues/new",
+            "http://github.com/Ximeeek/xim3k-hub/issues/new",
+            "https://github.com/other/xim3k-hub/issues/new",
+            "https://github.com/Ximeeek/unknown-project/issues/new",
+            "https://github.com/Ximeeek/xim3k-hub/issues/new#anything",
+            "https://github.com/Ximeeek/xim3k-hub/issues/new?assignee=someone",
+            "https://github.com/Ximeeek/xim3k-hub/issues/new?title=a&title=b",
+            "https://github.com/Ximeeek/xim3k-hub/issues/new?body=a&body=b",
+            "https://github.com/Ximeeek/xim3k-hub?title=a",
+            "https://github.com/Ximeeek/xim3k-hub/settings",
+            "file:///anything",
+        ] {
+            assert!(!allowed_external_url(denied), "{denied}");
+        }
+        let mut oversized = reqwest::Url::parse("https://github.com/Ximeeek/xim3k-hub/issues/new").unwrap();
+        oversized.query_pairs_mut().append_pair("title", &"a".repeat(121));
+        assert!(!allowed_external_url(oversized.as_str()));
+        oversized.set_query(None);
+        oversized.query_pairs_mut().append_pair("body", &"a".repeat(6001));
+        assert!(!allowed_external_url(oversized.as_str()));
+    }
 
     fn fixture_manager(root: &Path) -> Manager {
         Manager {
