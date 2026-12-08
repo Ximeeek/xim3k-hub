@@ -1290,6 +1290,8 @@ function McpCard({
               <Trash2 size={14} />
             </button>
           )}
+          {m.installed && m.updateAvailable && !busy && <button className="card-uninstall"
+            aria-label={`Update ${m.name}`} title={`Update ${m.name}`} onClick={onInstall}><RefreshCw size={14} /></button>}
           {busy ? (
             <button className="install-button busy" disabled>
               <span className="busy-glyph" aria-hidden="true">
@@ -1299,7 +1301,7 @@ function McpCard({
                 {operationLabel(progress, action)}
               </span>
             </button>
-          ) : m.installed && !m.updateAvailable ? (
+          ) : m.installed ? (
             <button className="install-button connected" onClick={onConnect}>
               <Plug size={13} />
               Connect
@@ -1694,6 +1696,7 @@ function Details({
         <div>
           {m.installed && (
             <>
+              {m.updateAvailable && <IconButton icon={RefreshCw} label={`Update ${m.name}`} disabled={busy} onClick={onAction} />}
               <IconButton
                 icon={Trash2}
                 label="Remove MCP"
@@ -1711,7 +1714,7 @@ function Details({
             </>
           )}
         </div>
-        {m.installed && !m.updateAvailable ? (
+        {m.installed ? (
           <button className="button dark" onClick={onConnect} disabled={busy}>
             <Plug size={15} />
             Connect to your AI

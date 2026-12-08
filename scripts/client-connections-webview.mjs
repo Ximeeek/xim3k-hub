@@ -9,13 +9,22 @@ import { chromium } from "playwright-core";
 
 const executable = path.resolve(
   process.argv[2] ||
-    "src-tauri/target/x86_64-pc-windows-msvc/release/xim3k-hub.exe",
+    "src-tauri/target/x86_64-pc-windows-msvc/debug/xim3k-hub.exe",
 );
 const dataRoot = path.resolve(
   process.argv[3] || ".test-data/desktop smoke managed",
 );
 await mkdir(".test-data", { recursive: true });
 const root = await mkdtemp(path.resolve(".test-data/client-ui-"));
+const hubRoot = path.join(root, "hub");
+// This UI test edits launch configuration but never launches an MCP. Copy only
+// admission metadata; large runtime/dependency trees and old receipts are not needed.
+await mkdir(hubRoot, { recursive: true });
+const packageState = JSON.parse(await readFile(path.join(dataRoot, "state.json"), "utf8"));
+packageState.preferences.autoUpdate = false;
+packageState.latest = Object.fromEntries(Object.entries(packageState.installed).map(([id, installed]) => [id, installed.current]));
+packageState.errors = {};
+await writeFile(path.join(hubRoot, "state.json"), JSON.stringify(packageState));
 const appVersion = JSON.parse(await readFile("package.json", "utf8")).version;
 const screenshots = path.resolve(`artifacts/screenshots-v${appVersion}`);
 await mkdir(screenshots, { recursive: true });
@@ -49,7 +58,7 @@ await new Promise((resolve) => listener.close(resolve));
 const child = spawn(executable, [], {
   env: {
     ...process.env,
-    XIM3K_HUB_DATA_DIR: dataRoot,
+    XIM3K_HUB_DATA_DIR: hubRoot,
     XIM3K_HUB_CLIENTS_ROOT: root,
     WEBVIEW2_USER_DATA_FOLDER: path.join(root, "WebViewProfile"),
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
@@ -68,10 +77,11 @@ async function check(name, task) {
 }
 try {
   for (let attempt = 0; attempt < 40; attempt++) {
+    assert.equal(child.exitCode, null, "Source-built test app exited before the WebView was available. Build with npm run desktop:build -- --debug --no-bundle first.");
     try {
-      browser = await chromium.connectOverCDP(`http://127.0.0.1:${debuggingPort}`, {
-        timeout: 800,
-      });
+      const response = await fetch(`http://127.0.0.1:${debuggingPort}/json/version`, { signal: AbortSignal.timeout(800) });
+      if (!response.ok) throw new Error("Test WebView is not ready.");
+      browser = await chromium.connectOverCDP(`http://127.0.0.1:${debuggingPort}`, { timeout: 2500 });
       break;
     } catch (error) {
       if (attempt === 39) throw error;
@@ -81,11 +91,11 @@ try {
   let page;
   for (let attempt = 0; attempt < 40; attempt++) {
     page = browser.contexts().flatMap((context) => context.pages())
-      .find((candidate) => candidate.url().startsWith("http://tauri.localhost/"));
+      .find((candidate) => /^(?:https?:\/\/tauri\.localhost\/|tauri:\/\/localhost\/)/.test(candidate.url()));
     if (page) break;
     await pause(200);
   }
-  assert.ok(page, "Expected the real packaged Tauri WebView");
+  assert.ok(page, `Expected the source-built Tauri WebView; got ${browser.contexts().flatMap((context) => context.pages()).map((candidate) => candidate.url()).join(", ")}`);
   report.url = page.url();
   page.setDefaultTimeout(8000);
   page.on("pageerror", (error) => report.pageErrors.push(error.message));
@@ -225,13 +235,16 @@ try {
     "single-MCP connection modal mounts exactly its selected source",
     async () => {
       await page.getByRole("button", { name: /^Installed/ }).click();
+      await page.locator("article").first().waitFor();
       const source = page.locator("article").filter({
         has: page.getByRole("button", {
           name: "View Reddit Research details",
           exact: true,
         }),
       });
-      await source.getByRole("button", { name: /Connect/ }).click();
+      assert.equal(await source.count(), 1, `Expected installed Reddit card; saw ${await page.locator("article .card-title").allTextContents()}`);
+      assert.equal(await source.getByRole("button", { name: "Connect", exact: true }).count(), 1, `Expected Connect; saw ${await source.locator("button").allTextContents()}`);
+      await source.getByRole("button", { name: "Connect", exact: true }).click();
       const dialog = page.getByRole("dialog");
       await dialog
         .getByRole("button", { name: "Connect to Claude Code", exact: true })
@@ -308,8 +321,36 @@ try {
     },
   );
   await check(
+    "native workspace toggles preserve other launchers and personal settings",
+    async () => {
+      const file = path.join(root, "Home/.codex/config.toml");
+      const before = await readFile(file, "utf8");
+      assert.match(before, /saved by another editor/);
+      await page.getByRole("button", { name: "Open personal workspace", exact: true }).click();
+      await page.getByRole("button", { name: "Select Reddit Research", exact: true }).click();
+      const toggle = page.getByRole("switch", { name: "Reddit Research to Codex", exact: true });
+      assert.equal(await toggle.getAttribute("aria-checked"), "true");
+      await toggle.click();
+      await page.waitForFunction(() => document.querySelector('[aria-label="Reddit Research to Codex"]')?.getAttribute("aria-checked") === "false");
+      const removed = await readFile(file, "utf8");
+      assert.ok(!removed.includes("[mcp_servers.xim3k-reddit]"));
+      assert.match(removed, /my-custom-model/);
+      assert.match(removed, /saved by another editor/);
+      assert.match(removed, /xim3k-unknowncheats/);
+      await toggle.click();
+      await page.waitForFunction(() => document.querySelector('[aria-label="Reddit Research to Codex"]')?.getAttribute("aria-checked") === "true");
+      const restored = await readFile(file, "utf8");
+      assert.match(restored, /xim3k-reddit/);
+      assert.match(restored, /my-custom-model/);
+      assert.match(restored, /saved by another editor/);
+      await page.locator(".toast").waitFor({ state: "hidden", timeout: 9000 });
+      await privateScreenshot(page, { path: path.join(screenshots, "07-native-workspace-connections.png"), fullPage: true });
+    },
+  );
+  await check(
     "minimum desktop viewport has no horizontal overflow",
     async () => {
+      await page.getByRole("button", { name: "AI clients", exact: true }).click();
       const context = browser.contexts()[0];
       const session = await context.newCDPSession(page);
       await session.send("Emulation.setDeviceMetricsOverride", {

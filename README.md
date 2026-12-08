@@ -2,7 +2,7 @@
 
 A Tauri 2 desktop home for Ximeeek's MCP research servers. Browse the **Hacking MCPs** collection, install servers locally, connect them to an MCP client and keep their source revisions up to date.
 
-The initial collection is Underc0de, elhacker, bugbounty.forum, UnknownCheats and Reddit. Only repositories in the hub's curated catalog are installable. Skills are reserved for a later release.
+The collection includes Underc0de, elhacker, bugbounty.forum, UnknownCheats, Reddit, and Stack Overflow. **Stack Overflow is in development and may not work as expected.** Only repositories in the hub's curated catalog are installable. Skills are reserved for a later release.
 
 ## Download
 
@@ -73,6 +73,17 @@ Arbitrary future breaking changes cannot be guaranteed compatible. Every MCP pro
 The hub application has a separate signed updater, available in **Updates** and **Settings**. A higher-version published release is verified before **Restart and update** is offered. A source commit alone is not an application update. See [signed application updates](docs/APP-UPDATES.md) for publishing, trust and platform limits.
 
 ## Project notes
+
+Open **Personal workspace** in the sidebar for the connection graph. Only clients
+explicitly connected through **AI clients** appear. Drag an installed MCP's output
+port to a client, or select a node and use its connection switches. Excluded MCPs
+stay excluded across hub restarts and future installations. Lines describe saved
+configuration, not active tool calls. Edited and manually created client entries
+remain protected. See [the connection contract](docs/WORKSPACE-CONNECTIONS.md).
+
+Settings includes **Report a bug**. Choose the hub or a catalog MCP and describe
+the problem; the hub opens the corresponding GitHub issue draft for review and
+submission. It includes only the text entered in the form.
 
 - [Compatibility contract](docs/COMPATIBILITY.md)
 - [Adding and maintaining a compatible MCP](docs/ADDING-MCPS.md)
