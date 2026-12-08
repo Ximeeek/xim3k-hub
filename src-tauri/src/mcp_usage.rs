@@ -618,6 +618,24 @@ struct ChildGuard {
     child: Child,
     job: Option<io::ProcessJob>,
 }
+
+/// A maintenance preflight can briefly own the gate and then refuse because a
+/// different MCP is busy. Keep a newly received frame queued during that check
+/// instead of closing an unrelated idle connection. A retirement token still
+/// ends the relay immediately, even while maintenance retains the gate.
+fn request_gate(root: &Path, id: &str, session: &Session) -> Result<Option<File>, String> {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        if session.stopped()? {
+            return Ok(None);
+        }
+        match io::locked_file(&gate_path(root, id), false) {
+            Ok(lease) => return Ok(Some(lease)),
+            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            Err(_) => return Err("This MCP connection is paused for hub maintenance. Reconnect after the hub finishes updating or changing the package.".into()),
+        }
+    }
+}
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         drop(self.job.take());
@@ -703,10 +721,9 @@ pub fn relay(
                 if frame.iter().all(u8::is_ascii_whitespace) { continue; }
                 let value: Value = serde_json::from_slice(&frame).map_err(|_| "The MCP sent invalid JSON; its session was closed safely.")?;
                 if gate.is_none() {
-                    match io::locked_file(&gate_path(root,id), false) {
-                        Ok(lease) => gate = Some(lease),
-                        Err(_) if session.stopped()? => return Ok(0),
-                        Err(_) => return Err("This MCP is being removed. Reconnect after reinstalling it.".into()),
+                    match request_gate(root, id, &session)? {
+                        Some(lease) => gate = Some(lease),
+                        None => return Ok(0),
                     }
                 }
                 if session.stopped()? { return Ok(0); }
@@ -906,6 +923,36 @@ mod tests {
                 .unwrap()
                 .untracked_session
         );
+    }
+
+    #[test]
+    fn a_refused_maintenance_preflight_does_not_drop_a_queued_idle_frame() {
+        let root = tempfile::tempdir().unwrap();
+        let session = Session::new(root.path(), "reddit", &"a".repeat(40)).unwrap();
+        let maintenance = io::locked_file(&gate_path(root.path(), "reddit"), true).unwrap();
+        let path = root.path().to_owned();
+        let queued = thread::spawn(move || request_gate(&path, "reddit", &session).unwrap());
+        thread::sleep(Duration::from_millis(40));
+        drop(maintenance);
+        let resumed = queued.join().unwrap().unwrap();
+        assert!(io::locked_file(&gate_path(root.path(), "reddit"), true).is_err());
+        drop(resumed);
+        assert!(io::locked_file(&gate_path(root.path(), "reddit"), true).is_ok());
+    }
+
+    #[test]
+    fn a_queued_idle_frame_obeys_retirement_without_waiting_for_maintenance_gate_release() {
+        let root = tempfile::tempdir().unwrap();
+        let session = Session::new(root.path(), "reddit", &"a".repeat(40)).unwrap();
+        let maintenance = io::locked_file(&gate_path(root.path(), "reddit"), true).unwrap();
+        let path = root.path().to_owned();
+        let queued = thread::spawn(move || request_gate(&path, "reddit", &session).unwrap());
+        thread::sleep(Duration::from_millis(40));
+        retire_idle(root.path(), "reddit").unwrap();
+        assert!(queued.join().unwrap().is_none());
+        // The updater never had to reopen the request gate to reap the relay.
+        assert!(io::locked_file(&gate_path(root.path(), "reddit"), false).is_err());
+        drop(maintenance);
     }
     #[test]
     fn duplicate_ids_fail_closed_and_discovery_is_not_work() {

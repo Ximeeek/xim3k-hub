@@ -1307,8 +1307,9 @@ impl Manager {
     ) -> Result<crate::clients::DisconnectResult, String> {
         crate::clients::disconnect(&self.root, client_id, &self.ai_client_servers(None)?)
     }
-    /// Hold every operation/session lease until an app update is launched or
-    /// cancelled. Never terminate an active MCP merely to replace the launcher.
+    /// Hold every operation/request/revision lease until an update is launched
+    /// or cancelled. Idle monitored relays retire their own child jobs; active
+    /// requests and legacy processes are never stopped to replace the launcher.
     pub fn app_update_leases(&self) -> Result<Vec<fs::File>, String> {
         let mut held = Vec::new();
         for entry in catalog::catalog() {
@@ -1322,7 +1323,15 @@ impl Manager {
                 "Workspace settings are being saved. Retry the app update when that finishes."
             })?,
         );
+        // A revision lease lasts as long as an AI client's cached MCP process,
+        // not as long as a call. Freeze request/startup gates before inspecting
+        // activity so an idle connection cannot become busy during retirement.
+        for entry in catalog::catalog() {
+            held.push(io::locked_file(&crate::mcp_usage::gate_path(&self.root, entry.id), true)
+                .map_err(|_| "An MCP request or connection handshake is unfinished. Wait for it to finish before updating the app; no active work was stopped.")?);
+        }
         let state = self.read_state()?;
+        let mut revisions = Vec::new();
         for entry in catalog::catalog() {
             let mut commits = std::collections::BTreeSet::new();
             if let Some(installation) = state.installed.get(entry.id) {
@@ -1376,12 +1385,37 @@ impl Manager {
                     }
                 }
             }
-            for commit in commits {
-                if !catalog::valid_commit(&commit) {
+            for commit in &commits {
+                if !catalog::valid_commit(commit) {
                     return Err("A saved MCP revision is invalid. Review the workspace before updating the app.".into());
                 }
-                held.push(io::locked_file(&self.usage_path(entry.id, &commit), true)
-                    .map_err(|_| "An MCP is still running in an AI client. Close its active session before updating the app; no process was stopped.")?);
+            }
+            let commits = commits.into_iter().collect::<Vec<_>>();
+            let usage = crate::mcp_usage::snapshot(&self.root, entry.id, &commits)?;
+            if usage.untracked_session {
+                return Err("An older or unmonitored MCP process is still running. Configuration removal does not close cached connections. Restart its AI client, then retry the app update; no process was stopped.".into());
+            }
+            if usage
+                .sessions
+                .iter()
+                .any(|session| session.active_requests > 0)
+            {
+                return Err("An MCP request is unfinished. Wait for it to finish before updating the app; no active work was stopped.".into());
+            }
+            revisions.push((entry.id, commits, !usage.sessions.is_empty()));
+        }
+        // Complete every preflight first. A blocker in another MCP must not
+        // cause unrelated idle connections to close on a refused update.
+        for (id, _, has_sessions) in &revisions {
+            if *has_sessions {
+                crate::mcp_usage::retire_idle(&self.root, id)?;
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        for (id, commits, _) in revisions {
+            for commit in commits {
+                held.push(io::locked_file_wait(&self.usage_path(id, &commit), true, deadline.saturating_duration_since(std::time::Instant::now()))
+                    .map_err(|_| "An MCP connection did not close cleanly. Restart its AI client, then retry the app update. Installed packages and client settings were kept.".to_string())?);
             }
         }
         Ok(held)
@@ -1521,31 +1555,47 @@ mod tests {
         let spec = crate::setup::legacy(&catalog::entry("reddit").unwrap()).unwrap();
         let mut env = spec.profiles[2].values.clone();
         env.insert("REDDIT_CLIENT_ID".into(), "fixture-application".into());
-        env.insert("REDDIT_CLIENT_SECRET".into(), "fixture-private-value".into());
+        env.insert(
+            "REDDIT_CLIENT_SECRET".into(),
+            "fixture-private-value".into(),
+        );
         env.insert("REDDIT_TIMEOUT_MS".into(), "15000".into());
-        manager.save_setup("reddit", "oauth-app", env.clone()).unwrap();
+        manager
+            .save_setup("reddit", "oauth-app", env.clone())
+            .unwrap();
         assert_eq!(manager.get_config("reddit").unwrap(), env);
         let config_path = directory.path().join("config/reddit.json");
         let original = fs::read(&config_path).unwrap();
         #[cfg(windows)]
         assert!(!String::from_utf8_lossy(&original).contains("fixture-private-value"));
         let state_before = manager.read_state().unwrap();
-        assert!(!serde_json::to_string(&state_before).unwrap().contains("fixture-private-value"));
+        assert!(!serde_json::to_string(&state_before)
+            .unwrap()
+            .contains("fixture-private-value"));
 
         let mut missing = env.clone();
         missing.remove("REDDIT_CLIENT_SECRET");
         assert!(manager.save_setup("reddit", "oauth-app", missing).is_err());
-        assert!(manager.save_setup("reddit", "unknown", env.clone()).is_err());
+        assert!(manager
+            .save_setup("reddit", "unknown", env.clone())
+            .is_err());
         assert!(manager.save_setup("reddit", "archive", env).is_err());
         assert_eq!(fs::read(&config_path).unwrap(), original);
-        assert_eq!(serde_json::to_value(manager.read_state().unwrap()).unwrap(),
-            serde_json::to_value(state_before).unwrap());
+        assert_eq!(
+            serde_json::to_value(manager.read_state().unwrap()).unwrap(),
+            serde_json::to_value(state_before).unwrap()
+        );
 
         let mut archive = spec.profiles[0].values.clone();
         archive.insert("REDDIT_TIMEOUT_MS".into(), "15000".into());
-        manager.save_setup("reddit", "archive", archive.clone()).unwrap();
+        manager
+            .save_setup("reddit", "archive", archive.clone())
+            .unwrap();
         assert_eq!(manager.get_config("reddit").unwrap(), archive);
-        assert!(!manager.get_config("reddit").unwrap().contains_key("REDDIT_CLIENT_SECRET"));
+        assert!(!manager
+            .get_config("reddit")
+            .unwrap()
+            .contains_key("REDDIT_CLIENT_SECRET"));
     }
 
     #[test]
@@ -1555,16 +1605,28 @@ mod tests {
         let mut current = fixture_revision("reddit", 'a');
         let mut legacy = serde_json::to_value(&current).unwrap();
         legacy.as_object_mut().unwrap().remove("setup");
-        assert!(serde_json::from_value::<Revision>(legacy).unwrap().setup.is_none());
+        assert!(serde_json::from_value::<Revision>(legacy)
+            .unwrap()
+            .setup
+            .is_none());
         current.setup = crate::setup::legacy(&catalog::entry("reddit").unwrap());
         let expected = serde_json::to_value(&current.setup).unwrap();
         let mut state = State::default();
-        state.installed.insert("reddit".into(), Installation {
-            current, previous: Some(fixture_revision("reddit", 'b')), blocked_commit: None,
-        });
+        state.installed.insert(
+            "reddit".into(),
+            Installation {
+                current,
+                previous: Some(fixture_revision("reddit", 'b')),
+                blocked_commit: None,
+            },
+        );
         manager.save(&state).unwrap();
         let dashboard = manager.dashboard().unwrap();
-        let reddit = dashboard.catalog.iter().find(|item| item.id == "reddit").unwrap();
+        let reddit = dashboard
+            .catalog
+            .iter()
+            .find(|item| item.id == "reddit")
+            .unwrap();
         assert_eq!(serde_json::to_value(&reddit.setup).unwrap(), expected);
         assert_eq!(reddit.config_fields.len(), 5);
     }
@@ -1703,6 +1765,188 @@ mod tests {
         let active = io::locked_file(&manager.usage_path("reddit", &detached), false).unwrap();
         assert!(manager.app_update_leases().is_err());
         drop(active);
+        assert!(manager.app_update_leases().is_ok());
+    }
+
+    #[cfg(windows)]
+    fn fixture_tracked_session(
+        root: &Path,
+        id: &str,
+        commit: &str,
+        active_requests: usize,
+    ) -> (Vec<fs::File>, PathBuf) {
+        let directory = root.join("sessions").join(id);
+        let token = uuid::Uuid::new_v4().to_string();
+        let live_path = directory.join(format!("{token}.live"));
+        let locks = vec![
+            io::locked_file(&live_path, true).unwrap(),
+            crate::mcp_usage::revision_lease(
+                &root.join("locks").join(id).join(format!("{commit}.lock")),
+            )
+            .unwrap(),
+        ];
+        io::atomic_json(
+            &directory.join(format!("{token}.json")),
+            &json!({"schema":1,"sessionId":token,"commit":commit,"clientId":"codex",
+                "activeRequests":active_requests,"phase":if active_requests > 0 {"working"} else {"idle"}}),
+        )
+        .unwrap();
+        (locks, live_path)
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn app_update_retires_idle_current_retained_and_disconnected_sessions_without_removing_packages(
+    ) {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let current = fixture_revision("reddit", 'a');
+        let mut state = State::default();
+        state.installed.insert(
+            "reddit".into(),
+            Installation {
+                current: current.clone(),
+                previous: None,
+                blocked_commit: None,
+            },
+        );
+        manager.save(&state).unwrap();
+        let state_bytes = fs::read(directory.path().join("state.json")).unwrap();
+        let retained = "b".repeat(40);
+        let retained_dir = directory.path().join("packages/reddit").join(&retained);
+        fs::create_dir_all(&retained_dir).unwrap();
+        fs::write(retained_dir.join("keep.txt"), b"retained package").unwrap();
+
+        let mut relays = Vec::new();
+        // UnknownCheats has no installation or client configuration at all:
+        // disconnecting/removing a pointer does not end a cached live process.
+        for (id, commit) in [
+            ("reddit", &current.commit),
+            ("reddit", &retained),
+            ("unknowncheats", &"c".repeat(40)),
+        ] {
+            let (locks, live_path) = fixture_tracked_session(directory.path(), id, commit, 0);
+            let stop_path = directory.path().join("sessions").join(id).join("stop.json");
+            relays.push(std::thread::spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(3);
+                while !stop_path.exists() {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "Idle relay was not retired"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                drop(locks);
+                fs::remove_file(live_path.with_extension("json")).unwrap();
+                fs::remove_file(live_path).unwrap();
+            }));
+        }
+        let leases = manager.app_update_leases().unwrap();
+        for relay in relays {
+            relay.join().unwrap();
+        }
+        assert_eq!(
+            fs::read(directory.path().join("state.json")).unwrap(),
+            state_bytes
+        );
+        assert_eq!(
+            fs::read(retained_dir.join("keep.txt")).unwrap(),
+            b"retained package"
+        );
+        assert!(io::locked_file(
+            &crate::mcp_usage::gate_path(directory.path(), "reddit"),
+            false
+        )
+        .is_err());
+        assert!(
+            crate::mcp_usage::revision_lease(&manager.usage_path("reddit", &current.commit))
+                .is_err()
+        );
+        assert!(manager
+            .mcp_usage()
+            .unwrap()
+            .iter()
+            .all(|usage| usage.sessions.is_empty()));
+        drop(leases);
+        assert!(io::locked_file(
+            &crate::mcp_usage::gate_path(directory.path(), "reddit"),
+            false
+        )
+        .is_ok());
+        assert!(
+            crate::mcp_usage::revision_lease(&manager.usage_path("reddit", &current.commit))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn app_update_preflights_all_requests_and_unknown_sessions_before_retiring_any_idle_relay() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let (idle, idle_path) =
+            fixture_tracked_session(directory.path(), "reddit", &"a".repeat(40), 0);
+        let idle_stop = directory.path().join("sessions/reddit/stop.json");
+        // Even if a sidecar disagrees with the request gate, its positive count
+        // fails closed. Real in-flight calls are rejected by the gate first.
+        let (active, active_path) =
+            fixture_tracked_session(directory.path(), "unknowncheats", &"b".repeat(40), 1);
+        assert!(manager
+            .app_update_leases()
+            .unwrap_err()
+            .contains("unfinished"));
+        assert!(!idle_stop.exists());
+        drop(active);
+        fs::write(active_path.with_extension("json"), b"stale invalid record").unwrap();
+        // Unlocked stale sidecars are cleaned; a truly legacy lease still blocks.
+        let legacy =
+            io::locked_file(&manager.usage_path("unknowncheats", &"c".repeat(40)), false).unwrap();
+        assert!(manager
+            .app_update_leases()
+            .unwrap_err()
+            .contains("older or unmonitored"));
+        assert!(!idle_stop.exists());
+        assert!(!active_path.exists());
+        drop(legacy);
+        // A live but unreadable sidecar also fails closed before any stop token.
+        fs::write(idle_path.with_extension("json"), b"unreadable live record").unwrap();
+        assert!(manager
+            .app_update_leases()
+            .unwrap_err()
+            .contains("older or unmonitored"));
+        assert!(!idle_stop.exists());
+        drop(idle);
+    }
+
+    #[test]
+    fn app_update_refuses_pending_call_or_handshake_and_releases_preflight_gates() {
+        let directory = tempfile::tempdir().unwrap();
+        let manager = fixture_manager(directory.path());
+        let request = io::locked_file(
+            &crate::mcp_usage::gate_path(directory.path(), "reddit"),
+            false,
+        )
+        .unwrap();
+        assert!(manager
+            .app_update_leases()
+            .unwrap_err()
+            .contains("handshake"));
+        for entry in catalog::catalog() {
+            assert!(!directory
+                .path()
+                .join("sessions")
+                .join(entry.id)
+                .join("stop.json")
+                .exists());
+            if entry.id != "reddit" {
+                assert!(io::locked_file(
+                    &crate::mcp_usage::gate_path(directory.path(), entry.id),
+                    true
+                )
+                .is_ok());
+            }
+        }
+        drop(request);
         assert!(manager.app_update_leases().is_ok());
     }
 

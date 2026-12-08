@@ -307,9 +307,9 @@ pub fn view(root: &Path, client: &str, snapshot: &RuntimeSnapshot) -> ClientRunt
             let can_restart = required && hosts.len() == 1 && hosts.iter().all(|host| host.automatic);
             let labels: BTreeSet<_> = hosts.iter().map(|host| host.label.to_string()).collect();
             let message = if required && can_restart {
-                "Configuration saved. Restart the running app to load the new MCP servers.".into()
+                "Configuration saved. Restart the running app to apply the MCP configuration changes.".into()
             } else if required {
-                "Configuration saved. Finish your work, then restart the owning app or CLI session to load the new MCP servers. The hub will not interrupt a terminal or an editor host.".into()
+                "Configuration saved. Finish your work, then restart the owning app or CLI session to apply the MCP configuration changes. The hub will not interrupt a terminal or an editor host.".into()
             } else if hosts.is_empty() {
                 "Configuration saved. New client sessions can load these MCP servers.".into()
             } else {
@@ -321,7 +321,7 @@ pub fn view(root: &Path, client: &str, snapshot: &RuntimeSnapshot) -> ClientRunt
     }
 }
 
-/// Called only after a successful configuration addition, including auto-sync.
+/// Called after successful configuration additions or removals, including auto-sync.
 /// Take the union: another install must not forget a still-open old session.
 pub fn changed(root: &Path, client: &str, before: &RuntimeSnapshot) -> ClientRuntime {
     let after = capture();

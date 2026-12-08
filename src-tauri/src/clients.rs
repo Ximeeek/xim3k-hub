@@ -1482,6 +1482,7 @@ fn disconnect_target(
     if let Some(reason) = &target.unsupported {
         return Err(reason.clone());
     }
+    let runtime_before = crate::client_runtime::capture();
     let original = snapshot(&target.config_path)?;
     let history = ownership_history(root, target, Some(&original))?;
     let active: Vec<_> = history
@@ -1584,6 +1585,9 @@ fn disconnect_target(
     )?;
     if changed {
         commit_config(&target.config_path, &original, &removal.bytes)?;
+        // Removing configuration does not unload an already running process.
+        // Track that generation just as for additions, without terminating it.
+        let _ = crate::client_runtime::changed(root, &target.id, &runtime_before);
     }
     io::atomic_json(
         &dir.join("disconnect-state.json"),
@@ -1788,7 +1792,8 @@ mod tests {
         fs::write(&path, b"{\"personal\":true}").unwrap();
         connect_target_locked(dir.path(), &spec, &servers()).unwrap();
         // The runtime module stores restart generations beside connection
-        // receipts; this synthetic receipt exercises an active session.
+        // receipts. Its synthetic PID is absent from the isolated runtime;
+        // disconnect may now reconcile that stale receipt, never own its data.
         let mut known = servers();
         known.extend(launcher("elhacker"));
         connect_target_locked(dir.path(), &spec, &launcher("elhacker")).unwrap();
@@ -1800,7 +1805,7 @@ mod tests {
         let result = disconnect_target_locked(dir.path(), &spec, &known).unwrap();
         assert_eq!(result.removed, ["xim3k-elhacker", "xim3k-reddit"]);
         assert!(path.exists());
-        assert!(connection_dir(dir.path(), &spec.id)
+        assert!(!connection_dir(dir.path(), &spec.id)
             .join("restart.json")
             .exists());
     }
