@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ClientMark } from "./ClientMark";
+import { Tooltip } from "./Tooltip";
 import { ClientRestartDialog } from "./ClientRestartDialog";
 import type { RestartPrompt } from "./ClientRestartDialog";
 import { displayLocalPath } from "./privacy";
@@ -67,12 +68,14 @@ function Surface({ name }: { name: string }) {
     : /IDE|code|editor/i.test(name)
       ? Code2
       : Monitor;
-  return (
-    <span className="ai-surface" title={description} aria-label={description}>
+  const badge = (
+    <span className="ai-surface" aria-label={description}>
       <Icon size={10} aria-hidden="true" />
       {label}
     </span>
   );
+  return description ? <Tooltip title="Agentic Development Platform"
+    content="An AI workspace with an editor and coding agents. This badge identifies the client's app integration; CLI and desktop connections are listed separately.">{badge}</Tooltip> : badge;
 }
 
 function ClientCard({

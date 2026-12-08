@@ -1,0 +1,24 @@
+.report-bug-panel form { display: flex; flex-direction: column; gap: 15px; }
+.report-bug-project { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.report-bug-project > label, .report-bug-field > span { color: var(--ink); font-size: 10px; font-weight: 550; }
+.report-bug-project .hub-select-trigger { max-width: 72%; }
+.report-bug-project .hub-select-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.report-bug-field { display: flex; flex-direction: column; gap: 8px; }
+.report-bug-field input, .report-bug-field textarea {
+  width: 100%;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface, #f8faf4);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.65;
+}
+.report-bug-field textarea { resize: none; }
+.report-bug-field input::placeholder, .report-bug-field textarea::placeholder { color: var(--muted, #75816a); opacity: 0.8; }
+.report-bug-field input:focus-visible, .report-bug-field textarea:focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
+.report-bug-privacy { margin: 0; color: var(--muted, #75816a); font-size: 9px; line-height: 1.75; }
+.report-bug-footer { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-height: 35px; }
+.report-bug-footer > .button { flex-shrink: 0; white-space: nowrap; }
+.report-bug-error { font-size: 10px; line-height: 1.6; color: var(--orange); }
