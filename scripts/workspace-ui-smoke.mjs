@@ -35,7 +35,7 @@ try {
     localStorage.setItem("xim3k-hub:appearance", JSON.stringify({ theme: "dark", motion: "full" }));
     window.isTauri = true;
     const state = JSON.parse(sessionStorage.getItem("workspace-fixture") || "null") || {
-      excluded: [], clients: ["codex", "claude"], installed: ["unknowncheats", "reddit", "stackoverflow"], calls: [], failNext: false,
+      excluded: [], clients: ["codex", "claude"], installed: ["unknowncheats", "reddit", "stackoverflow"], calls: [], failNext: false, delay: 150, reads: 0,
     };
     const persist = () => sessionStorage.setItem("workspace-fixture", JSON.stringify(state));
     const repos = { unknowncheats: "unknowcheats-mcp", reddit: "reddit-hacking-mcp", stackoverflow: "stackoverflow-mcp", "bugbounty-forum": "bugbounty-forum-mcp", underc0de: "underc0de-mcp", elhacker: "elhacker-mcp" };
@@ -45,7 +45,7 @@ try {
       preferences: { autoUpdate: false }, runtime: { ready: true, nodeVersion: "v22" }, activity: [], busy: [] });
     const edge = (clientId, mcpId) => ({ mcpId, enabled: !state.excluded.includes(`${clientId}:${mcpId}`), connected: !state.excluded.includes(`${clientId}:${mcpId}`), removable: true, conflict: false, problem: null });
     const graph = () => ({ clients: state.clients.map((id) => ({ id, name: names[id], running: id === "codex", restartRequired: false, problem: null, edges: state.installed.map((mcpId) => edge(id, mcpId)) })) });
-    window.__workspaceFixture = { state: () => structuredClone(state), failNext() { state.failNext = true; persist(); }, many() { state.clients = Array.from({ length: 18 }, (_, i) => `test-${i}`); for (const id of state.clients) names[id] = `Client ${id}`; persist(); }, clear() { state.clients = []; persist(); } };
+    window.__workspaceFixture = { state: () => structuredClone(state), delay(ms) { state.delay = ms; persist(); }, six() { state.installed = Object.keys(repos); persist(); }, failNext() { state.failNext = true; persist(); }, many() { state.clients = Array.from({ length: 18 }, (_, i) => `test-${i}`); for (const id of state.clients) names[id] = `Client ${id}`; persist(); }, clear() { state.clients = []; persist(); } };
     let sequence = 0;
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
     window.__TAURI_INTERNALS__ = {
@@ -55,17 +55,17 @@ try {
         if (command === "get_dashboard") return dashboard();
         if (command === "get_mcp_usage") return [];
         if (command === "restore_app_update") return null;
-        if (command === "get_workspace_graph") return graph();
+        if (command === "get_workspace_graph") { ++state.reads; persist(); return graph(); }
         if (command === "get_client_config") return '{"mcpServers":{}}';
         if (command === "detect_ai_clients") return { installedCount: state.installed.length, clients: ["codex", "claude", "cursor"].map((id) => ({ id, name: names[id], description: "Synthetic AI client", surfaces: ["CLI", "IDE"], detected: true, evidence: [], configPath: "C:/fixture/client.json", format: "JSON", docsUrl: "", restartHint: "Restart to reload configuration.", added: [], connected: state.clients.includes(id) ? state.installed.filter((mcpId) => edge(id, mcpId).connected).map((mcpId) => `xim3k-${mcpId}`) : [], conflicts: [], problem: null, canConnect: !state.clients.includes(id), autoSyncEnabled: state.clients.includes(id), undoAvailable: false, disconnectAvailable: state.clients.includes(id), lastConnectedAt: null, runtime })) };
         if (command === "set_workspace_connection") {
           state.calls.push(structuredClone(args)); persist();
-          await new Promise((resolve) => setTimeout(resolve, 150));
+          await new Promise((resolve) => setTimeout(resolve, state.delay));
           if (state.failNext) { state.failNext = false; persist(); throw new Error("Fixture write refused. No settings changed."); }
           const key = `${args.clientId}:${args.mcpId}`;
           state.excluded = state.excluded.filter((item) => item !== key);
           if (!args.enabled) state.excluded.push(key);
-          persist(); return { ...args, changed: true, message: "Connection saved.", runtime };
+          persist(); return { ...args, changed: true, message: "Connection saved.", runtime: { ...runtime, running: args.clientId === "codex", restartRequired: args.clientId === "codex" } };
         }
         if (command === "connect_ai_client") { if (!state.clients.includes(args.clientId)) state.clients.push(args.clientId); persist(); return { clientId: args.clientId, added: [], unchanged: [], conflicts: [], backupPath: null, operationId: null, message: "Client connected.", runtime }; }
         if (command === "open_external") { window.__openedExternal = args.url; return; }
@@ -81,6 +81,12 @@ try {
   const check = async (name, work) => { await work(); checks.push(name); console.log(`PASS ${name}`); };
   const openGraph = () => page.getByRole("button", { name: "Open personal workspace", exact: true }).click();
   const route = (source, client) => page.getByRole("switch", { name: `${source} to ${client}`, exact: true });
+  const idle = () => page.waitForFunction(() => document.querySelector(".workspace-graph-shell")?.getAttribute("aria-busy") === "false");
+  const dragBy = async (locator, dx, dy) => {
+    const rect = await locator.boundingBox(); assert.ok(rect);
+    const start = { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    await page.mouse.move(start.x, start.y); await page.mouse.down(); await page.mouse.move(start.x + dx, start.y + dy, { steps: 12 }); await page.mouse.up();
+  };
   await check("project link, development badge and first-install introduction", async () => {
     await page.locator(".mcp-card").first().waitFor();
     await page.locator(".github-link").click();
@@ -109,6 +115,7 @@ try {
     await toggle.click();
     await page.waitForFunction(() => document.querySelector('[aria-label="UnknownCheats to Codex"]').getAttribute("aria-checked") === "false");
     assert.equal(await page.locator(".workspace-wire:not(.preview)").count(), 5);
+    await page.waitForFunction(() => document.querySelector(".workspace-graph-shell").getAttribute("aria-busy") === "false");
     await page.reload(); await openGraph();
     await page.getByRole("button", { name: "Select UnknownCheats", exact: true }).click();
     assert.equal(await route("UnknownCheats", "Codex").getAttribute("aria-checked"), "false");
@@ -138,9 +145,11 @@ try {
     assert.equal(await route("UnknownCheats", "Codex").getAttribute("aria-checked"), "true");
     await route("UnknownCheats", "Codex").click();
     await page.waitForFunction(() => document.querySelector('[aria-label="UnknownCheats to Codex"]').getAttribute("aria-checked") === "false");
+    await page.waitForFunction(() => document.querySelector(".workspace-graph-shell").getAttribute("aria-busy") === "false");
     const before = (await page.evaluate(() => window.__workspaceFixture.state())).calls.length;
     await page.getByRole("button", { name: "Connect to all clients", exact: true }).click();
     await page.waitForFunction(() => document.querySelector('[aria-label="UnknownCheats to Codex"]').getAttribute("aria-checked") === "true");
+    await page.waitForFunction(() => document.querySelector(".workspace-graph-shell").getAttribute("aria-busy") === "false");
     assert.equal((await page.evaluate(() => window.__workspaceFixture.state())).calls.length, before + 1);
   });
   await check("AI clients Connect adds a graph destination with all installed MCPs", async () => {
@@ -165,11 +174,109 @@ try {
       await page.getByRole("button", { name: "Select Stack Overflow", exact: true }).click();
     }
   });
+  await check("MCP and client nodes drag freely, track their wires, persist, cancel and reset", async () => {
+    await idle(); await page.getByRole("button", { name: "Reset graph layout", exact: true }).click();
+    const source = page.locator('[data-workspace-source="unknowncheats"]');
+    const before = await source.boundingBox();
+    const pathBefore = await page.locator(".workspace-wire").first().getAttribute("d");
+    await dragBy(source.locator(".workspace-node-main"), 64, -35);
+    const after = await source.boundingBox();
+    assert.ok(Math.abs(after.x - before.x - 64) < 2); assert.ok(Math.abs(after.y - before.y + 35) < 2);
+    assert.notEqual(await page.locator(".workspace-wire").first().getAttribute("d"), pathBefore);
+    const client = page.locator('[data-workspace-client="codex"]');
+    const clientBefore = await client.boundingBox();
+    await dragBy(client.locator(".workspace-node-main"), -60, 40);
+    assert.ok(Math.abs((await client.boundingBox()).x - clientBefore.x + 60) < 2);
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("xim3k-hub:graph-positions:v1")));
+    assert.ok(saved["mcp:unknowncheats"]); assert.ok(saved["client:codex"]);
+    await page.getByRole("button", { name: "AI clients", exact: true }).click(); await openGraph();
+    assert.ok(Math.abs(await source.evaluate((node) => parseFloat(node.style.left)) - saved["mcp:unknowncheats"].x) < .01);
+    const rect = await source.boundingBox();
+    await page.mouse.move(rect.x + 50, rect.y + 25); await page.mouse.down(); await page.mouse.move(rect.x + 100, rect.y + 75);
+    await page.keyboard.press("Escape"); await page.mouse.up();
+    assert.ok(Math.abs(await source.evaluate((node) => parseFloat(node.style.left)) - saved["mcp:unknowncheats"].x) < .01);
+    await page.reload(); await openGraph();
+    assert.ok(Math.abs(await source.evaluate((node) => parseFloat(node.style.left)) - saved["mcp:unknowncheats"].x) < .01);
+    await source.locator("button.workspace-node-main").focus(); await page.keyboard.press("ArrowRight");
+    assert.ok(Math.abs(await source.evaluate((node) => parseFloat(node.style.left)) - saved["mcp:unknowncheats"].x - 16) < .01);
+    await page.getByRole("button", { name: "Reset graph layout", exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem("xim3k-hub:graph-positions:v1"))), {});
+  });
+  await check("client endpoint dragging disconnects only the selected MCP; return and Escape cancel", async () => {
+    await page.getByRole("button", { name: "Select UnknownCheats", exact: true }).click();
+    const port = page.getByRole("button", { name: "Drag to disconnect UnknownCheats from Codex", exact: true });
+    const before = await page.evaluate(() => window.__workspaceFixture.state().calls.length);
+    const rect = await port.boundingBox(), x = rect.x + rect.width / 2, y = rect.y + rect.height / 2;
+    await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x - 50, y + 25); await page.mouse.move(x, y); await page.mouse.up();
+    assert.equal(await page.evaluate(() => window.__workspaceFixture.state().calls.length), before);
+    await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x - 50, y + 25); await page.keyboard.press("Escape"); await page.mouse.up();
+    assert.equal(await page.evaluate(() => window.__workspaceFixture.state().calls.length), before);
+    await dragBy(port, -65, 35); await idle();
+    assert.equal(await route("UnknownCheats", "Codex").getAttribute("aria-checked"), "false");
+    assert.equal((await page.evaluate(() => window.__workspaceFixture.state())).calls.length, before + 1);
+    assert.equal((await page.evaluate(() => window.__workspaceFixture.state())).calls.at(-1).mcpId, "unknowncheats");
+    await route("UnknownCheats", "Codex").click(); await idle();
+  });
+  await check("plain wheel zoom anchors the pointer and does not scroll the page or reset on refresh", async () => {
+    const canvas = page.locator(".workspace-canvas");
+    const rect = await canvas.boundingBox();
+    const transform = () => page.locator(".workspace-stage").evaluate((node) => {
+      const matrix = new DOMMatrix(getComputedStyle(node).transform); return { scale: matrix.a, x: matrix.e, y: matrix.f };
+    });
+    const before = await transform();
+    const anchor = { x: rect.width * .55, y: rect.height * .4 };
+    const scroll = await page.evaluate(() => Array.from(document.querySelectorAll("*")).filter((el) => el.scrollTop).map((el) => el.scrollTop));
+    await canvas.evaluate((node) => node.addEventListener("wheel", (event) => {
+      const rect = node.getBoundingClientRect(); window.__lastGraphWheel = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    }, { once: true }));
+    await page.mouse.move(rect.x + anchor.x, rect.y + anchor.y); await page.mouse.wheel(0, -170); await page.waitForTimeout(100);
+    const after = await transform();
+    const actualAnchor = await page.evaluate(() => window.__lastGraphWheel);
+    assert.ok(after.scale > before.scale);
+    assert.ok(Math.abs((actualAnchor.x - after.x) / after.scale - (actualAnchor.x - before.x) / before.scale) < .01, JSON.stringify({ before, after, actualAnchor }));
+    assert.ok(Math.abs((actualAnchor.y - after.y) / after.scale - (actualAnchor.y - before.y) / before.scale) < .01, JSON.stringify({ before, after, actualAnchor }));
+    assert.deepEqual(await page.evaluate(() => Array.from(document.querySelectorAll("*")).filter((el) => el.scrollTop).map((el) => el.scrollTop)), scroll);
+    await page.mouse.wheel(0, 170); await page.waitForTimeout(100);
+    assert.ok(Math.abs((await transform()).scale - before.scale) < .001);
+    const afterRoundTrip = await transform();
+    const reads = await page.evaluate(() => window.__workspaceFixture.state().reads);
+    await page.waitForFunction((count) => window.__workspaceFixture.state().reads > count, reads, { timeout: 8000 });
+    assert.deepEqual(await transform(), afterRoundTrip);
+    await page.getByRole("button", { name: "Fit graph", exact: true }).click();
+  });
+  await check("six slow connection writes never block switches and finish after tab navigation", async () => {
+    await page.evaluate(() => { window.__workspaceFixture.six(); window.__workspaceFixture.delay(600); });
+    await page.reload(); await openGraph();
+    await page.getByRole("button", { name: "Select Codex", exact: true }).click();
+    const toggleBefore = await route("Reddit", "Codex").boundingBox();
+    const names = ["UnknownCheats", "Reddit", "Stack Overflow", "bugbounty.forum", "Underc0de", "elhacker.net"];
+    const before = await page.evaluate(() => window.__workspaceFixture.state().calls.length);
+    const start = Date.now();
+    for (const source of names) {
+      const toggle = route(source, "Codex"); await toggle.click();
+      assert.equal(await toggle.getAttribute("aria-checked"), "false");
+      assert.equal(await toggle.isEnabled(), true);
+    }
+    assert.ok(Date.now() - start < 2000, "six clicks must not wait for six 600ms writes");
+    assert.equal(await page.locator(".workspace-graph-shell").getAttribute("aria-busy"), "true");
+    await page.getByRole("button", { name: "AI clients", exact: true }).click(); await openGraph();
+    await page.getByRole("button", { name: "Select Codex", exact: true }).click();
+    for (const source of names) assert.equal(await route(source, "Codex").getAttribute("aria-checked"), "false");
+    await idle();
+    const toggleAfter = await route("Reddit", "Codex").boundingBox();
+    assert.ok(Math.abs(toggleAfter.y - toggleBefore.y) < 1, "restart feedback must not move the connection switches");
+    assert.equal(await page.evaluate(() => window.__workspaceFixture.state().calls.length), before + 6);
+    await page.evaluate(() => window.__workspaceFixture.delay(150));
+    for (const source of names) await route(source, "Codex").click();
+    await idle();
+    await page.reload(); await openGraph();
+    assert.equal(await page.locator(".workspace-wire:not(.preview)").count(), 18);
+  });
   await check("large client collections fit and completely disconnected workspaces explain enrollment", async () => {
     await page.evaluate(() => window.__workspaceFixture.many());
     await page.getByRole("button", { name: "AI clients", exact: true }).click(); await openGraph();
     await page.waitForFunction(() => document.querySelectorAll(".workspace-node.client").length === 18);
-    assert.equal(await page.locator(".workspace-wire:not(.preview)").count(), 54);
+    assert.equal(await page.locator(".workspace-wire:not(.preview)").count(), 108);
     await page.getByRole("button", { name: "Fit graph", exact: true }).click();
     await page.evaluate(() => window.__workspaceFixture.clear());
     await page.getByRole("button", { name: "AI clients", exact: true }).click(); await openGraph();

@@ -76,10 +76,16 @@ The hub application has a separate signed updater, available in **Updates** and 
 
 Open **Personal workspace** in the sidebar for the connection graph. Only clients
 explicitly connected through **AI clients** appear. Drag an installed MCP's output
-port to a client, or select a node and use its connection switches. Excluded MCPs
-stay excluded across hub restarts and future installations. Lines describe saved
-configuration, not active tool calls. Edited and manually created client entries
-remain protected. See [the connection contract](docs/WORKSPACE-CONNECTIONS.md).
+port to a client, or select a node and use its connection switches. Changes appear
+immediately and save in the background; pending links are dashed. You can edit
+other connections or switch tabs while the queue saves. Select an MCP, then drag
+a highlighted client input port away to disconnect; drop back or press Esc to
+cancel. Drag either kind of node to arrange the graph, scroll over the canvas to
+zoom around the pointer, and use Fit or Reset layout when needed. Node positions
+are saved locally. Excluded MCPs stay excluded across hub restarts and future
+installations. Saved lines describe configuration, not active tool calls. Edited
+and manually created client entries remain protected. See
+[the connection contract](docs/WORKSPACE-CONNECTIONS.md).
 
 Settings includes **Report a bug**. Choose the hub or a catalog MCP and describe
 the problem; the hub opens the corresponding GitHub issue draft for review and

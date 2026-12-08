@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ArrowDown,
   ArrowRight,
@@ -72,6 +73,8 @@ import { searchShortcut } from "./selectNavigation";
 import { StartupScreen } from "./StartupScreen";
 import "./transfer-controls.css";
 import { WorkspaceGraph } from "./WorkspaceGraph";
+import { WorkspaceStore } from "./workspaceStore";
+import type { WorkspaceChange, WorkspaceGraph as WorkspaceGraphData } from "./workspaceModel";
 import { WorkspaceIntroduction, dismissWorkspaceIntroduction } from "./WorkspaceIntroduction";
 import { ReportBug } from "./ReportBug";
 
@@ -265,6 +268,24 @@ export default function App() {
   const selected = dashboard.catalog.find((m) => m.id === selectedId);
   const notify = (text: string, error = false) =>
     setToast({ text: displayLocalPath(text), error });
+  const [workspace] = useState(() => new WorkspaceStore({
+    read: () => invoke<WorkspaceGraphData>("get_workspace_graph"),
+    write: (intent) => invoke<WorkspaceChange>("set_workspace_connection", intent),
+    reportError: (message) => setToast({ text: displayLocalPath(message), error: true }),
+  }, native));
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    const subscription = getCurrentWindow().onCloseRequested((event) => {
+      if (!Object.keys(workspace.getSnapshot().pending).length) return;
+      event.preventDefault();
+      setToast({ text: "Finishing connection saves before closing…" });
+      void workspace.whenIdle().then(() => { if (!disposed) return getCurrentWindow().close(); }).catch(() => {
+        setToast({ text: "The window could not close. Please try again.", error: true });
+      });
+    });
+    return () => { disposed = true; void subscription.then((unlisten) => unlisten()); };
+  }, [workspace]);
   const getDashboard = async () => {
     if (!native) return;
     const request = ++dashboardRequest.current;
@@ -999,7 +1020,7 @@ export default function App() {
               onExplore={() => navigate("catalog")}
             />
           )}
-          {page === "workspace" && <WorkspaceGraph installed={installed} notify={notify}
+          {page === "workspace" && <WorkspaceGraph installed={installed} store={workspace}
             onClients={() => navigate("clients")} onExplore={() => navigate("catalog")} />}
           {page === "settings" && (
             <Settings

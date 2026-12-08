@@ -1,197 +1,174 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { ArrowRight, Check, CircleHelp, Focus, GitBranch, Grip, LoaderCircle, Minus, MousePointer2, Plus, RefreshCw, ShieldCheck, Unplug } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { KeyboardEvent, MouseEvent, PointerEvent } from "react";
+import { isTauri } from "@tauri-apps/api/core";
+import { ArrowRight, Check, CircleHelp, Focus, GitBranch, Grip, LoaderCircle, Minus, MousePointer2, Plus, RefreshCw, RotateCcw, ShieldCheck, Unplug } from "lucide-react";
 import { SourceLogo } from "./SourceLogo";
 import { ClientMark } from "./ClientMark";
-import { errorText } from "./model";
 import type { McpView } from "./model";
-import { connectionPath, edgeState, fitGraph, graphLayout, NODE_HEIGHT, NODE_WIDTH, zoomGraph } from "./workspaceModel";
-import type { GraphPoint, GraphSelection, GraphViewport, WorkspaceChange, WorkspaceClient, WorkspaceEdge, WorkspaceGraph as GraphData } from "./workspaceModel";
+import { connectionPath, connectionWritable, edgeState, fitGraph, graphBounds, graphLayout, GRAPH_POSITIONS_KEY, NODE_HEIGHT, NODE_WIDTH, nodeKey, parseNodePositions, zoomGraph } from "./workspaceModel";
+import type { GraphPoint, GraphSelection, GraphViewport, NodePositions, WorkspaceClient } from "./workspaceModel";
+import { connectionKey } from "./workspaceStore";
+import type { WorkspaceStore } from "./workspaceStore";
 import "./workspace.css";
 
 const native = isTauri();
-type Props = { installed: McpView[]; notify: (message: string, error?: boolean) => void; onClients: () => void; onExplore: () => void };
-type Drag = { id: string; pointer: number; from: GraphPoint; to: GraphPoint };
+type Props = { installed: McpView[]; store: WorkspaceStore; onClients: () => void; onExplore: () => void };
+type LinkDrag = { id: string; pointer: number; from: GraphPoint; to: GraphPoint; start: GraphPoint; clientId?: string };
+type NodeDrag = { key: string; pointer: number; start: GraphPoint; position: GraphPoint; moved: boolean };
 type Pan = { pointer: number; x: number; y: number; start: GraphViewport };
+const moved = (a: GraphPoint, b: GraphPoint, threshold = 6) => Math.hypot(a.x - b.x, a.y - b.y) >= threshold;
+const boundedPoint = (point: GraphPoint) => ({ x: Math.max(-10000, Math.min(10000, point.x)), y: Math.max(-10000, Math.min(10000, point.y)) });
 
-function writable(edge: WorkspaceEdge | undefined, client: WorkspaceClient, enabled: boolean) {
-  return !client.problem && Boolean(edge) && !edge?.conflict && !edge?.problem && (enabled ? !edge?.connected : Boolean(edge?.removable));
-}
-
-export function WorkspaceGraph({ installed, notify, onClients, onExplore }: Props) {
-  const [graph, setGraph] = useState<GraphData>({ clients: [] });
-  const [loading, setLoading] = useState(native);
-  const [error, setError] = useState("");
-  const [feedback, setFeedback] = useState("");
-  const [working, setWorking] = useState<string | null>(null);
+export function WorkspaceGraph({ installed, store, onClients, onExplore }: Props) {
+  const { graph, loading, error, feedback, feedbackError, pending } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const pendingCount = Object.keys(pending).length;
   const [selection, setSelection] = useState<GraphSelection | null>(null);
   const [viewport, setViewport] = useState<GraphViewport>({ x: 0, y: 0, scale: 1 });
-  const [size, setSize] = useState({ width: 800, height: 500 });
-  const [drag, setDrag] = useState<Drag | null>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [positions, setPositions] = useState<NodePositions>(() => {
+    try { return parseNodePositions(localStorage.getItem(GRAPH_POSITIONS_KEY)); } catch { return {}; }
+  });
+  const [drag, setDrag] = useState<LinkDrag | null>(null);
   const [dropId, setDropId] = useState<string | null>(null);
-  const canvas = useRef<HTMLDivElement>(null);
-  const writing = useRef(false);
-  const scanning = useRef<Promise<void> | null>(null);
-  const alive = useRef(true);
-  const request = useRef(0);
-  const pan = useRef<Pan | null>(null);
-  const handledPortDrag = useRef(false);
   const [panning, setPanning] = useState(false);
+  const [movingNode, setMovingNode] = useState<string | null>(null);
   const [linkSource, setLinkSource] = useState<string | null>(null);
+  const canvas = useRef<HTMLDivElement>(null);
+  const pan = useRef<Pan | null>(null);
+  const nodeDrag = useRef<NodeDrag | null>(null);
+  const handledPortDrag = useRef(false);
+  const suppressNodeClick = useRef<string | null>(null);
+  const fittedSize = useRef("");
+  const dragging = useRef(false);
   const layout = useMemo(() => graphLayout(installed.length, graph.clients.length), [installed.length, graph.clients.length]);
+  const sourcePosition = (id: string, index: number) => positions[nodeKey("mcp", id)] || layout.sources[index];
+  const clientPosition = (id: string, index: number) => positions[nodeKey("client", id)] || layout.clients[index];
+  const bounds = graphBounds([...installed.map((source, index) => sourcePosition(source.id, index)), ...graph.clients.map((client, index) => clientPosition(client.id, index))]);
   const scope = installed.map((source) => source.id).sort().join(",");
+  const fit = () => setViewport(fitGraph(size.width, Math.max(100, size.height - 60), bounds));
 
-  const refresh = async (quiet = false) => {
-    if (!native || (quiet && writing.current)) return;
-    if (scanning.current) {
-      if (quiet) return;
-      await scanning.current;
-      if (!alive.current) return;
-    }
-    const token = ++request.current;
-    const flight = (async () => { try {
-      const next = await invoke<GraphData>("get_workspace_graph");
-      if (!alive.current || token !== request.current) return;
-      setGraph(next);
-      setError("");
-    } catch (failure) {
-      if (alive.current && token === request.current) setError(errorText(failure));
-    } finally {
-      if (alive.current && token === request.current) setLoading(false);
-    } })();
-    scanning.current = flight;
-    try { await flight; } finally { if (scanning.current === flight) scanning.current = null; }
-  };
-  const latestRefresh = useRef(refresh);
-  latestRefresh.current = refresh;
   useEffect(() => {
-    alive.current = true;
-    const check = () => { if (!document.hidden) void latestRefresh.current(true); };
+    const check = () => { if (!document.hidden && !dragging.current) void store.refresh(); };
     window.addEventListener("focus", check);
     const timer = window.setInterval(check, 5000);
-    return () => { alive.current = false; ++request.current; window.clearInterval(timer); window.removeEventListener("focus", check); };
-  }, []);
-  useEffect(() => { void latestRefresh.current(); }, [scope]);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", check); };
+  }, [store]);
+  useEffect(() => { void store.refresh(); }, [scope, store]);
   useEffect(() => {
-    if (!canvas.current) return;
+    const element = canvas.current;
+    if (!element) return;
     const observer = new ResizeObserver(([entry]) => setSize({ width: entry.contentRect.width, height: entry.contentRect.height }));
-    observer.observe(canvas.current);
-    return () => observer.disconnect();
+    observer.observe(element);
+    const wheel = (event: WheelEvent) => {
+      event.preventDefault(); event.stopPropagation();
+      if (dragging.current) return;
+      const rect = element.getBoundingClientRect();
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1);
+      setViewport((current) => zoomGraph(current, current.scale * Math.exp(-Math.max(-800, Math.min(800, delta)) * 0.002), { x: event.clientX - rect.left, y: event.clientY - rect.top }));
+    };
+    element.addEventListener("wheel", wheel, { passive: false });
+    return () => { observer.disconnect(); element.removeEventListener("wheel", wheel); };
   }, []);
-  useEffect(() => { setViewport(fitGraph(size.width, size.height, layout)); }, [layout, size]);
+  useEffect(() => {
+    const key = `${size.width}:${size.height}`;
+    if (fittedSize.current !== key && !loading && size.width && size.height) {
+      fittedSize.current = key;
+      setViewport(fitGraph(size.width, Math.max(100, size.height - 60), bounds));
+    }
+  }, [loading, size, bounds]);
   useEffect(() => {
     if (!selection) return;
     if (selection.kind === "mcp" && !installed.some((source) => source.id === selection.id) ||
       selection.kind === "client" && !graph.clients.some((client) => client.id === selection.id)) setSelection(null);
   }, [scope, graph.clients, selection, installed]);
-
-  const change = async (client: WorkspaceClient, sourceId: string, enabled: boolean) => {
-    if (!native || writing.current || loading || error) return;
-    const edge = client.edges.find((item) => item.mcpId === sourceId);
-    if (!writable(edge, client, enabled)) return;
-    writing.current = true;
-    ++request.current;
-    setWorking(`${client.id}:${sourceId}`);
-    setFeedback("");
-    try {
-      const result = await invoke<WorkspaceChange>("set_workspace_connection", { clientId: client.id, mcpId: sourceId, enabled });
-      notify(result.message);
-      if (alive.current) setFeedback(result.message);
-    } catch (failure) {
-      const message = errorText(failure);
-      notify(message, true);
-      if (alive.current) setFeedback(message);
-    } finally {
-      // Read back the authoritative config. No optimistic checkmarks or edges.
-      await refresh();
-      writing.current = false;
-      if (alive.current) setWorking(null);
-    }
-  };
-  const connectAll = async (sourceId: string) => {
-    if (!native || writing.current || loading || error) return;
-    const targets = graph.clients.filter((client) => writable(client.edges.find((edge) => edge.mcpId === sourceId), client, true));
-    if (!targets.length) return;
-    writing.current = true;
-    ++request.current;
-    setWorking(`all:${sourceId}`);
-    let completed = 0;
-    const failed: string[] = [];
-    try {
-      for (const client of targets) {
-        try {
-          await invoke<WorkspaceChange>("set_workspace_connection", { clientId: client.id, mcpId: sourceId, enabled: true });
-          ++completed;
-        } catch { failed.push(client.name); }
-      }
-      const message = failed.length
-        ? `${completed} connections saved. Check AI clients for: ${failed.join(", ")}.`
-        : `${completed} connections saved. Running AI clients may need a restart.`;
-      notify(message, Boolean(failed.length));
-      if (alive.current) setFeedback(message);
-    } finally {
-      await refresh();
-      writing.current = false;
-      if (alive.current) setWorking(null);
-    }
-  };
-  const point = (event: { clientX: number; clientY: number }): GraphPoint => {
-    const bounds = canvas.current!.getBoundingClientRect();
-    return { x: (event.clientX - bounds.left - viewport.x) / viewport.scale, y: (event.clientY - bounds.top - viewport.y) / viewport.scale };
-  };
-  const startLink = (event: PointerEvent<HTMLButtonElement>, index: number) => {
-    if (working || error || !native) return;
-    event.preventDefault(); event.stopPropagation();
-    handledPortDrag.current = false;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    const id = installed[index].id;
-    const position = layout.sources[index];
-    const from = { x: position.x + NODE_WIDTH, y: position.y + NODE_HEIGHT / 2 };
-    setSelection({ kind: "mcp", id });
-    setLinkSource(id);
-    setDrag({ id, pointer: event.pointerId, from, to: point(event) });
-  };
-  const stopPointer = (event: PointerEvent<HTMLDivElement>) => {
-    if (drag?.pointer === event.pointerId) {
-      const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-workspace-client]");
-      const client = graph.clients.find((item) => item.id === target?.dataset.workspaceClient);
-      if (client) { handledPortDrag.current = true; void change(client, drag.id, true); setLinkSource(null); }
-      setDrag(null); setDropId(null);
-    }
-    pan.current = null; setPanning(false);
-  };
-  const zoom = (factor: number) => setViewport((current) => zoomGraph(current, current.scale * factor, { x: size.width / 2, y: size.height / 2 }));
   useEffect(() => {
-    const element = canvas.current;
-    if (!element) return;
-    const wheel = (event: WheelEvent) => {
-      if (!(event.ctrlKey || event.metaKey)) return;
-      event.preventDefault();
-      const rect = element.getBoundingClientRect();
-      setViewport((current) => zoomGraph(current, current.scale * Math.exp(-event.deltaY * 0.002), { x: event.clientX - rect.left, y: event.clientY - rect.top }));
-    };
-    element.addEventListener("wheel", wheel, { passive: false });
-    return () => element.removeEventListener("wheel", wheel);
-  }, []);
+    if (movingNode) return;
+    try { localStorage.setItem(GRAPH_POSITIONS_KEY, JSON.stringify(positions)); } catch { /* Dragging still works when storage is unavailable. */ }
+  }, [positions, movingNode]);
 
   const selectedSource = selection?.kind === "mcp" ? installed.find((source) => source.id === selection.id) : undefined;
   const selectedClient = selection?.kind === "client" ? graph.clients.find((client) => client.id === selection.id) : undefined;
+  const point = (event: { clientX: number; clientY: number }): GraphPoint => {
+    const rect = canvas.current!.getBoundingClientRect();
+    return { x: (event.clientX - rect.left - viewport.x) / viewport.scale, y: (event.clientY - rect.top - viewport.y) / viewport.scale };
+  };
+  const screenPoint = (event: { clientX: number; clientY: number }) => ({ x: event.clientX, y: event.clientY });
+  const startNode = (event: PointerEvent<HTMLButtonElement>, key: string, position: GraphPoint) => {
+    if (event.button !== 0 || dragging.current) return;
+    event.stopPropagation(); suppressNodeClick.current = null;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    nodeDrag.current = { key, pointer: event.pointerId, start: screenPoint(event), position, moved: false };
+    dragging.current = true;
+  };
+  const selectNode = (event: MouseEvent, kind: "mcp" | "client", id: string) => {
+    if (event.detail !== 0 && suppressNodeClick.current === nodeKey(kind, id)) { suppressNodeClick.current = null; return; }
+    setSelection({ kind, id }); setLinkSource(null);
+  };
+  const moveNodeWithKey = (event: KeyboardEvent, key: string, position: GraphPoint) => {
+    if (!["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault(); event.stopPropagation();
+    const step = event.shiftKey ? 48 : 16;
+    setPositions((current) => ({ ...current, [key]: boundedPoint({ x: position.x + (event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0), y: position.y + (event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0) }) }));
+  };
+  const startLink = (event: PointerEvent<HTMLButtonElement>, index: number) => {
+    if (event.button !== 0 || dragging.current || loading || error || !native) return;
+    event.preventDefault(); event.stopPropagation(); handledPortDrag.current = false;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const id = installed[index].id, position = sourcePosition(id, index);
+    setSelection({ kind: "mcp", id }); setLinkSource(id);
+    setDrag({ id, pointer: event.pointerId, from: { x: position.x + NODE_WIDTH, y: position.y + NODE_HEIGHT / 2 }, to: point(event), start: screenPoint(event) });
+    dragging.current = true;
+  };
+  const startUnlink = (event: PointerEvent<HTMLButtonElement>, client: WorkspaceClient, index: number) => {
+    if (event.button !== 0 || dragging.current || linkSource || !selectedSource || !native || error || loading) return;
+    const edge = client.edges.find((item) => item.mcpId === selectedSource.id);
+    if (!edge?.connected || !connectionWritable(edge, client, false)) return;
+    event.preventDefault(); event.stopPropagation(); event.currentTarget.setPointerCapture(event.pointerId);
+    const start = sourcePosition(selectedSource.id, installed.findIndex((source) => source.id === selectedSource.id)), end = clientPosition(client.id, index);
+    setDrag({ id: selectedSource.id, clientId: client.id, pointer: event.pointerId, from: { x: start.x + NODE_WIDTH, y: start.y + NODE_HEIGHT / 2 }, to: { x: end.x, y: end.y + NODE_HEIGHT / 2 }, start: screenPoint(event) });
+    dragging.current = true;
+  };
+  const cancelGesture = () => {
+    if (drag && !drag.clientId) handledPortDrag.current = true;
+    if (nodeDrag.current?.moved) {
+      const { key, position } = nodeDrag.current;
+      setPositions((current) => ({ ...current, [key]: position })); suppressNodeClick.current = key;
+    }
+    nodeDrag.current = null; pan.current = null; dragging.current = false;
+    setMovingNode(null); setPanning(false); setDrag(null); setDropId(null); setLinkSource(null);
+  };
+  const stopPointer = (event: PointerEvent<HTMLDivElement>) => {
+    if (drag?.pointer === event.pointerId) {
+      const didMove = moved(drag.start, screenPoint(event), 10);
+      if (drag.clientId) {
+        const port = canvas.current?.querySelector<HTMLElement>(`[data-workspace-client="${drag.clientId}"] .workspace-port.input`);
+        const rect = port?.getBoundingClientRect();
+        const returned = rect && event.clientX >= rect.left - 8 && event.clientX <= rect.right + 8 && event.clientY >= rect.top - 8 && event.clientY <= rect.bottom + 8;
+        if (didMove && !returned) store.change(drag.clientId, drag.id, false);
+      } else if (didMove) {
+        handledPortDrag.current = true;
+        const target = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-workspace-client]");
+        if (target?.dataset.workspaceClient) store.change(target.dataset.workspaceClient, drag.id, true);
+      }
+      if (didMove || drag.clientId) setLinkSource(null);
+      setDrag(null); setDropId(null);
+    }
+    if (nodeDrag.current?.pointer === event.pointerId) {
+      if (nodeDrag.current.moved) suppressNodeClick.current = nodeDrag.current.key;
+      nodeDrag.current = null; setMovingNode(null);
+    }
+    pan.current = null; setPanning(false); dragging.current = false;
+  };
+  const zoom = (factor: number) => setViewport((current) => zoomGraph(current, current.scale * factor, { x: size.width / 2, y: size.height / 2 }));
   const connectedCount = graph.clients.reduce((sum, client) => sum + client.edges.filter((edge) => edge.connected).length, 0);
   const routeRow = (client: WorkspaceClient, source: McpView) => {
-    const edge = client.edges.find((item) => item.mcpId === source.id);
-    const state = edgeState(edge);
-    const connected = Boolean(edge?.connected);
-    const pending = working === `${client.id}:${source.id}` || working === `all:${source.id}`;
-    const disabled = !native || loading || Boolean(working || error) || !writable(edge, client, !connected);
-    const detail = client.problem || edge?.problem || (state === "protected" ? "Edited outside the hub · protected" : state === "attention" ? "Existing entry · kept unchanged" : connected ? "Configured" : edge?.enabled ? "Missing · reconnect to repair" : "Not connected");
-    return <div className="workspace-route" key={`${client.id}:${source.id}`}>
+    const edge = client.edges.find((item) => item.mcpId === source.id), state = edgeState(edge);
+    const connected = Boolean(edge?.connected), saving = connectionKey(client.id, source.id) in pending;
+    const detail = saving ? "Saving…" : client.problem || edge?.problem || (state === "protected" ? "Edited outside the hub · protected" : state === "attention" ? "Existing entry · kept unchanged" : connected ? "Configured" : edge?.enabled ? "Missing · reconnect to repair" : "Not connected");
+    return <div className={`workspace-route ${saving ? "is-saving" : ""}`} key={`${client.id}:${source.id}`}>
       <div><strong>{selectedSource ? client.name : source.name}</strong><span className={state === "attention" || state === "protected" ? "route-warning" : ""}>{detail}</span></div>
-      <button className={`workspace-route-toggle ${connected ? "connected" : ""}`} type="button"
-        role="switch" aria-checked={connected} aria-label={`${source.name} to ${client.name}`}
-        disabled={disabled} onClick={() => void change(client, source.id, !connected)}>
-        {pending ? <LoaderCircle size={13} className="spin" /> : <span />}
-      </button>
+      <button className={`workspace-route-toggle ${connected ? "connected" : ""}`} type="button" role="switch" aria-checked={connected} aria-label={`${source.name} to ${client.name}`} aria-busy={saving}
+        disabled={!native || loading || Boolean(error) || !connectionWritable(edge, client, !connected)} onClick={() => store.change(client.id, source.id, !connected)}><span /></button>
     </div>;
   };
 
@@ -200,100 +177,104 @@ export function WorkspaceGraph({ installed, notify, onClients, onExplore }: Prop
       <div><div className="eyebrow"><span /> YOUR TOOLS. YOUR CONNECTIONS.</div><h1>Personal workspace<span>.</span></h1><p>Shape how your MCPs connect to the AI you work with.</p></div>
       <button className="button light" onClick={onClients}>Manage AI clients<ArrowRight size={14} /></button>
     </div>
-    <div className="workspace-graph-shell" aria-busy={Boolean(working)}>
+    <div className="workspace-graph-shell" aria-busy={pendingCount > 0}>
       <div className="workspace-graph-toolbar"><span><GitBranch size={14} />Connection map</span><div><span>{installed.length} MCPs</span><span>{graph.clients.length} clients</span><strong>{connectedCount} links</strong></div></div>
       <div className="workspace-graph-body">
-        <div className={`workspace-canvas ${panning ? "is-panning" : ""} ${drag ? "is-linking" : ""}`} ref={canvas}
-          aria-label="MCP connection canvas" tabIndex={0}
+        <div className={`workspace-canvas ${panning ? "is-panning" : ""} ${drag ? "is-linking" : ""} ${movingNode ? "is-moving-node" : ""}`} ref={canvas} aria-label="MCP connection canvas" tabIndex={0}
           onKeyDown={(event) => {
-            if (event.key === "Escape") { setDrag(null); setDropId(null); setLinkSource(null); return; }
+            if (event.key === "Escape") { event.preventDefault(); cancelGesture(); return; }
             if (event.target !== event.currentTarget) return;
             if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) {
-              event.preventDefault();
-              setViewport((current) => ({ ...current, x: current.x + (event.key === "ArrowLeft" ? 40 : event.key === "ArrowRight" ? -40 : 0), y: current.y + (event.key === "ArrowUp" ? 40 : event.key === "ArrowDown" ? -40 : 0) }));
+              event.preventDefault(); setViewport((current) => ({ ...current, x: current.x + (event.key === "ArrowLeft" ? 40 : event.key === "ArrowRight" ? -40 : 0), y: current.y + (event.key === "ArrowUp" ? 40 : event.key === "ArrowDown" ? -40 : 0) }));
             }
             if (event.key === "+" || event.key === "=") { event.preventDefault(); zoom(1.18); }
             if (event.key === "-") { event.preventDefault(); zoom(1 / 1.18); }
-            if (event.key.toLowerCase() === "f") setViewport(fitGraph(size.width, size.height, layout));
+            if (event.key.toLowerCase() === "f") { event.preventDefault(); fit(); }
           }}
           onPointerDown={(event) => {
-            if (event.button !== 0 || (event.target as Element).closest("button")) return;
+            if (event.button !== 0 || dragging.current || (event.target as Element).closest("button, .workspace-wire-hit")) return;
             event.currentTarget.setPointerCapture(event.pointerId);
-            pan.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, start: viewport };
-            setPanning(true);
+            pan.current = { pointer: event.pointerId, x: event.clientX, y: event.clientY, start: viewport }; dragging.current = true; setPanning(true);
           }}
           onPointerMove={(event) => {
-            if (drag?.pointer === event.pointerId) {
+            if (nodeDrag.current?.pointer === event.pointerId) {
+              const current = nodeDrag.current;
+              if (!current.moved && !moved(current.start, screenPoint(event))) return;
+              current.moved = true; setMovingNode(current.key);
+              setPositions((previous) => ({ ...previous, [current.key]: boundedPoint({ x: current.position.x + (event.clientX - current.start.x) / viewport.scale, y: current.position.y + (event.clientY - current.start.y) / viewport.scale }) }));
+            } else if (drag?.pointer === event.pointerId) {
               setDrag({ ...drag, to: point(event) });
-              setDropId(document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-workspace-client]")?.dataset.workspaceClient || null);
+              if (!drag.clientId) setDropId(document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-workspace-client]")?.dataset.workspaceClient || null);
             } else if (pan.current?.pointer === event.pointerId) {
-              const current = pan.current;
-              setViewport({ ...current.start, x: current.start.x + event.clientX - current.x, y: current.start.y + event.clientY - current.y });
+              const current = pan.current; setViewport({ ...current.start, x: current.start.x + event.clientX - current.x, y: current.start.y + event.clientY - current.y });
             }
-          }} onPointerUp={stopPointer} onPointerCancel={() => { setDrag(null); setDropId(null); pan.current = null; setPanning(false); }}>
+          }} onPointerUp={stopPointer} onPointerCancel={cancelGesture} onLostPointerCapture={() => { if (dragging.current) cancelGesture(); }}>
           <div className="workspace-stage" style={{ width: layout.width, height: layout.height, transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})` }}>
-            <span className="workspace-column-label" style={{ left: 60, top: 18 }}>INSTALLED MCPS</span>
-            <span className="workspace-column-label" style={{ left: layout.width - NODE_WIDTH - 60, top: 18 }}>CONNECTED AI CLIENTS</span>
-            <svg className="workspace-wires" width={layout.width} height={layout.height} aria-hidden="true">
+            <svg className="workspace-wires" width={layout.width} height={layout.height}>
               {installed.flatMap((source, sourceIndex) => graph.clients.map((client, clientIndex) => {
                 const edge = client.edges.find((item) => item.mcpId === source.id);
-                if (!edge?.connected) return null;
+                if (!edge?.connected || drag?.clientId === client.id && drag.id === source.id) return null;
                 const highlighted = selection?.id === source.id || selection?.id === client.id;
-                const start = layout.sources[sourceIndex], end = layout.clients[clientIndex];
-                return <path key={`${source.id}:${client.id}`} className={`workspace-wire ${highlighted ? "highlighted" : ""} ${selection && !highlighted ? "dimmed" : ""} ${!edge.removable ? "protected" : ""}`}
-                  d={connectionPath({ x: start.x + NODE_WIDTH, y: start.y + NODE_HEIGHT / 2 }, { x: end.x, y: end.y + NODE_HEIGHT / 2 })} />;
+                const start = sourcePosition(source.id, sourceIndex), end = clientPosition(client.id, clientIndex);
+                const path = connectionPath({ x: start.x + NODE_WIDTH, y: start.y + NODE_HEIGHT / 2 }, { x: end.x, y: end.y + NODE_HEIGHT / 2 });
+                return <g key={`${source.id}:${client.id}`}><path aria-hidden="true" className={`workspace-wire ${highlighted ? "highlighted" : ""} ${selection && !highlighted ? "dimmed" : ""} ${!edge.removable ? "protected" : ""} ${connectionKey(client.id, source.id) in pending ? "pending" : ""}`} d={path} />
+                  <path className="workspace-wire-hit" d={path} onPointerDown={(event) => { event.stopPropagation(); setSelection({ kind: "mcp", id: source.id }); setLinkSource(null); }}><title>{source.name} to {client.name}</title></path></g>;
               }))}
-              {drag && <path className="workspace-wire preview" d={connectionPath(drag.from, drag.to)} />}
+              {drag && <path aria-hidden="true" className={`workspace-wire preview ${drag.clientId ? "disconnecting" : ""}`} d={connectionPath(drag.from, drag.to)} />}
             </svg>
-            {installed.map((source, index) => <div className={`workspace-node source ${selection?.id === source.id ? "selected" : ""}`} key={source.id}
-              style={{ left: layout.sources[index].x, top: layout.sources[index].y }} data-workspace-source={source.id}>
-              <button className="workspace-node-main" onClick={() => { setSelection({ kind: "mcp", id: source.id }); setLinkSource(null); }} aria-pressed={selection?.id === source.id} aria-label={`Select ${source.name}`}>
-                <SourceLogo id={source.id} /><span><strong>{source.name}</strong><small>{graph.clients.filter((client) => client.edges.some((edge) => edge.mcpId === source.id && edge.connected)).length} connections</small></span>
-              </button>
-              <button className={`workspace-port output ${linkSource === source.id ? "armed" : ""}`} aria-label={`Link ${source.name} to a client`} disabled={Boolean(working || error) || !native}
-                onPointerDown={(event) => startLink(event, index)} onClick={(event) => {
+            {installed.map((source, index) => {
+              const position = sourcePosition(source.id, index), key = nodeKey("mcp", source.id);
+              return <div className={`workspace-node source ${selection?.id === source.id ? "selected" : ""} ${movingNode === key ? "is-moving" : ""}`} key={source.id} style={{ left: position.x, top: position.y }} data-workspace-source={source.id}>
+                <button className="workspace-node-main" onPointerDown={(event) => startNode(event, key, position)} onKeyDown={(event) => moveNodeWithKey(event, key, position)} onClick={(event) => selectNode(event, "mcp", source.id)} aria-pressed={selection?.id === source.id} aria-label={`Select ${source.name}`} title="Drag to move · Arrow keys when focused">
+                  <SourceLogo id={source.id} /><span><strong>{source.name}</strong><small>{graph.clients.filter((client) => client.edges.some((edge) => edge.mcpId === source.id && edge.connected)).length} connections</small></span>
+                </button>
+                <button className={`workspace-port output ${linkSource === source.id ? "armed" : ""}`} aria-label={`Link ${source.name} to a client`} disabled={Boolean(error) || loading || !native} onPointerDown={(event) => startLink(event, index)} onClick={(event) => {
                   if (handledPortDrag.current && event.detail !== 0) { handledPortDrag.current = false; return; }
-                  handledPortDrag.current = false;
-                  setSelection({ kind: "mcp", id: source.id }); setLinkSource(source.id);
+                  handledPortDrag.current = false; setSelection({ kind: "mcp", id: source.id }); setLinkSource(source.id);
                 }}><span /></button>
-            </div>)}
-            {graph.clients.map((client, index) => <div className={`workspace-node client ${selection?.id === client.id ? "selected" : ""} ${dropId === client.id ? "drop-target" : ""}`} key={client.id}
-              style={{ left: layout.clients[index].x, top: layout.clients[index].y }} data-workspace-client={client.id}>
-              <button className="workspace-port input" aria-label={`Connect selected MCP to ${client.name}`} disabled={!linkSource || Boolean(working || error) || !native}
-                onClick={() => { if (linkSource) void change(client, linkSource, true); setLinkSource(null); }}><span /></button>
-              <button className="workspace-node-main" onClick={() => { setSelection({ kind: "client", id: client.id }); setLinkSource(null); }} aria-pressed={selection?.id === client.id} aria-label={`Select ${client.name}`}>
-                <ClientMark id={client.id} running={client.running} name={client.name} /><span><strong>{client.name}</strong><small className={client.restartRequired || client.problem ? "route-warning" : ""}>{client.problem ? "Needs attention" : client.restartRequired ? "Restart required" : `${client.edges.filter((edge) => edge.connected).length} connections`}</small></span>
-              </button>
-            </div>)}
+              </div>;
+            })}
+            {graph.clients.map((client, index) => {
+              const position = clientPosition(client.id, index), key = nodeKey("client", client.id);
+              const edge = selectedSource && client.edges.find((item) => item.mcpId === selectedSource.id);
+              const detachable = !linkSource && edge?.connected && connectionWritable(edge, client, false);
+              return <div className={`workspace-node client ${selection?.id === client.id ? "selected" : ""} ${dropId === client.id ? "drop-target" : ""} ${movingNode === key ? "is-moving" : ""}`} key={client.id} style={{ left: position.x, top: position.y }} data-workspace-client={client.id}>
+                <button className={`workspace-port input ${detachable ? "detachable" : ""}`} aria-label={detachable ? `Drag to disconnect ${selectedSource!.name} from ${client.name}` : `Connect selected MCP to ${client.name}`} title={detachable ? "Drag away to disconnect · Drop back or Esc to cancel" : "Connect selected MCP"}
+                  disabled={(!linkSource && !detachable) || Boolean(error) || loading || !native} onPointerDown={(event) => startUnlink(event, client, index)} onClick={() => { if (linkSource) { store.change(client.id, linkSource, true); setLinkSource(null); } }}><span /></button>
+                <button className="workspace-node-main" onPointerDown={(event) => startNode(event, key, position)} onKeyDown={(event) => moveNodeWithKey(event, key, position)} onClick={(event) => selectNode(event, "client", client.id)} aria-pressed={selection?.id === client.id} aria-label={`Select ${client.name}`} title="Drag to move · Arrow keys when focused">
+                  <ClientMark id={client.id} running={client.running} name={client.name} /><span><strong>{client.name}</strong><small className={client.restartRequired || client.problem ? "route-warning" : ""}>{client.problem ? "Needs attention" : client.restartRequired ? "Restart required" : `${client.edges.filter((item) => item.connected).length} connections`}</small></span>
+                </button>
+              </div>;
+            })}
           </div>
           {(loading || !installed.length || !graph.clients.length) && <div className="workspace-canvas-empty">
-            <span className="workspace-empty-icon">{loading ? <LoaderCircle size={24} className="spin" /> : <GitBranch size={26} />}</span>
-            <strong>{loading ? "Mapping your workspace…" : !installed.length ? "Your next tool starts here." : "Give your tools a destination."}</strong>
+            <span className="workspace-empty-icon">{loading ? <LoaderCircle size={24} className="spin" /> : <GitBranch size={26} />}</span><strong>{loading ? "Mapping your workspace…" : !installed.length ? "Your next tool starts here." : "Give your tools a destination."}</strong>
             <p>{loading ? "Reading saved client connections." : !installed.length ? "Install an MCP to start shaping your workspace." : "Click Connect in AI clients. That client and its connections will appear here."}</p>
             {!loading && <button className="button dark" onClick={!installed.length ? onExplore : onClients}>{!installed.length ? "Explore MCPs" : "Open AI clients"}<ArrowRight size={13} /></button>}
           </div>}
           <div className="workspace-zoom" aria-label="Canvas controls">
-            <button onClick={() => zoom(1 / 1.18)} aria-label="Zoom out"><Minus size={14} /></button><span aria-label="Zoom level">{Math.round(viewport.scale * 100)}%</span>
-            <button onClick={() => zoom(1.18)} aria-label="Zoom in"><Plus size={14} /></button><i />
-            <button onClick={() => setViewport(fitGraph(size.width, size.height, layout))} aria-label="Fit graph"><Focus size={15} /></button>
+            <button onClick={() => zoom(1 / 1.18)} aria-label="Zoom out"><Minus size={14} /></button><span aria-label="Zoom level">{Math.round(viewport.scale * 100)}%</span><button onClick={() => zoom(1.18)} aria-label="Zoom in"><Plus size={14} /></button><i />
+            <button onClick={fit} aria-label="Fit graph"><Focus size={15} /></button><button onClick={() => {
+              cancelGesture(); setPositions({});
+              setViewport(fitGraph(size.width, Math.max(100, size.height - 60), graphBounds([...layout.sources, ...layout.clients])));
+            }} aria-label="Reset graph layout" title="Reset node positions"><RotateCcw size={13} /></button>
           </div>
-          {linkSource && <div className="workspace-link-hint" role="status">Choose an input port on an AI client. Esc to cancel.</div>}
+          {(linkSource || drag?.clientId) && <div className="workspace-link-hint" role="status">{drag?.clientId ? "Release away from the port to disconnect. Drop back or Esc to cancel." : "Choose an input port on an AI client. Esc to cancel."}</div>}
         </div>
         <aside className="workspace-inspector" aria-label="Connection details">
           {selectedSource || selectedClient ? <>
             <div className="workspace-inspector-heading">{selectedSource ? <SourceLogo id={selectedSource.id} /> : <ClientMark id={selectedClient!.id} />}<div><small>{selectedSource ? "MCP CONNECTIONS" : "CLIENT CONNECTIONS"}</small><h2>{selectedSource?.name || selectedClient?.name}</h2></div></div>
-            <p>{selectedSource ? "Choose which connected AI clients receive this MCP." : "Choose the MCPs available to this AI client."}</p>
-            {selectedSource && <button className="workspace-connect-all" disabled={Boolean(working || error || loading) || !graph.clients.some((client) => writable(client.edges.find((edge) => edge.mcpId === selectedSource.id), client, true))}
-              onClick={() => void connectAll(selectedSource.id)}><Plus size={12} />Connect to all clients</button>}
-            {selectedClient?.restartRequired && <div className="workspace-restart-note"><RefreshCw size={14} /><p>Restart this AI client to apply connection changes.<button onClick={onClients}>Review in AI clients<ArrowRight size={11} /></button></p></div>}
+            <p>{selectedSource ? "Choose which connected AI clients receive this MCP. Drag a highlighted input port away to disconnect." : "Choose the MCPs available to this AI client."}</p>
+            {selectedSource && <button className="workspace-connect-all" disabled={!native || Boolean(error || loading) || !graph.clients.some((client) => connectionWritable(client.edges.find((edge) => edge.mcpId === selectedSource.id), client, true))} onClick={() => { for (const client of graph.clients) store.change(client.id, selectedSource.id, true); }}><Plus size={12} />Connect to all clients</button>}
+            {selectedClient && <div className="workspace-restart-note workspace-client-note" aria-live="polite"><RefreshCw size={14} /><p>{selectedClient.restartRequired ? "Restart this AI client to apply connection changes." : "Connections save in the background. Running clients may need a restart."}<button onClick={onClients}>Review in AI clients<ArrowRight size={11} /></button></p></div>}
             <div className="workspace-route-list">{selectedSource ? graph.clients.map((client) => routeRow(client, selectedSource)) : installed.map((source) => routeRow(selectedClient!, source))}</div>
             {!graph.clients.length && <p>No clients connected yet. Add one from AI clients.</p>}
-          </> : <div className="workspace-inspector-intro"><span><MousePointer2 size={21} /></span><h2>A workspace that fits you.</h2><p>Select a tool or client to shape its connections.</p><div><Grip size={15} /><p>Drag a tool’s output port to an AI client to connect it.</p></div><div><Unplug size={15} /><p>Use the switches here to remove a connection.</p></div><div><ShieldCheck size={15} /><p>Other settings and edited entries stay protected.</p></div></div>}
-          <div className="workspace-inspector-foot"><CircleHelp size={13} /><p>Lines show saved configuration. They do not indicate active MCP calls.</p></div>
+          </> : <div className="workspace-inspector-intro"><span><MousePointer2 size={21} /></span><h2>A workspace that fits you.</h2><p>Select a tool or client to shape its connections.</p><div><Grip size={15} /><p>Drag nodes to arrange them. Drag a tool’s output port to connect it.</p></div><div><Unplug size={15} /><p>Select an MCP, then drag a highlighted client port away to disconnect.</p></div><div><ShieldCheck size={15} /><p>Other settings and edited entries stay protected.</p></div></div>}
+          <div className="workspace-inspector-foot"><CircleHelp size={13} /><p>{pendingCount ? "Changes are saving in the background. You can keep editing or switch tabs." : "Lines show saved configuration. They do not indicate active MCP calls."}</p></div>
         </aside>
       </div>
-      <div className={`workspace-feedback ${error ? "is-error" : ""}`} role="status" aria-live="polite"><span>{error || feedback || (working ? "Saving your connection…" : "New installs join your connected clients automatically. Your exclusions are remembered.")}</span>{error && <button onClick={() => void refresh()}><RefreshCw size={12} />Retry scan</button>}{!error && !working && <Check size={12} />}</div>
+      <div className={`workspace-feedback ${error || feedbackError ? "is-error" : ""}`} role="status" aria-live="polite"><span>{error || (pendingCount ? `Saving ${pendingCount} connection${pendingCount === 1 ? "" : "s"} in the background…` : feedback) || "New installs join your connected clients automatically. Your exclusions are remembered."}</span>{error ? <button onClick={() => void store.refresh()}><RefreshCw size={12} />Retry scan</button> : pendingCount ? <LoaderCircle size={12} className="spin" /> : !feedbackError && <Check size={12} />}</div>
     </div>
-    <div className="workspace-page-foot"><span><ShieldCheck size={13} />Only hub-managed connections are changed.</span><span>Drag to pan · Ctrl + scroll to zoom · F to fit</span></div>
+    <div className="workspace-page-foot"><span><ShieldCheck size={13} />Only hub-managed connections are changed.</span><span>Drag nodes to move · Drag background to pan · Scroll to zoom · F to fit</span></div>
   </section>;
 }
