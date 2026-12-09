@@ -1,8 +1,8 @@
 mod app_updates;
 mod catalog;
 mod client_config;
-mod client_registry;
 mod client_refresh;
+mod client_registry;
 mod client_runtime;
 mod clients;
 mod health;

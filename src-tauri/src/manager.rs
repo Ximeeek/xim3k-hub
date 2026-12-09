@@ -811,16 +811,12 @@ impl Manager {
             drop(archive);
             crate::install_jobs::check()?;
             let manifest_path = stage.join("xim3k-hub.json");
-            let manifest: Manifest = if manifest_path.exists() {
-                let data = fs::read(&manifest_path).map_err(|e| e.to_string())?;
-                if data.len() > 128 * 1024 {
-                    return Err("Repository manifest exceeds size limit.".into());
-                }
-                serde_json::from_slice(&data).map_err(|e| format!("Invalid xim3k-hub.json: {e}"))?
+            let manifest_data = if manifest_path.exists() {
+                Some(fs::read(&manifest_path).map_err(|e| e.to_string())?)
             } else {
-                catalog::legacy_manifest(e)
+                None
             };
-            catalog::validate_manifest(&manifest, e)?;
+            let manifest = catalog::parse_manifest(manifest_data.as_deref(), e)?;
             let setup_path = stage.join("xim3k-hub.setup.json");
             let setup = if setup_path.exists() {
                 let bytes = fs::read(&setup_path).map_err(|_| "Cannot read MCP setup metadata.")?;

@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "title": "OSV.dev public research",
+  "description": "Search OSV.dev HTML and query the official OSV API without accounts or keys. Discovery works offline. Automatic mode uses direct HTTP first; a challenged HTML request can lazily prepare a pinned local helper on Windows. Access recovery is bounded and cannot guarantee every future challenge will succeed.",
+  "fields": [
+    {
+      "key": "OSVDEV_TRANSPORT",
+      "label": "HTML transport",
+      "description": "Automatic tries HTTP before local-helper recovery; HTTP disables recovery; local helper routes HTML through FlareSolverr. Official API queries use HTTP.",
+      "secret": false,
+      "placeholder": "auto",
+      "options": [
+        { "value": "auto", "label": "Automatic" },
+        { "value": "http", "label": "HTTP only" },
+        { "value": "solver", "label": "Local helper" }
+      ]
+    },
+    {
+      "key": "OSVDEV_SOLVER_AUTO_START",
+      "label": "Prepare Windows helper automatically",
+      "description": "When required by an HTML request, download the pinned SHA-256-verified FlareSolverr 3.5.2 Windows x64 release into durable data and start it hidden. This does not run during startup or discovery. Other systems require an existing helper.",
+      "secret": false,
+      "placeholder": "true",
+      "options": [
+        { "value": "true", "label": "Enabled on Windows" },
+        { "value": "false", "label": "Existing helper only" }
+      ]
+    },
+    {
+      "key": "OSVDEV_SOLVER_URL",
+      "label": "Existing local helper URL",
+      "description": "FlareSolverr 3.5.2 must already be running on a loopback HTTP endpoint ending /v1. No account or API key is required. Remote endpoints, authentication, query strings and fragments are rejected.",
+      "secret": false,
+      "placeholder": "http://127.0.0.1:8191/v1"
+    },
+    {
+      "key": "OSVDEV_TIMEOUT_MS",
+      "label": "Request timeout in milliseconds",
+      "description": "Individual network request budget, from 250 to 120000. Default: 20000.",
+      "secret": false,
+      "placeholder": "20000"
+    },
+    {
+      "key": "OSVDEV_OPERATION_TIMEOUT_MS",
+      "label": "Operation timeout in milliseconds",
+      "description": "Whole tool-operation budget including recovery, from 1000 to 300000. Default: 180000. First-time helper provisioning can need more time than a normal HTTP request.",
+      "secret": false,
+      "placeholder": "180000"
+    },
+    {
+      "key": "OSVDEV_CACHE_TTL_MS",
+      "label": "Cache lifetime in milliseconds",
+      "description": "Short-lived in-memory source cache lifetime, from 0 to 3600000. Default: 60000. Source results retain their original fetch time; zero disables cache reuse.",
+      "secret": false,
+      "placeholder": "60000"
+    },
+    {
+      "key": "OSVDEV_REQUEST_INTERVAL_MS",
+      "label": "Request spacing in milliseconds",
+      "description": "Minimum request spacing, from 0 to 10000. Default: 200. Rate-limit responses still establish upstream backoff.",
+      "secret": false,
+      "placeholder": "200"
+    },
+    {
+      "key": "OSVDEV_DATA_DIR",
+      "label": "Optional absolute data directory",
+      "description": "Leave empty to use .osvdev-mcp under the hub's durable data/osvdev working directory. Custom paths must be absolute and must not point inside an installed code revision. No data directory is created during protocol discovery.",
+      "secret": false,
+      "placeholder": ""
+    }
+  ],
+  "profiles": [
+    {
+      "id": "automatic",
+      "label": "Automatic public research",
+      "description": "No credentials. Start with direct HTTP and recover challenged HTML using a local helper when available. Windows can lazily download and start the pinned helper; other systems need an existing helper. Discovery never starts a helper.",
+      "values": {
+        "OSVDEV_TRANSPORT": "auto",
+        "OSVDEV_SOLVER_AUTO_START": "true"
+      },
+      "clear": ["OSVDEV_SOLVER_URL"],
+      "fields": ["OSVDEV_TIMEOUT_MS", "OSVDEV_OPERATION_TIMEOUT_MS", "OSVDEV_CACHE_TTL_MS", "OSVDEV_REQUEST_INTERVAL_MS", "OSVDEV_DATA_DIR"],
+      "required": []
+    },
+    {
+      "id": "http",
+      "label": "Direct HTTP only",
+      "description": "No credentials, browser or helper. Use public HTML and official API requests directly. A challenged or denied page returns an explicit source-access error.",
+      "values": {
+        "OSVDEV_TRANSPORT": "http",
+        "OSVDEV_SOLVER_AUTO_START": "false"
+      },
+      "clear": ["OSVDEV_SOLVER_URL"],
+      "fields": ["OSVDEV_TIMEOUT_MS", "OSVDEV_OPERATION_TIMEOUT_MS", "OSVDEV_CACHE_TTL_MS", "OSVDEV_REQUEST_INTERVAL_MS", "OSVDEV_DATA_DIR"],
+      "required": []
+    },
+    {
+      "id": "existing-helper",
+      "label": "Existing local HTML helper",
+      "description": "Use an already running FlareSolverr 3.5.2 loopback service for HTML. No credentials. This profile never installs or starts the helper; its operator supplies the local /v1 URL. Official API queries remain direct HTTP.",
+      "values": {
+        "OSVDEV_TRANSPORT": "solver",
+        "OSVDEV_SOLVER_AUTO_START": "false"
+      },
+      "clear": [],
+      "fields": ["OSVDEV_SOLVER_URL", "OSVDEV_TIMEOUT_MS", "OSVDEV_OPERATION_TIMEOUT_MS", "OSVDEV_CACHE_TTL_MS", "OSVDEV_REQUEST_INTERVAL_MS", "OSVDEV_DATA_DIR"],
+      "required": ["OSVDEV_SOLVER_URL"]
+    }
+  ]
+}

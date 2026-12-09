@@ -15,6 +15,14 @@ Overflow admission reference.
 | `unknowncheats`   | `Ximeeek/unknowcheats-mcp`    | `node dist/cli.js serve` |
 | `reddit`          | `Ximeeek/reddit-hacking-mcp`  | `node dist/bin.js`       |
 | `stackoverflow`    | `Ximeeek/stackoverflow-mcp`    | `node dist/server.js`    |
+| `nvd`             | `Ximeeek/nvd-mcp`             | `node dist/cli.js serve` |
+| `githubadvisories` | `Ximeeek/githubadvisories-mcp` | `node dist/server.js`    |
+| `osvdev`          | `Ximeeek/osvdev-mcp`          | `node dist/server.js`    |
+
+The three vulnerability sources are included in v0.7.0 and newer desktop
+builds. Their schema-1 manifests are mandatory;
+they do not use the original sources' legacy launch fallback. See
+[their integration record](VULNERABILITY-MCPS.md) for setup and pinned checks.
 
 Each repository carries `xim3k-hub.json` and `HUB-COMPATIBILITY.md`. The manifest version is independent of the package version. This permits a new package version, dependency change, tool addition, or launch-path change to reach the hub without embedding a new package recipe in the application, provided the manifest still follows the supported schema.
 
@@ -68,6 +76,11 @@ into an AI client's config file.
 The hub resolves a branch to an exact commit, downloads that immutable revision, checks the manifest, installs locked dependencies, builds the package and performs an MCP `initialize` / `notifications/initialized` / `tools/list` exchange. Only a candidate that passes these checks can replace the active pointer. A previous working revision is retained for rollback. An MCP process already launched from a revision continues to use that revision.
 
 Mutable data lives outside revision folders: `UC_DATA_DIR`, `UNDERC0DE_DATA_DIR`, and `REDDIT_LOCAL_ARCHIVE_DB` are assigned durable locations. The launcher uses a durable working directory. Client configuration points to `xim3k-hub --mcp <stable-id>`; it does not embed a commit folder.
+
+NVD, GitHub Advisories, and OSV.dev use their default state directories under
+the durable `data/<id>` working directory. The hub does not inject their data
+variables. Explicit `NVD_DATA_DIR`, `GITHUBADVISORIES_DATA_DIR`, and
+`OSVDEV_DATA_DIR` overrides must be absolute and outside managed package versions.
 
 When an older repository revision has no manifest, the hub can use the source's explicit built-in launch recipe. Stack Overflow has a distinct `dist/server.js` recipe without arguments and a ten-tool discovery threshold. A present but malformed or unsupported manifest is an error, never a reason to silently fall back. Stack Overflow is included in the current catalog as **In development — May not work as expected**; admission checks establish installability and startup, not reliable access to every Stack Overflow page.
 

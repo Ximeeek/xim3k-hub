@@ -33,13 +33,32 @@ const clientFixture: AiClient = {
   lastConnectedAt: null,
 };
 describe("catalog navigation", () => {
-  it("only surfaces the six admitted owned repositories", () => {
-    expect(CATALOG).toHaveLength(6);
+  it("only surfaces the nine admitted owned repositories", () => {
+    expect(CATALOG).toHaveLength(9);
     expect(
       CATALOG.every((m) =>
         m.repository.startsWith("https://github.com/Ximeeek/"),
       ),
     ).toBe(true);
+  });
+  it.each([
+    ["nvd", "nvd-mcp", "NVD_"],
+    ["githubadvisories", "githubadvisories-mcp", "GITHUBADVISORIES_"],
+    ["osvdev", "osvdev-mcp", "OSVDEV_"],
+  ])("admits %s for vulnerability research with an isolated environment", (id, repo, prefix) => {
+    const source = CATALOG.find((m) => m.id === id)!;
+    expect(source.repository).toBe(`https://github.com/Ximeeek/${repo}`);
+    expect(source.transport).toBe("stdio");
+    expect(selectCatalog(CATALOG, "catalog", "bounty", source.name)).toEqual([source]);
+    expect(allowedEnvKey(id, `${prefix}TIMEOUT_MS`)).toBe(true);
+    for (const key of ["NODE_OPTIONS", "BBF_TIMEOUT_MS", "GITHUB_TOKEN", `${prefix}bad`]) {
+      expect(allowedEnvKey(id, key)).toBe(false);
+    }
+    const config = clientConfigToml(JSON.stringify({ mcpServers: {
+      [`xim3k-${id}`]: { command: "xim3k-hub.exe", args: ["--mcp", id] },
+    } }));
+    expect(config).toContain(`[mcp_servers."xim3k-${id}"]`);
+    expect(config).toContain(`args = ["--mcp","${id}"]`);
   });
   it("keeps Stack Overflow visibly in development and scoped to its namespace", () => {
     const source = CATALOG.find((m) => m.id === "stackoverflow");

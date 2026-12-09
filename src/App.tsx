@@ -90,6 +90,30 @@ const pageTitles: Record<Page, string> = {
   settings: "Settings",
 };
 const sourceNotes: Record<string, { heading: string; items: string[] }> = {
+  nvd: {
+    heading: "Trace a CVE to its NVD record.",
+    items: [
+      "Research vulnerability records, CPE matches, and severity with source citations.",
+      "Public research is keyless. An optional NIST NVD key increases the quota for API tools only.",
+      "Choose automatic, HTTP, installed-browser, or existing local-helper access after installation.",
+    ],
+  },
+  githubadvisories: {
+    heading: "Read the advisory behind the dependency.",
+    items: [
+      "Research public GitHub advisory HTML, affected packages, and exact GHSA records.",
+      "No GitHub account, token, or API key is required.",
+      "Automatic recovery can prepare a local helper on Windows during research; discovery stays offline.",
+    ],
+  },
+  osvdev: {
+    heading: "Match the package, version, or commit.",
+    items: [
+      "Search OSV.dev HTML and use the official API for exact package-version, package-URL, and commit queries.",
+      "No account or API key is required. Results retain aliases, source references, and coverage.",
+      "Choose automatic, HTTP, or existing-helper access. Helper setup happens only when research needs it.",
+    ],
+  },
   unknowncheats: {
     heading: "A deeper view of the forum.",
     items: [

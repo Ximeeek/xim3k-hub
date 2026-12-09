@@ -32,6 +32,9 @@ const expected = [
   "unknowncheats",
   "reddit",
   "stackoverflow",
+  "nvd",
+  "githubadvisories",
+  "osvdev",
 ];
 const evidence = {
   startedAt: new Date().toISOString(),
@@ -215,7 +218,7 @@ async function stdioProbe(id) {
 }
 
 try {
-  await step("catalog contains exactly the six admitted MCPs", async () => {
+  await step("catalog contains exactly the nine admitted MCPs", async () => {
     const value = await run(["dashboard"]);
     assert.deepEqual(
       value.catalog.map((m) => m.id).sort(),

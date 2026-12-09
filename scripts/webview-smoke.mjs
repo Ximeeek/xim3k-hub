@@ -22,7 +22,7 @@ const report = {
   checks: [],
   pageErrors: [],
 };
-const catalogCount = 6;
+const catalogCount = 9;
 let installedCount = 0;
 page.on("pageerror", (error) => report.pageErrors.push(error.message));
 await mkdir("artifacts", { recursive: true });
@@ -37,7 +37,7 @@ try {
     .all())
     await button.click();
   await page.getByRole("button", { name: "Discover", exact: true }).click();
-  await check("six real native catalog sources", async () => {
+  await check("nine real native catalog sources", async () => {
     await page.waitForFunction(
       (expected) => document.querySelectorAll("article").length === expected,
       catalogCount,
