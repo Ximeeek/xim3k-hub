@@ -62,3 +62,22 @@ Authenticode publisher signing. Source tool availability and every optional
 browser/helper recovery route are outside the hub's installation checks.
 Test runs use disposable data and client homes; no personal AI-client
 configuration or installed production application is used as a fixture.
+
+## Public release verification
+
+Published on 2026-12-09 at 17:06 UTC:
+https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.7.0
+
+The immutable tag points to `aad03c9`. The release contains 11 assets. Every
+uploaded size and GitHub digest matched the local prepared file, and all 11
+downloaded draft files matched byte-for-byte before publication. After
+publication, the stable `latest.json` endpoint returned version `0.7.0` and
+the public installer matched the SHA-256 above and verified against the original
+production public key.
+
+The native Tauri live cache test independently downloaded the public v0.7.0
+installer, verified it, persisted one payload, and reopened it three times with
+network explicitly disabled. No installer was executed during these checks.
+The source branch is available in [PR #1](https://github.com/Ximeeek/xim3k-hub/pull/1);
+GitHub's required approval for merging into `main` remains separate from the
+published tagged release. No branch protection was changed or bypassed.
