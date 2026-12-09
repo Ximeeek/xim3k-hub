@@ -36,9 +36,10 @@ const clientFixture: AiClient = {
   lastConnectedAt: null,
 };
 describe("catalog navigation", () => {
-  it("only surfaces the six admitted owned repositories plus the Roblox Studio system source", () => {
+  it("only surfaces the nine admitted owned repositories plus the Roblox Studio system source", () => {
+    expect(CATALOG).toHaveLength(10);
     const hacking = categoryCatalog(CATALOG, "catalog");
-    expect(hacking).toHaveLength(6);
+    expect(hacking).toHaveLength(9);
     expect(
       hacking.every((m) =>
         m.repository.startsWith("https://github.com/Ximeeek/"),
@@ -51,8 +52,8 @@ describe("catalog navigation", () => {
     expect(selectCatalog(catalog, "catalog", "all", "").map((m) => m.id)).not.toContain("roblox-studio");
     expect(selectCatalog(catalog, "roblox", "all", "reddit")).toEqual([]);
     expect(selectCatalog(catalog, "catalog", "all", "Roblox")).toEqual([]);
-    expect(selectCatalog(catalog, "installed", "all", "")).toHaveLength(7);
-    expect(categoryCatalog(catalog, "catalog")).toHaveLength(6);
+    expect(selectCatalog(catalog, "installed", "all", "")).toHaveLength(10);
+    expect(categoryCatalog(catalog, "catalog")).toHaveLength(9);
     expect(categoryCatalog(catalog, "roblox")).toHaveLength(1);
     expect(categoryCatalog([], "roblox")).toEqual([]);
   });
@@ -63,6 +64,25 @@ describe("catalog navigation", () => {
     expect(studio.installed).toBe(false);
     expect(systemStatusLabel(studio)).toBe("Roblox Studio not found");
     expect(systemStatusLabel({ ...studio, installed: true, systemStatus: "ready" })).toBe("Detected");
+  });
+  it.each([
+    ["nvd", "nvd-mcp", "NVD_"],
+    ["githubadvisories", "githubadvisories-mcp", "GITHUBADVISORIES_"],
+    ["osvdev", "osvdev-mcp", "OSVDEV_"],
+  ])("admits %s for vulnerability research with an isolated environment", (id, repo, prefix) => {
+    const source = CATALOG.find((m) => m.id === id)!;
+    expect(source.repository).toBe(`https://github.com/Ximeeek/${repo}`);
+    expect(source.transport).toBe("stdio");
+    expect(selectCatalog(CATALOG, "catalog", "bounty", source.name)).toEqual([source]);
+    expect(allowedEnvKey(id, `${prefix}TIMEOUT_MS`)).toBe(true);
+    for (const key of ["NODE_OPTIONS", "BBF_TIMEOUT_MS", "GITHUB_TOKEN", `${prefix}bad`]) {
+      expect(allowedEnvKey(id, key)).toBe(false);
+    }
+    const config = clientConfigToml(JSON.stringify({ mcpServers: {
+      [`xim3k-${id}`]: { command: "xim3k-hub.exe", args: ["--mcp", id] },
+    } }));
+    expect(config).toContain(`[mcp_servers."xim3k-${id}"]`);
+    expect(config).toContain(`args = ["--mcp","${id}"]`);
   });
   it("keeps Stack Overflow visibly in development and scoped to its namespace", () => {
     const source = CATALOG.find((m) => m.id === "stackoverflow");

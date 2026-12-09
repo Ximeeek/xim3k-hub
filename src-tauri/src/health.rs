@@ -47,6 +47,9 @@ pub fn effective_env(
         "UNDERC0DE_DATA_DIR",
         "UC_DATA_DIR",
         "REDDIT_LOCAL_ARCHIVE_DB",
+        "NVD_DATA_DIR",
+        "GITHUBADVISORIES_DATA_DIR",
+        "OSVDEV_DATA_DIR",
     ] {
         if let Some(value) = env.get(key) {
             let path = normalized_absolute(Path::new(value))?;
@@ -352,6 +355,42 @@ pub fn probe(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vulnerability_data_overrides_stay_outside_immutable_versions() {
+        for (id, key) in [
+            ("nvd", "NVD_DATA_DIR"),
+            ("githubadvisories", "GITHUBADVISORIES_DATA_DIR"),
+            ("osvdev", "OSVDEV_DATA_DIR"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let entry = crate::catalog::entry(id).unwrap();
+            let manifest = crate::catalog::legacy_manifest(&entry);
+            let defaults = effective_env(root.path(), &entry, &manifest, &BTreeMap::new()).unwrap();
+            assert!(
+                !defaults.contains_key(key),
+                "durable cwd is the source default"
+            );
+            for value in [
+                "relative/state".into(),
+                root.path()
+                    .join("data/../packages")
+                    .join(id)
+                    .to_string_lossy()
+                    .into_owned(),
+            ] {
+                let user = BTreeMap::from([(key.into(), value)]);
+                assert!(effective_env(root.path(), &entry, &manifest, &user).is_err());
+            }
+            let external = root.path().join("data").join(id).join("custom-state");
+            let user = BTreeMap::from([(key.into(), external.to_string_lossy().into_owned())]);
+            assert_eq!(
+                effective_env(root.path(), &entry, &manifest, &user)
+                    .unwrap()
+                    .get(key),
+                user.get(key)
+            );
+        }
+    }
     #[test]
     fn stalled_health_input_can_be_cancelled_and_has_a_deadline() {
         for cancel in [true, false] {

@@ -5135,7 +5135,7 @@ dependencies = [
 
 [[package]]
 name = "xim3k-hub"
-version = "0.6.3"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",

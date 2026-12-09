@@ -212,6 +212,42 @@ export function clientConfigVscode(json: string): string {
 export type Filter = "all" | "bounty" | "hacking";
 export const CATALOG: McpView[] = [
   {
+    id: "nvd",
+    name: "National Vulnerability Database",
+    repository: "https://github.com/Ximeeek/nvd-mcp",
+    description: "Research NVD vulnerability records, CVEs, CPEs, and severity data with exact source references.",
+    category: "hacking-mcp",
+    tags: ["Vulnerabilities", "CVE", "NVD"],
+    transport: "stdio",
+    installed: false,
+    updateAvailable: false,
+    configFields: [],
+  },
+  {
+    id: "githubadvisories",
+    name: "GitHub Advisories",
+    repository: "https://github.com/Ximeeek/githubadvisories-mcp",
+    description: "Read public GitHub security advisories, affected packages, and original vulnerability references.",
+    category: "hacking-mcp",
+    tags: ["Vulnerabilities", "GHSA", "Packages"],
+    transport: "stdio",
+    installed: false,
+    updateAvailable: false,
+    configFields: [],
+  },
+  {
+    id: "osvdev",
+    name: "OSV.dev",
+    repository: "https://github.com/Ximeeek/osvdev-mcp",
+    description: "Search open-source vulnerabilities and query exact package versions, package URLs, and commits through OSV.",
+    category: "hacking-mcp",
+    tags: ["Vulnerabilities", "Open source", "Packages"],
+    transport: "stdio",
+    installed: false,
+    updateAvailable: false,
+    configFields: [],
+  },
+  {
     id: "stackoverflow",
     name: "Stack Overflow",
     repository: "https://github.com/Ximeeek/stackoverflow-mcp",
@@ -339,7 +375,7 @@ export function selectCatalog(
       return false;
     if (
       filter === "bounty" &&
-      !["bugbounty-forum", "underc0de", "elhacker", "reddit"].includes(m.id)
+      !["bugbounty-forum", "underc0de", "elhacker", "reddit", "nvd", "githubadvisories", "osvdev"].includes(m.id)
     )
       return false;
     if (filter === "hacking" && !["unknowncheats", "reddit"].includes(m.id))
@@ -366,6 +402,9 @@ export function envPrefix(id: string) {
         "bugbounty-forum": "BBF_",
         reddit: "REDDIT_",
         stackoverflow: "STACKOVERFLOW_",
+        nvd: "NVD_",
+        githubadvisories: "GITHUBADVISORIES_",
+        osvdev: "OSVDEV_",
       } as Record<string, string>
     )[id] || ""
   );

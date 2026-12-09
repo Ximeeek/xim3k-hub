@@ -32,6 +32,9 @@ const expected = [
   "unknowncheats",
   "reddit",
   "stackoverflow",
+  "nvd",
+  "githubadvisories",
+  "osvdev",
 ];
 const evidence = {
   startedAt: new Date().toISOString(),
@@ -215,7 +218,7 @@ async function stdioProbe(id) {
 }
 
 try {
-  await step("catalog contains exactly the six admitted GitHub MCPs plus Roblox Studio", async () => {
+  await step("catalog contains exactly the nine admitted GitHub MCPs plus Roblox Studio", async () => {
     const value = await run(["dashboard"]);
     const github = value.catalog.filter((m) => m.source === "github");
     assert.deepEqual(github.map((m) => m.id).sort(), [...expected].sort());

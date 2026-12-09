@@ -1,6 +1,6 @@
 # Research source artwork
 
-Updated **2026-12-08**. Source icons identify the services researched by the MCPs; they do not imply endorsement, ownership, or an official partnership. They are bundled locally. Rendering the application does not contact an image CDN or a search provider.
+Updated **2026-12-09**. Source icons identify the services researched by the MCPs; they do not imply endorsement, ownership, or an official partnership. They are bundled locally. Rendering the application does not contact an image CDN or a search provider.
 
 ## Reddit
 
@@ -32,6 +32,13 @@ Updated **2026-12-08**. Source icons identify the services researched by the MCP
 
 ## Rights and maintenance
 
+NVD, GitHub Advisories, and OSV.dev use original hub-drawn inline SVG symbols
+in `src/SourceLogo.tsx`: a database, an advisory shield, and stacked package
+layers. These are application artwork under the repository's MIT license,
+not copies of the services' official logos. No external image request is made.
+
 These source identifiers include original PNGs and the documented UC vector adaptation; they are not MIT-licensed application artwork. Reddit and UnknownCheats retain the applicable rights and trademarks. This record establishes provenance, not a copyright license. Review the respective brand terms before broader redistribution; replace an asset if its owner requests removal or supplies approved artwork. Keep attribution/provenance when updating the files, and prefer a verified original higher-resolution UnknownCheats asset when one becomes publicly obtainable.
+
+Roblox Studio uses an inline tilted-square symbol in `src/SourceLogo.tsx`.
 
 Other source badges retain the application's existing symbols. Existing AI-client icon attribution files remain under `public/third-party/`.

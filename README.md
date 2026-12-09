@@ -2,11 +2,13 @@
 
 A Tauri 2 desktop home for Ximeeek's MCP research servers. Browse the **Hacking MCPs** collection, install servers locally, connect them to an MCP client and keep their source revisions up to date.
 
-The collection includes Underc0de, elhacker, bugbounty.forum, UnknownCheats, Reddit, and Stack Overflow. **Stack Overflow is in development and may not work as expected.** Only repositories in the hub's curated catalog are installable. Skills are reserved for a later release.
+The Hacking MCPs library includes Underc0de, elhacker, bugbounty.forum, UnknownCheats, Reddit, Stack Overflow, National Vulnerability Database (NVD), GitHub Advisories, and OSV.dev. **Stack Overflow is in development and may not work as expected.** The hub installs MCPs from its curated GitHub catalog. The Roblox MCPs library detects and connects the server bundled with Roblox Studio. The Agent tab runs sessions with supported local AI providers. Skills are reserved for a later release.
+
+NVD, GitHub Advisories, and OSV.dev join the catalog in v0.7.0; earlier installers do not include them. Their own GitHub manifests provide launch commands and guided setup. Public research requires no credentials; only NVD offers an optional NIST-issued API key. See [vulnerability source integration](docs/VULNERABILITY-MCPS.md).
 
 ## Download
 
-The current release is [xim3k hub v0.6.3](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.6.3). Download the [latest Windows x64 installer](https://github.com/Ximeeek/xim3k-hub/releases/latest). Install and open the desktop application, then choose the MCP servers to install. SHA-256 checksums accompany the release assets.
+The current release is [xim3k hub v0.7.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.7.0). Download the [Windows x64 installer](https://github.com/Ximeeek/xim3k-hub/releases/download/v0.7.0/xim3k-hub_0.7.0_x64-setup.exe). Install and open the desktop application, then choose the MCP servers to install. SHA-256 checksums accompany the release assets.
 
 ## Development
 
@@ -96,6 +98,7 @@ submission. It includes only the text entered in the form.
 - [Contributing to xim3k hub](CONTRIBUTING.md)
 - [MCP compatibility contract](docs/COMPATIBILITY.md)
 - [Adding and maintaining an MCP](docs/ADDING-MCPS.md), including the current Stack Overflow admission reference
+- [NVD, GitHub Advisories, and OSV.dev integration](docs/VULNERABILITY-MCPS.md)
 - [AI client connection and recovery](docs/AI-CLIENTS.md)
 - [Client refresh and restart behavior](docs/CLIENT-RESTARTS.md)
 - [Automatic MCP synchronization](docs/AUTOMATIC-CLIENT-SYNC.md)
@@ -110,7 +113,7 @@ submission. It includes only the text entered in the form.
 - [Client refresh research and verdict](docs/research/AI-CLIENT-MCP-HOT-REFRESH-2026-12-08.md)
 - [Design and motion references](docs/DESIGN.md) · [motion research](docs/MOTION-RESEARCH.md)
 - [Current and historical publication record](docs/PUBLICATION.md)
-- [Latest detailed release validation (v0.6.2)](docs/RELEASE-VALIDATION-v0.6.2.md) and [all GitHub releases](https://github.com/Ximeeek/xim3k-hub/releases)
+- [Latest release validation (v0.7.0)](docs/RELEASE-VALIDATION-v0.7.0.md) and [all GitHub releases](https://github.com/Ximeeek/xim3k-hub/releases)
 - [Initial delivery validation](docs/VALIDATION.md) and [historical UX validation](docs/UX-VALIDATION.md)
 
 The application has no hosted account service or analytics. Downloads go directly to GitHub, the Node.js distribution service and the dependency registries used by the catalog. The MCPs continue to use the source transports documented in their own repositories.

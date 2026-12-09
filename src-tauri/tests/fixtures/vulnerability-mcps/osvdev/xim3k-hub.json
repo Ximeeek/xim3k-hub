@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "osvdev",
+  "name": "OSV.dev",
+  "category": "hacking-mcp",
+  "runtime": {
+    "kind": "node",
+    "minimumMajor": 22
+  },
+  "install": {
+    "packageManager": "npm",
+    "buildScript": "build",
+    "frozenLockfile": true
+  },
+  "launch": {
+    "entrypoint": "dist/server.js",
+    "args": [],
+    "env": {
+      "OSVDEV_TRANSPORT": "auto",
+      "OSVDEV_TIMEOUT_MS": "20000",
+      "OSVDEV_OPERATION_TIMEOUT_MS": "180000"
+    }
+  },
+  "health": {
+    "minimumTools": 16
+  }
+}

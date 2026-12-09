@@ -5,7 +5,18 @@ it is not a complete changelog. See [all published releases](https://github.com/
 for the authoritative release list. Release-specific validation reports retain
 the checks and limits recorded at the time each version was prepared.
 
-## v0.6.3 — current Windows release
+## v0.7.0 — vulnerability research sources
+
+[Release v0.7.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.7.0)
+adds NVD, GitHub Advisories, and OSV.dev to the six existing sources. The three
+MCPs use their committed launch/setup manifests, the hub's stable launcher,
+retained settings/data, and automatic additions to enrolled clients. No existing
+source is removed. The original updater signing identity is retained.
+
+See [release validation](RELEASE-VALIDATION-v0.7.0.md) and
+[the source admission record](VULNERABILITY-MCPS.md) for exact coverage and limits.
+
+## v0.6.3 — previous Windows release
 
 [Release v0.6.3](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.6.3)
 was published on 2026-12-08 from tag commit `08bc3cdbb51b93d24bf46767e7cac28fd31c09a1`.

@@ -8,6 +8,12 @@ branches. Adding a source requires a hub change and a new desktop release.
 Subsequent compatible commits to that source can reach installed users through
 MCP updates without another desktop release.
 
+NVD (`nvd`), GitHub Advisories (`githubadvisories`), and OSV.dev (`osvdev`)
+are now included in the source catalog. Their own committed manifests and setup
+profiles remain authoritative; they are included in v0.7.0 and newer desktop builds.
+See [the admission record](VULNERABILITY-MCPS.md) for exact repository revisions,
+launch commands, namespaces and the isolated install/lifecycle test.
+
 The Stack Overflow integration is now admitted to the source catalog as **In
 development — May not work as expected**. Its stable ID is `stackoverflow`,
 repository name is `stackoverflow-mcp`, and environment prefix is
@@ -178,9 +184,10 @@ also has bundled guided metadata for older compatible revisions. Invalid
 present metadata fails installation instead of silently using a fallback.
 
 The manifest file itself is limited to 128 KiB. A missing manifest invokes the
-hub's legacy recipe; an invalid, unsupported or mismatched manifest fails the
-installation. New sources must always commit their manifest rather than rely on
-a legacy recipe designed for the original integrations.
+hub's legacy recipe for the original six sources; NVD, GitHub Advisories and
+OSV.dev explicitly fail installation without it. An invalid, unsupported or
+mismatched manifest fails installation. New sources must always commit their
+manifest rather than rely on a legacy recipe designed for the original integrations.
 
 ### Node and package-manager behavior
 
@@ -301,7 +308,7 @@ GitHub manifest rules (including the exact `hacking-mcp` category) do not apply.
 - `McpView.source` is `"github"` or `"system"`. A system source also reports
   `systemStatus`: `"ready"` when the launcher file exists, otherwise `"missing"`.
   `installed` mirrors that check; `toolCount` and `installedVersion` are null.
-- Launcher: Windows `cmd.exe /c %LOCALAPPDATA%Robloxmcp.bat`; macOS
+- Launcher: Windows `cmd.exe /c %LOCALAPPDATA%\Roblox\mcp.bat`; macOS
   `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP`. `xim3k-hub --mcp
   roblox-studio` runs it through the same activity-tracking relay as other
   servers, so AI client registration (`xim3k-roblox-studio`) needs no adapter change.

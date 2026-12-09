@@ -79,6 +79,9 @@ pub fn catalog() -> Vec<CatalogEntry> {
         CatalogEntry { id: "unknowncheats", name: "UnknownCheats", repo: "unknowcheats-mcp", description: "Deep hacking and security research with persistent browser sessions, structured threads, and offline search.", tags: vec!["Hacking", "Kernel", "Forums"], prefix: "UC_" },
         CatalogEntry { id: "reddit", name: "Reddit Research", repo: "reddit-hacking-mcp", description: "Connect curated security communities, deep archive search, and local research in one MCP server.", tags: vec!["Security research", "Archives", "Reddit"], prefix: "REDDIT_" },
         CatalogEntry { id: "stackoverflow", name: "Stack Overflow", repo: "stackoverflow-mcp", description: "Research programming questions through attributed Stack Overflow posts, answers, and code. In development; may not work as expected.", tags: vec!["Programming", "Research", "Q&A"], prefix: "STACKOVERFLOW_" },
+        CatalogEntry { id: "nvd", name: "National Vulnerability Database", repo: "nvd-mcp", description: "Research NVD vulnerability records, CVEs, CPEs, and severity data with exact source references.", tags: vec!["Vulnerabilities", "CVE", "NVD"], prefix: "NVD_" },
+        CatalogEntry { id: "githubadvisories", name: "GitHub Advisories", repo: "githubadvisories-mcp", description: "Read public GitHub security advisories, affected packages, and original vulnerability references.", tags: vec!["Vulnerabilities", "GHSA", "Packages"], prefix: "GITHUBADVISORIES_" },
+        CatalogEntry { id: "osvdev", name: "OSV.dev", repo: "osvdev-mcp", description: "Search open-source vulnerabilities and query exact package versions, package URLs, and commits through OSV.", tags: vec!["Vulnerabilities", "Open source", "Packages"], prefix: "OSVDEV_" },
     ]
 }
 pub const ROBLOX_STUDIO: &str = "roblox-studio";
@@ -213,6 +216,22 @@ pub fn legacy_manifest(e: &CatalogEntry) -> Manifest {
             minimum_tools: if stackoverflow { 10 } else { 1 },
         },
     }
+}
+pub fn parse_manifest(data: Option<&[u8]>, e: &CatalogEntry) -> Result<Manifest, String> {
+    let manifest = match data {
+        Some(data) => {
+            if data.len() > 128 * 1024 {
+                return Err("Repository manifest exceeds size limit.".into());
+            }
+            serde_json::from_slice(data).map_err(|e| format!("Invalid xim3k-hub.json: {e}"))?
+        }
+        None if matches!(e.id, "nvd" | "githubadvisories" | "osvdev") => {
+            return Err("This MCP requires a committed xim3k-hub.json manifest.".into());
+        }
+        None => legacy_manifest(e),
+    };
+    validate_manifest(&manifest, e)?;
+    Ok(manifest)
 }
 pub fn validate_manifest(m: &Manifest, e: &CatalogEntry) -> Result<(), String> {
     if m.schema_version != 1 {
@@ -403,6 +422,36 @@ pub fn config_fields(e: &CatalogEntry) -> Vec<ConfigField> {
                 "120000",
             ),
         ],
+        "nvd" => vec![
+            (
+                "NVD_API_KEY",
+                "Optional NVD API key",
+                "Optional NIST NVD-issued key for API quota. Public research and discovery require no key.",
+                true,
+                "Optional NVD-issued API key",
+            ),
+            (
+                "NVD_TIMEOUT_MS",
+                "Request deadline (milliseconds)",
+                "Overall request budget including transport recovery. Default 70000.",
+                false,
+                "70000",
+            ),
+        ],
+        "githubadvisories" => vec![(
+            "GITHUBADVISORIES_OPERATION_TIMEOUT_MS",
+            "Operation timeout (milliseconds)",
+            "Overall public HTML research budget including helper recovery. No GitHub token is required.",
+            false,
+            "120000",
+        )],
+        "osvdev" => vec![(
+            "OSVDEV_OPERATION_TIMEOUT_MS",
+            "Operation timeout (milliseconds)",
+            "Overall HTML and OSV API research budget including recovery. No account or key is required.",
+            false,
+            "180000",
+        )],
         "elhacker" => vec![(
             "ELHACKER_TIMEOUT_MS",
             "Request timeout",
@@ -491,6 +540,100 @@ pub fn config_fields(e: &CatalogEntry) -> Vec<ConfigField> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vulnerability_source_snapshots_pass_native_admission_and_setup_validation() {
+        let fixtures = [
+            (
+                "nvd",
+                "NVD_",
+                "dist/cli.js",
+                vec!["serve"],
+                15,
+                include_str!("../tests/fixtures/vulnerability-mcps/nvd/xim3k-hub.json"),
+                include_str!("../tests/fixtures/vulnerability-mcps/nvd/xim3k-hub.setup.json"),
+            ),
+            (
+                "githubadvisories",
+                "GITHUBADVISORIES_",
+                "dist/server.js",
+                vec![],
+                10,
+                include_str!(
+                    "../tests/fixtures/vulnerability-mcps/githubadvisories/xim3k-hub.json"
+                ),
+                include_str!(
+                    "../tests/fixtures/vulnerability-mcps/githubadvisories/xim3k-hub.setup.json"
+                ),
+            ),
+            (
+                "osvdev",
+                "OSVDEV_",
+                "dist/server.js",
+                vec![],
+                16,
+                include_str!("../tests/fixtures/vulnerability-mcps/osvdev/xim3k-hub.json"),
+                include_str!("../tests/fixtures/vulnerability-mcps/osvdev/xim3k-hub.setup.json"),
+            ),
+        ];
+        for (id, prefix, entrypoint, args, minimum, raw_manifest, raw_setup) in fixtures {
+            let e = entry(id).unwrap();
+            assert_eq!(e.repo, format!("{id}-mcp"));
+            assert_eq!(e.prefix, prefix);
+            let m = parse_manifest(Some(raw_manifest.as_bytes()), &e).unwrap();
+            assert_eq!(m.launch.entrypoint, entrypoint);
+            assert_eq!(m.launch.args, args);
+            assert_eq!(m.health.minimum_tools, minimum);
+            assert!(parse_manifest(None, &e)
+                .unwrap_err()
+                .contains("requires a committed"));
+            assert!(parse_manifest(Some(b"{}"), &e).is_err());
+            for key in ["NODE_OPTIONS", "GITHUB_TOKEN", "BBF_TIMEOUT_MS"] {
+                assert!(!allowed_env(&e, key));
+            }
+            assert!(allowed_env(&e, &format!("{prefix}TIMEOUT_MS")));
+            assert!(config_fields(&e)
+                .iter()
+                .all(|field| allowed_env(&e, &field.key)));
+            assert_eq!(
+                config_fields(&e)
+                    .iter()
+                    .filter(|field| field.secret)
+                    .count(),
+                usize::from(id == "nvd")
+            );
+            let spec: crate::setup::SetupSpec = serde_json::from_str(raw_setup).unwrap();
+            crate::setup::validate(&spec, &e).unwrap();
+            assert_eq!(spec.profiles[0].id, "automatic");
+            crate::setup::validate_profile(&spec, "automatic", &spec.profiles[0].values).unwrap();
+            for profile in &spec.profiles {
+                let mut env = profile.values.clone();
+                assert_eq!(
+                    crate::setup::validate_profile(&spec, &profile.id, &env).is_ok(),
+                    profile.required.is_empty()
+                );
+                for key in &profile.required {
+                    env.insert(key.clone(), "http://127.0.0.1:8191/v1".into());
+                }
+                crate::setup::validate_profile(&spec, &profile.id, &env).unwrap();
+            }
+            let mut wrong = m.clone();
+            wrong.id = "reddit".into();
+            assert!(validate_manifest(&wrong, &e).is_err());
+        }
+    }
+    #[test]
+    fn original_sources_keep_legacy_manifest_support() {
+        for id in [
+            "underc0de",
+            "elhacker",
+            "bugbounty-forum",
+            "unknowncheats",
+            "reddit",
+            "stackoverflow",
+        ] {
+            assert!(parse_manifest(None, &entry(id).unwrap()).is_ok());
+        }
+    }
     #[test]
     fn confines_paths() {
         for p in [
