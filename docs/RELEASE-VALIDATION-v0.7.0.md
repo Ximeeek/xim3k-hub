@@ -37,7 +37,26 @@ installer signature, scan the executable and all prepared assets for private
 paths/credentials, and generate `latest.json`, a build manifest and SHA-256 sums.
 The complete asset set is uploaded as a draft before publication.
 
-Publication evidence and package hashes are recorded with the completed release.
+The final v0.7.0 production build and executable privacy gate passed. Independent
+release preparation verified the installer against the unchanged production
+public key and passed the installer privacy scan. Windows version resources
+report both file and product version `0.7.0`.
+
+| Package | Value |
+| --- | --- |
+| Installer | `xim3k-hub_0.7.0_x64-setup.exe` |
+| Size | 3,630,475 bytes |
+| SHA-256 | `ce6f30afa8042894da3dbe877a1b428ce4c602f8b0c7784bee3475135228a886` |
+
+The release frontend repeated all three setup checks plus the complete
+nine-source catalog check. Seven application updater UI cases and five signature
+tests passed. An isolated v0.7.0 packaged WebView confirmed the version label,
+all nine native catalog entries, no horizontal document overflow at 1100 by 760,
+both themes, and all three new source-detail dialogs. Screenshots and redacted
+machine-readable reports accompany the release.
+
+Publication checks compare all uploaded asset sizes and digests against the
+prepared files before marking the complete draft as the latest stable release.
 Updater signatures authenticate artifacts; they do not provide Windows
 Authenticode publisher signing. Source tool availability and every optional
 browser/helper recovery route are outside the hub's installation checks.

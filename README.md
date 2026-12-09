@@ -113,8 +113,7 @@ submission. It includes only the text entered in the form.
 - [Client refresh research and verdict](docs/research/AI-CLIENT-MCP-HOT-REFRESH-2026-12-08.md)
 - [Design and motion references](docs/DESIGN.md) · [motion research](docs/MOTION-RESEARCH.md)
 - [Current and historical publication record](docs/PUBLICATION.md)
-- [Latest detailed release validation (v0.6.2)](docs/RELEASE-VALIDATION-v0.6.2.md) and [all GitHub releases](https://github.com/Ximeeek/xim3k-hub/releases)
-- [v0.7.0 release validation](docs/RELEASE-VALIDATION-v0.7.0.md)
+- [Latest release validation (v0.7.0)](docs/RELEASE-VALIDATION-v0.7.0.md) and [all GitHub releases](https://github.com/Ximeeek/xim3k-hub/releases)
 - [Initial delivery validation](docs/VALIDATION.md) and [historical UX validation](docs/UX-VALIDATION.md)
 
 The application has no hosted account service or analytics. Downloads go directly to GitHub, the Node.js distribution service and the dependency registries used by the catalog. The MCPs continue to use the source transports documented in their own repositories.
