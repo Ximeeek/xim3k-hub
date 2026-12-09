@@ -93,6 +93,7 @@ submission. It includes only the text entered in the form.
 
 ### Maintainer and integration guides
 
+- [Contributing to xim3k hub](CONTRIBUTING.md)
 - [MCP compatibility contract](docs/COMPATIBILITY.md)
 - [Adding and maintaining an MCP](docs/ADDING-MCPS.md), including the current Stack Overflow admission reference
 - [AI client connection and recovery](docs/AI-CLIENTS.md)
