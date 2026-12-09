@@ -2,7 +2,7 @@
 
 The signed application updater was introduced in **v0.5.0**. Existing v0.4.0
 installations need that one-time installer to enter the signed release channel.
-The current published release is [v0.6.3](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.6.3).
+The current release is [v0.7.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.7.0).
 MCP revision updates remain a separate mechanism.
 
 ## User behavior

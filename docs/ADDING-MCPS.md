@@ -10,7 +10,7 @@ MCP updates without another desktop release.
 
 NVD (`nvd`), GitHub Advisories (`githubadvisories`), and OSV.dev (`osvdev`)
 are now included in the source catalog. Their own committed manifests and setup
-profiles remain authoritative; they require a new desktop build after v0.6.3.
+profiles remain authoritative; they are included in v0.7.0 and newer desktop builds.
 See [the admission record](VULNERABILITY-MCPS.md) for exact repository revisions,
 launch commands, namespaces and the isolated install/lifecycle test.
 

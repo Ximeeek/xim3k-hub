@@ -19,8 +19,8 @@ Overflow admission reference.
 | `githubadvisories` | `Ximeeek/githubadvisories-mcp` | `node dist/server.js`    |
 | `osvdev`          | `Ximeeek/osvdev-mcp`          | `node dist/server.js`    |
 
-The three vulnerability sources are included in the source catalog after
-v0.6.3 and require a new desktop build. Their schema-1 manifests are mandatory;
+The three vulnerability sources are included in v0.7.0 and newer desktop
+builds. Their schema-1 manifests are mandatory;
 they do not use the original sources' legacy launch fallback. See
 [their integration record](VULNERABILITY-MCPS.md) for setup and pinned checks.
 
