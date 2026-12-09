@@ -239,7 +239,7 @@ try {
         "synthetic-test-secret",
       );
       assert.equal(
-        Object.keys((await command(["client-config"])).mcpServers).length,
+        Object.keys((await command(["client-config"])).mcpServers).filter(name => name !== "xim3k-roblox-studio").length,
         0,
       );
     },

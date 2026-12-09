@@ -46,6 +46,9 @@ export interface McpView {
   error?: string | null;
   previousCommit?: string | null;
   canRollback?: boolean;
+  /** Missing means a GitHub-installed source. */
+  source?: "github" | "system";
+  systemStatus?: "ready" | "missing";
 }
 export interface Activity {
   id?: string;
@@ -90,9 +93,11 @@ export interface Progress {
 }
 export type Page =
   | "catalog"
+  | "roblox"
   | "installed"
   | "updates"
   | "activity"
+  | "agent"
   | "clients"
   | "workspace"
   | "settings";
@@ -285,6 +290,21 @@ export const CATALOG: McpView[] = [
     updateAvailable: false,
     configFields: [],
   },
+  {
+    id: "roblox-studio",
+    name: "Roblox Studio",
+    repository: "https://create.roblox.com/docs/studio/mcp",
+    description:
+      "Let your AI inspect and edit the places open in Roblox Studio, through the MCP server built into Studio.",
+    category: "roblox-mcp",
+    tags: ["Roblox", "Game development", "Studio"],
+    transport: "stdio",
+    source: "system",
+    systemStatus: "missing",
+    installed: false,
+    updateAvailable: false,
+    configFields: [],
+  },
 ];
 export const PREVIEW: Dashboard = {
   catalog: CATALOG,
@@ -293,6 +313,19 @@ export const PREVIEW: Dashboard = {
   activity: [],
   busy: [],
 };
+const libraryCategory: Partial<Record<Page, string>> = {
+  catalog: "hacking-mcp",
+  roblox: "roblox-mcp",
+};
+/** The Hacking and Roblox library views each list only their own category. */
+export function categoryCatalog(catalog: McpView[], page: Page): McpView[] {
+  const category = libraryCategory[page];
+  return category ? catalog.filter((m) => m.category === category) : catalog;
+}
+/** Built into another app: nothing to install, update, or remove. */
+export const isSystemSource = (m: McpView) => m.source === "system";
+export const systemStatusLabel = (m: McpView) =>
+  m.installed ? "Detected" : "Roblox Studio not found";
 export function selectCatalog(
   catalog: McpView[],
   page: Page,
@@ -300,7 +333,7 @@ export function selectCatalog(
   query: string,
 ): McpView[] {
   const normalized = query.trim().toLocaleLowerCase();
-  return catalog.filter((m) => {
+  return categoryCatalog(catalog, page).filter((m) => {
     if (page === "installed" && !m.installed) return false;
     if (page === "updates" && (!m.installed || !m.updateAvailable))
       return false;

@@ -1,0 +1,157 @@
+// Loaded before LibreChat so its normal Axios and SSE clients can call the local AgentStore.
+(() => {
+  const prefix = "/librechat";
+  const nativeFetch = window.fetch.bind(window);
+  const bridge = window.parent !== window ? window.parent.xim3kLibreChatRequest : undefined;
+  const localOnly = (request) => {
+    const url = new URL(request.url);
+    if (url.origin !== location.origin) {
+      return Promise.reject(new TypeError("LibreChat is connected only to the local workspace."));
+    }
+    if (url.pathname === "/health" || url.pathname === `${prefix}/health`) {
+      return Promise.resolve(new Response("OK"));
+    }
+    if (/^(?:\/librechat)?\/api(?:\/|$)/.test(url.pathname)) {
+      return bridge ? bridge(request) : Promise.resolve(new Response(null, { status: 503 }));
+    }
+    return nativeFetch(request);
+  };
+  window.fetch = (input, init) => localOnly(new Request(input, init));
+
+  class LocalRequest extends EventTarget {
+    static UNSENT = 0;
+    static OPENED = 1;
+    static HEADERS_RECEIVED = 2;
+    static LOADING = 3;
+    static DONE = 4;
+
+    readyState = LocalRequest.UNSENT;
+    responseType = "";
+    responseText = "";
+    responseURL = "";
+    response = null;
+    status = 0;
+    statusText = "";
+    timeout = 0;
+    upload = new EventTarget();
+    onloadend = null;
+    #responseHeaders = new Headers();
+    #headers = new Headers();
+    #controller;
+    #url;
+    #method;
+
+    #emit(type, loaded = 0) {
+      const event = type === "readystatechange" ? new Event(type) : new ProgressEvent(type, { loaded });
+      this.dispatchEvent(event);
+      this[`on${type}`]?.(event);
+    }
+
+    #state(value) {
+      this.readyState = value;
+      this.#emit("readystatechange");
+    }
+
+    open(method, url, async = true) {
+      if (!async) throw new DOMException("The desktop bridge requires asynchronous requests.", "NotSupportedError");
+      this.#method = method.toUpperCase();
+      this.#url = new URL(url, document.baseURI).href;
+      this.#state(LocalRequest.OPENED);
+    }
+
+    setRequestHeader(name, value) { this.#headers.append(name, value); }
+    getResponseHeader(name) { return this.#responseHeaders.get(name); }
+    getAllResponseHeaders() {
+      return Array.from(this.#responseHeaders, ([name, value]) => `${name}: ${value}\r\n`).join("");
+    }
+
+    send(body = null) {
+      if (this.readyState !== LocalRequest.OPENED || this.#controller) {
+        throw new DOMException("Request is not open.", "InvalidStateError");
+      }
+      const controller = new AbortController();
+      this.#controller = controller;
+      const timer = this.timeout > 0
+        ? setTimeout(() => {
+            controller.abort();
+            this.#finish("timeout");
+          }, this.timeout)
+        : undefined;
+      const withBody = this.#method !== "GET" && this.#method !== "HEAD";
+      const request = new Request(this.#url, {
+        method: this.#method,
+        headers: this.#headers,
+        body: withBody ? body : null,
+        signal: controller.signal,
+      });
+      void this.#receive(request, controller.signal).finally(() => clearTimeout(timer));
+    }
+
+    async #receive(request, signal) {
+      try {
+        const reply = await localOnly(request);
+        if (signal.aborted) return;
+        this.status = reply.status;
+        this.statusText = reply.statusText;
+        this.responseURL = reply.url || request.url;
+        this.#responseHeaders = reply.headers;
+        this.#state(LocalRequest.HEADERS_RECEIVED);
+
+        if (this.responseType === "blob") {
+          this.response = await reply.blob();
+        } else if (this.responseType === "arraybuffer") {
+          this.response = await reply.arrayBuffer();
+        } else if (reply.body) {
+          const reader = reply.body.getReader();
+          const cancel = () => { void reader.cancel().catch(() => {}); };
+          signal.addEventListener("abort", cancel, { once: true });
+          try {
+            const decoder = new TextDecoder();
+            let loaded = 0;
+            while (!signal.aborted) {
+              const { done, value } = await reader.read();
+              if (done || signal.aborted) break;
+              loaded += value.byteLength;
+              this.responseText += decoder.decode(value, { stream: true });
+              this.#state(LocalRequest.LOADING);
+              this.#emit("progress", loaded);
+            }
+            this.responseText += decoder.decode();
+          } finally {
+            signal.removeEventListener("abort", cancel);
+            reader.releaseLock();
+          }
+          if (this.responseType === "json") {
+            try { this.response = JSON.parse(this.responseText); }
+            catch { this.response = null; }
+          } else {
+            this.response = this.responseText;
+          }
+        }
+        if (!signal.aborted) this.#finish("load");
+      } catch {
+        if (!signal.aborted) this.#finish("error");
+      }
+    }
+
+    #finish(event) {
+      this.#controller = undefined;
+      this.#state(LocalRequest.DONE);
+      this.#emit(event);
+      this.#emit("loadend");
+    }
+
+    abort() {
+      if (!this.#controller) return;
+      this.#controller.abort();
+      this.#finish("abort");
+    }
+  }
+  window.XMLHttpRequest = LocalRequest;
+  // All desktop endpoints support switching models and accounts inside a chat.
+  try { localStorage.setItem("modularChat", "true"); } catch { /* Upstream defaults to true. */ }
+  if (location.pathname === `${prefix}/index.html`) {
+    const conversation = new URLSearchParams(location.search).get("conversation") || "new";
+    history.replaceState(null, "", `${prefix}/c/${encodeURIComponent(conversation)}`);
+  }
+})();

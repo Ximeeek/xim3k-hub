@@ -66,7 +66,7 @@ try {
   await check("native installed details and server configuration", async () => {
     await page.getByRole("button", { name: /^Installed/ }).click();
     installedCount = await page.locator("article").count();
-    assert.ok(installedCount > 0 && installedCount <= catalogCount);
+    assert.ok(installedCount > 0 && installedCount <= catalogCount + 1); // plus Roblox Studio
     await page
       .getByRole("button", { name: "View UnknownCheats details" })
       .click();

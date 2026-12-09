@@ -45,6 +45,7 @@ export function applyAppearance(appearance: Appearance) {
     appearance.motion,
     matchMedia("(prefers-reduced-motion: reduce)").matches,
   );
+  document.documentElement.dataset.gui = "librechat";
   document.documentElement.style.colorScheme = appearance.theme;
 }
 

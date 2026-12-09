@@ -1,0 +1,141 @@
+//! Contract between the orchestrator and provider drivers, following the shape of
+//! T3 Code's provider adapters (MIT, https://github.com/pingdotgg/t3code).
+use crate::{
+    agent::{Effort, Mode, ModelInfo, Status},
+    usage::Limits,
+};
+use serde::Serialize;
+use serde_json::Value;
+use std::{path::PathBuf, sync::Arc};
+
+pub type Emit = Arc<dyn Fn(Event) + Send + Sync>;
+
+#[derive(Serialize, Clone, Copy, PartialEq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolState {
+    Started,
+    Done,
+    Error,
+}
+
+/// Tokens of one finished turn.
+#[derive(Serialize, Clone, Copy, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cost_usd: Option<f64>,
+}
+
+/// Serializes to the `agent-event` payload the frontend already understands.
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum Event {
+    Status {
+        status: Status,
+    },
+    /// The provider's own id for this conversation (passed back as `Launch::resume`).
+    Session {
+        provider_session_id: String,
+        model: Option<String>,
+    },
+    /// Appended to the assistant message `message_id`.
+    Text {
+        message_id: String,
+        delta: String,
+    },
+    /// `started` then `done`/`error` with the same `tool_use_id`.
+    Tool {
+        tool_use_id: String,
+        name: String,
+        input: Value,
+        state: ToolState,
+        output: Option<String>,
+    },
+    /// Fresh plan limits.
+    Usage(Limits),
+    /// Turn finished. Follow with `Status { status: Idle }`.
+    Done {
+        duration_ms: u64,
+        cost_usd: Option<f64>,
+        usage: Option<TokenUsage>,
+    },
+    /// Turn failed. Follow with `Status { status: Error }`.
+    Error {
+        message: String,
+    },
+    /// The provider process died; the orchestrator drops the adapter so the next send reopens it.
+    Exited,
+}
+
+/// HTTP MCP server a provider session must be given (sub-agent tools).
+#[derive(Clone)]
+pub struct McpEndpoint {
+    pub name: &'static str,
+    pub url: String,
+    pub token: String,
+}
+
+pub struct Launch {
+    pub cwd: PathBuf,
+    /// Extra environment (provider profile directory).
+    pub env: Vec<(String, String)>,
+    /// Resolved provider executable.
+    pub cli: PathBuf,
+    pub resume: Option<String>,
+    pub mcp: Option<McpEndpoint>,
+    /// Extra system instructions (how to use sub-agents).
+    pub instructions: Option<String>,
+    pub emit: Emit,
+}
+
+pub struct Image {
+    pub mime: String,
+    pub path: PathBuf,
+}
+
+/// Settings are the session's current ones; the adapter applies what changed.
+pub struct Turn<'a> {
+    pub prompt: &'a str,
+    pub images: &'a [Image],
+    /// `None` = provider default.
+    pub model: Option<&'a str>,
+    pub effort: Option<Effort>,
+    pub mode: Mode,
+}
+
+/// One live provider conversation. Dropping it must kill its processes.
+pub trait Adapter: Send {
+    /// Starts a turn and returns without waiting for it; progress arrives through `Launch::emit`.
+    fn send(&mut self, turn: &Turn) -> Result<(), String>;
+    fn interrupt(&mut self) -> Result<(), String>;
+}
+
+/// Context for lookups that do not belong to a conversation.
+pub struct Probe {
+    pub cli: PathBuf,
+    pub env: Vec<(String, String)>,
+}
+
+pub struct Driver {
+    /// Stored in provider instances (`claude`, `codex`, `gemini`, ...).
+    pub kind: &'static str,
+    pub label: &'static str,
+    /// Executable names, first found wins.
+    pub binaries: &'static [&'static str],
+    /// Env var that relocates the CLI's profile, for multiple accounts.
+    pub home_env: Option<&'static str>,
+    /// Arguments that sign the CLI in (run in a console window).
+    pub login_args: &'static [&'static str],
+    pub open: fn(Launch) -> Result<Box<dyn Adapter>, String>,
+    /// Blocking; may take seconds.
+    pub models: fn(&Probe) -> Result<Vec<ModelInfo>, String>,
+    /// Blocking; never spends model tokens.
+    pub usage: fn(&Probe) -> Result<Limits, String>,
+}

@@ -1,0 +1,424 @@
+//! Provider discovery, profile environments, CLI probing, model listing and usage lookup.
+use super::{
+    adapter::{Driver, Probe},
+    cap, lock, now_ms, Agent, ModelList, Provider, ProviderStatus,
+};
+use crate::{io, usage::ProviderUsage};
+use serde::Serialize;
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{mpsc, Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(super) const USAGE_TIMEOUT: Duration = Duration::from_secs(25);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
+const MODELS_TTL: Duration = Duration::from_secs(300);
+const STATUS_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderKindInfo {
+    pub kind: &'static str,
+    pub label: &'static str,
+    pub installed: bool,
+}
+
+/// Env that points a provider CLI at an isolated profile directory; empty for default login.
+pub(super) fn profile_env(driver: &Driver, profile_dir: Option<&str>) -> Vec<(String, String)> {
+    match (driver.home_env, profile_dir) {
+        (Some(var), Some(dir)) => vec![(var.to_owned(), dir.to_owned())],
+        _ => Vec::new(),
+    }
+}
+
+fn cli_search_dirs() -> Vec<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let npm = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("npm"));
+    let local = dirs::home_dir().map(|home| home.join(".local").join("bin"));
+    let agy = std::env::var_os("LOCALAPPDATA").map(|a| PathBuf::from(a).join("agy").join("bin"));
+    std::env::split_paths(&path)
+        .chain(npm)
+        .chain(local)
+        .chain(agy)
+        .collect()
+}
+
+pub(super) fn find_cli_in(binaries: &[&str], dirs: &[PathBuf]) -> Option<PathBuf> {
+    let exts: &[&str] = if cfg!(windows) {
+        &[".exe", ".cmd", ""]
+    } else {
+        &[""]
+    };
+    binaries
+        .iter()
+        .flat_map(|name| {
+            dirs.iter().flat_map(move |dir| {
+                exts.iter().filter_map(move |ext| {
+                    if ext.is_empty() && cfg!(windows) {
+                        let candidate = dir.join(name);
+                        candidate.is_file().then_some(candidate)
+                    } else if ext.is_empty() {
+                        Some(dir.join(name))
+                    } else if name.to_ascii_lowercase().ends_with(ext) {
+                        None
+                    } else {
+                        Some(dir.join(format!("{name}{ext}")))
+                    }
+                })
+            })
+        })
+        .find(|candidate| candidate.is_file())
+}
+
+/// Resolves the first existing executable for `binaries` in PATH, npm, `~/.local/bin`, or `%LOCALAPPDATA%\agy\bin`.
+pub(super) fn find_cli(binaries: &[&str]) -> Option<PathBuf> {
+    let dirs = cli_search_dirs();
+    find_cli_in(binaries, &dirs)
+}
+
+/// Exact id, else case-insensitive label, else kind; only instances open to delegation.
+pub(super) fn resolve_delegate<'a>(providers: &'a [Provider], name: &str) -> Option<&'a Provider> {
+    let name = name.trim();
+    let allowed = || providers.iter().filter(|p| p.allow_sub_agent);
+    allowed()
+        .find(|p| p.id == name)
+        .or_else(|| allowed().find(|p| p.label.eq_ignore_ascii_case(name)))
+        .or_else(|| allowed().find(|p| p.kind.eq_ignore_ascii_case(name)))
+}
+
+/// Console command that signs a provider CLI in (new window, stays open).
+pub(super) fn login_command(
+    driver: &Driver,
+    profile: Option<&str>,
+    cli_path: Option<&Path>,
+) -> Command {
+    let exe = cli_path
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| {
+            driver
+                .binaries
+                .first()
+                .copied()
+                .unwrap_or(driver.kind)
+                .to_owned()
+        });
+    let mut command = io::command("cmd");
+    command
+        .args([
+            "/c",
+            "start",
+            &format!("{} login", driver.kind),
+            "cmd",
+            "/k",
+        ])
+        .arg(exe)
+        .args(driver.login_args);
+    for (var, dir) in profile_env(driver, profile) {
+        command.env(var, dir);
+    }
+    command
+}
+
+fn run_with_timeout<T: Send + 'static>(
+    timeout: Duration,
+    timeout_msg: &str,
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.recv_timeout(timeout)
+        .map_err(|_| timeout_msg.to_owned())?
+}
+
+fn probe_version(
+    cli: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut cmd = io::command(cli);
+    cmd.arg("--version")
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not run {}: {e}", cli.display()))?;
+    let job = match io::ProcessJob::attach(&child) {
+        Ok(job) => job,
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    };
+    let output = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let (done_tx, done_rx) = mpsc::channel();
+    let mut readers = 0;
+    for mut pipe in [
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        readers += 1;
+        let shared = Arc::clone(&output);
+        let done = done_tx.clone();
+        thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let mut target = lock(&shared);
+                if target.len() < 16_384 {
+                    let room = 16_384 - target.len();
+                    target.extend_from_slice(&buf[..n.min(room)]);
+                }
+            }
+            let _ = done.send(());
+        });
+    }
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(e) => {
+                drop(job);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.to_string());
+            }
+        }
+        if started.elapsed() > timeout {
+            drop(job);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("CLI version check timed out.".into());
+        }
+        thread::sleep(Duration::from_millis(25));
+    };
+    drop(job);
+    let drain_deadline = (started + timeout).min(Instant::now() + Duration::from_secs(2));
+    for _ in 0..readers {
+        let remaining = drain_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || done_rx.recv_timeout(remaining).is_err() {
+            break;
+        }
+    }
+    let bytes = lock(&output);
+    let text = String::from_utf8_lossy(&bytes).trim().to_owned();
+    if !status.success() {
+        return Err(if text.is_empty() {
+            format!("CLI exited with status {status}.")
+        } else {
+            cap(&text, 300)
+        });
+    }
+    Ok(cap(&text, 120))
+}
+
+impl Agent {
+    pub fn provider_kinds(&self) -> Vec<ProviderKindInfo> {
+        let dirs = cli_search_dirs();
+        provider_kinds_in(&dirs)
+    }
+
+    /// Adds default instances for provider CLIs installed on this machine.
+    pub fn seed_detected(&self) {
+        let dirs = cli_search_dirs();
+        let found: Vec<&'static Driver> = super::adapters::DRIVERS
+            .iter()
+            .copied()
+            .filter(|driver| find_cli_in(driver.binaries, &dirs).is_some())
+            .collect();
+        if self.with(|s| s.seed_providers(&found)) && self.flush().is_ok() {
+            self.emit_state();
+        }
+    }
+
+    pub(super) fn resolve_driver(&self, kind: &str) -> Result<&'static Driver, String> {
+        let real = super::adapters::driver(kind)
+            .ok_or_else(|| format!("Unknown provider kind '{}'.", cap(kind, 40)))?;
+        #[cfg(test)]
+        if let Some(&driver) = self.0.test_driver.get() {
+            return Ok(driver);
+        }
+        Ok(real)
+    }
+
+    pub(super) fn provider_profile(&self, id: &str) -> Result<(String, Option<String>), String> {
+        self.with(|s| {
+            s.provider(id)
+                .map(|p| (p.kind.clone(), p.profile_dir.clone()))
+        })
+    }
+
+    pub(super) fn cli_for(&self, driver: &Driver) -> Result<PathBuf, String> {
+        if let Some(path) = find_cli(driver.binaries) {
+            return Ok(path);
+        }
+        #[cfg(test)]
+        if self.0.test_driver.get().is_some() {
+            return Ok(PathBuf::from(
+                driver.binaries.first().copied().unwrap_or(driver.kind),
+            ));
+        }
+        let bin = driver.binaries.first().copied().unwrap_or(driver.kind);
+        Err(format!(
+            "{} CLI not found: install it and make sure `{bin}` is on PATH.",
+            driver.label
+        ))
+    }
+
+    pub fn provider_status(&self, id: &str) -> Result<ProviderStatus, String> {
+        let (kind, profile) = self.provider_profile(id)?;
+        if let Some((at, status)) = lock(&self.0.status_cache).get(id) {
+            if at.elapsed() < STATUS_TTL {
+                return Ok(status.clone());
+            }
+        }
+        let driver = self.resolve_driver(&kind)?;
+        let Some(cli) = find_cli(driver.binaries) else {
+            return Ok(ProviderStatus {
+                installed: false,
+                version: None,
+                error: Some(format!("{} CLI was not found on PATH.", driver.label)),
+            });
+        };
+        let env = profile_env(driver, profile.as_deref());
+        let status = match probe_version(&cli, &env, PROBE_TIMEOUT) {
+            Ok(version) => ProviderStatus {
+                installed: true,
+                version: (!version.is_empty()).then_some(version),
+                error: None,
+            },
+            Err(error) => ProviderStatus {
+                installed: false,
+                version: None,
+                error: Some(error),
+            },
+        };
+        if status.installed {
+            lock(&self.0.status_cache).insert(id.into(), (Instant::now(), status.clone()));
+        }
+        Ok(status)
+    }
+
+    /// Models the provider offers, cached per instance for `MODELS_TTL`.
+    pub(super) fn models_within(&self, id: &str, timeout: Duration) -> Result<ModelList, String> {
+        let (kind, profile) = self.provider_profile(id)?;
+        if let Some((at, models)) = lock(&self.0.models_cache).get(id) {
+            if at.elapsed() < MODELS_TTL {
+                return Ok(ModelList {
+                    models: models.clone(),
+                    error: None,
+                });
+            }
+        }
+        let driver = self.resolve_driver(&kind)?;
+        let cli = match self.cli_for(driver) {
+            Ok(cli) => cli,
+            Err(error) => {
+                return Ok(ModelList {
+                    models: Vec::new(),
+                    error: Some(error),
+                });
+            }
+        };
+        let env = profile_env(driver, profile.as_deref());
+        let probe = Probe { cli, env };
+        let result = run_with_timeout(timeout, "The agent did not answer in time.", move || {
+            (driver.models)(&probe)
+        });
+        Ok(match result {
+            Ok(models) => {
+                lock(&self.0.models_cache).insert(id.into(), (Instant::now(), models.clone()));
+                ModelList {
+                    models,
+                    error: None,
+                }
+            }
+            Err(error) => ModelList {
+                models: Vec::new(),
+                error: Some(cap(&error, 500)),
+            },
+        })
+    }
+
+    /// Plan limits and token totals per provider instance (all when `provider_id` is None).
+    pub fn usage(&self, provider_id: Option<&str>) -> Result<Vec<ProviderUsage>, String> {
+        let all = self.with(|s| {
+            let target = |p: &Provider| (p.id.clone(), p.kind.clone(), p.profile_dir.clone());
+            match provider_id {
+                Some(id) => s.provider(id).map(|p| vec![target(p)]),
+                None => Ok(s.data.providers.iter().map(target).collect()),
+            }
+        })?;
+        thread::scope(|scope| {
+            for (id, kind, profile) in &all {
+                if lock(&self.0.usage).is_stale(id, now_ms()) {
+                    scope.spawn(move || {
+                        let read = (|| {
+                            let driver = self.resolve_driver(kind)?;
+                            let cli = self.cli_for(driver)?;
+                            let env = profile_env(driver, profile.as_deref());
+                            let probe = Probe { cli, env };
+                            run_with_timeout(
+                                USAGE_TIMEOUT,
+                                "The agent did not answer in time.",
+                                move || (driver.usage)(&probe),
+                            )
+                        })();
+                        let mut usage = lock(&self.0.usage);
+                        match read {
+                            Ok(limits) => usage.set_limits(id, limits, now_ms()),
+                            Err(error) => usage.set_failed(id, cap(&error, 500), now_ms()),
+                        }
+                    });
+                }
+            }
+        });
+        let usage = lock(&self.0.usage);
+        let now = now_ms();
+        Ok(all.iter().map(|(id, ..)| usage.snapshot(id, now)).collect())
+    }
+
+    pub fn provider_login(&self, id: &str) -> Result<(), String> {
+        let (kind, profile) = self.provider_profile(id)?;
+        if !cfg!(windows) {
+            return Err("Opening a login terminal is not supported on this platform yet.".into());
+        }
+        let driver = self.resolve_driver(&kind)?;
+        let cli = find_cli(driver.binaries);
+        login_command(driver, profile.as_deref(), cli.as_deref())
+            .status()
+            .map_err(|e| format!("Could not open a terminal: {e}"))?;
+        Ok(())
+    }
+}
+
+pub(super) fn provider_kinds_in(dirs: &[PathBuf]) -> Vec<ProviderKindInfo> {
+    super::adapters::DRIVERS
+        .iter()
+        .map(|driver| ProviderKindInfo {
+            kind: driver.kind,
+            label: driver.label,
+            installed: find_cli_in(driver.binaries, dirs).is_some(),
+        })
+        .collect()
+}

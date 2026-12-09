@@ -1,0 +1,809 @@
+import { describe, expect, it, vi } from "vitest";
+import type { AgentEnvelope, AgentMessage, AgentSession, AgentState, ProviderUsage } from "./agentModel";
+import { AgentStore } from "./agentStore";
+import { createLibreChatBridge } from "./librechatBridge";
+
+function parseSseFrames(raw: string): Record<string, unknown>[] {
+  return raw
+    .split(/\n\n+/)
+    .map((block) => block.trim())
+    .filter(Boolean)
+    .map((block) => {
+      const dataLine = block.split("\n").find((line) => line.startsWith("data: "));
+      if (!dataLine) throw new Error(`Missing data line in SSE block: ${block}`);
+      return JSON.parse(dataLine.slice("data: ".length)) as Record<string, unknown>;
+    });
+}
+
+function createTestFixture(seed?: Partial<AgentState>) {
+  const defaultState: AgentState = {
+    providers: [
+      {
+        id: "prov-claude",
+        kind: "claude",
+        label: "Work",
+        profileDir: "/secret/credentials/claude-profile",
+        allowSubAgent: true,
+        createdAt: 1_700_000_000,
+      },
+      {
+        id: "prov-codex",
+        kind: "codex",
+        label: "Work",
+        profileDir: "/secret/credentials/codex-profile",
+        allowSubAgent: false,
+        createdAt: 1_700_000_001,
+      },
+    ],
+    projects: [
+      {
+        id: "proj-alpha",
+        name: "Alpha Workspace",
+        path: "/workspace/alpha",
+        createdAt: 1_700_000_100,
+        sessions: [
+          {
+            id: "sess-older",
+            projectId: "proj-alpha",
+            providerInstanceId: "prov-claude",
+            title: "Older session",
+            providerSessionId: "ps-1",
+            createdAt: 1_700_000_200,
+            updatedAt: 1_700_000_300,
+            status: "idle",
+            model: "sonnet",
+          },
+          {
+            id: "sess-newer",
+            projectId: "proj-alpha",
+            providerInstanceId: "prov-codex",
+            title: "Newer session",
+            providerSessionId: "ps-2",
+            createdAt: 1_700_000_400,
+            updatedAt: 1_700_000_900,
+            status: "idle",
+            model: "gpt-5",
+            effort: "high",
+          },
+          {
+            id: "sess-child-1",
+            projectId: "proj-alpha",
+            providerInstanceId: "prov-claude",
+            title: "researcher",
+            providerSessionId: "ps-child-1",
+            createdAt: 1_700_000_410,
+            updatedAt: 1_700_000_950,
+            status: "idle",
+            parentSessionId: "sess-newer",
+          },
+          {
+            id: "sess-grandchild-1",
+            projectId: "proj-alpha",
+            providerInstanceId: "prov-claude",
+            title: "deep-reader",
+            providerSessionId: "ps-grandchild-1",
+            createdAt: 1_700_000_420,
+            updatedAt: 1_700_000_960,
+            status: "idle",
+            parentSessionId: "sess-child-1",
+          },
+        ],
+      },
+    ],
+  };
+
+  let state: AgentState = structuredClone({
+    providers: seed?.providers ?? defaultState.providers,
+    projects: seed?.projects ?? defaultState.projects,
+  });
+
+  const transcripts = new Map<string, { session: AgentSession; messages: AgentMessage[] }>([
+    [
+      "sess-older",
+      {
+        session: state.projects[0]?.sessions[0]!,
+        messages: [
+          { id: "u1", role: "user", text: "Hello", createdAt: 1_700_000_200 },
+          { id: "a1", role: "assistant", text: "Checking tools", createdAt: 1_700_000_210 },
+          {
+            id: "t1",
+            role: "tool",
+            text: "",
+            createdAt: 1_700_000_220,
+            tool: { toolUseId: "tu-1", name: "Read", input: { file_path: "README.md" }, state: "done", output: "ok" },
+          },
+        ],
+      },
+    ],
+    [
+      "sess-newer",
+      {
+        session: state.projects[0]?.sessions[1]!,
+        messages: [
+          { id: "u2", role: "user", text: "Investigate bug", createdAt: 1_700_000_400 },
+          {
+            id: "t-del-1",
+            role: "tool",
+            text: "",
+            createdAt: 1_700_000_410,
+            childSessionId: "sess-child-1",
+            tool: {
+              toolUseId: "tu-del-1",
+              name: "Agent",
+              input: { prompt: "Inspect module", subagent_type: "researcher" },
+              state: "done",
+              output: "Child summary",
+            },
+          },
+          { id: "a2", role: "assistant", text: "Found root cause", createdAt: 1_700_000_450 },
+        ],
+      },
+    ],
+    [
+      "sess-child-1",
+      {
+        session: state.projects[0]?.sessions[2]!,
+        messages: [
+          { id: "cu1", role: "user", text: "Inspect module", createdAt: 1_700_000_410 },
+          {
+            id: "ct-del-2",
+            role: "tool",
+            text: "",
+            createdAt: 1_700_000_415,
+            childSessionId: "sess-grandchild-1",
+            tool: {
+              toolUseId: "tu-del-2",
+              name: "Task",
+              input: { task: "Read file deeply", agent: "deep-reader" },
+              state: "done",
+              output: "Leaf insight",
+            },
+          },
+          { id: "ca1", role: "assistant", text: "Child report ready", createdAt: 1_700_000_440 },
+        ],
+      },
+    ],
+    [
+      "sess-grandchild-1",
+      {
+        session: state.projects[0]?.sessions[3]!,
+        messages: [
+          { id: "gcu1", role: "user", text: "Read file deeply", createdAt: 1_700_000_420 },
+          {
+            id: "gct1",
+            role: "tool",
+            text: "",
+            createdAt: 1_700_000_425,
+            tool: { toolUseId: "tu-gc-1", name: "Read", input: { file_path: "src/index.ts" }, state: "done", output: "code" },
+          },
+          { id: "gca1", role: "assistant", text: "Deep leaf complete", createdAt: 1_700_000_430 },
+        ],
+      },
+    ],
+  ]);
+
+  let nextId = 1;
+  const envelopeHandlers: ((e: AgentEnvelope) => void)[] = [];
+  const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
+    if (command === "agent_state") return structuredClone(state);
+    if (command === "agent_pick_folder") return "/workspace/picked";
+    if (command === "agent_create_project") {
+      const id = `proj-${nextId++}`;
+      const path = String(args?.path ?? "/tmp/project");
+      const name = typeof args?.name === "string" && args.name ? args.name : path.split("/").pop() || "Project";
+      state = {
+        ...state,
+        projects: [...state.projects, { id, name, path, createdAt: Date.now(), sessions: [] }],
+      };
+      return undefined;
+    }
+    if (command === "agent_rename_project") {
+      state = {
+        ...state,
+        projects: state.projects.map((p) => (p.id === args?.id ? { ...p, name: String(args.name) } : p)),
+      };
+      return undefined;
+    }
+    if (command === "agent_delete_project") {
+      state = { ...state, projects: state.projects.filter((p) => p.id !== args?.id) };
+      return undefined;
+    }
+    if (command === "agent_create_session") {
+      const id = `sess-created-${nextId++}`;
+      const projectId = String(args?.projectId);
+      const providerInstanceId = String(args?.providerInstanceId);
+      const session: AgentSession = {
+        id,
+        projectId,
+        providerInstanceId,
+        title: String(args?.title || "New Chat"),
+        providerSessionId: null,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        status: "idle",
+      };
+      state = {
+        ...state,
+        projects: state.projects.map((p) => (p.id === projectId ? { ...p, sessions: [...p.sessions, session] } : p)),
+      };
+      transcripts.set(id, { session, messages: [] });
+      return undefined;
+    }
+    if (command === "agent_rename_session") {
+      state = {
+        ...state,
+        projects: state.projects.map((p) => ({
+          ...p,
+          sessions: p.sessions.map((s) => (s.id === args?.id ? { ...s, title: String(args.title) } : s)),
+        })),
+      };
+      return undefined;
+    }
+    if (command === "agent_delete_session") {
+      const targetId = String(args?.id);
+      state = {
+        ...state,
+        projects: state.projects.map((p) => ({
+          ...p,
+          sessions: p.sessions.filter((s) => s.id !== targetId && s.parentSessionId !== targetId),
+        })),
+      };
+      return undefined;
+    }
+    if (command === "agent_get_session") {
+      const id = String(args?.id);
+      const entry = transcripts.get(id);
+      if (entry) return structuredClone(entry);
+      const liveSession = state.projects.flatMap((p) => p.sessions).find((s) => s.id === id);
+      if (!liveSession) throw new Error(`Unknown session ${id}`);
+      return { session: structuredClone(liveSession), messages: [] };
+    }
+    if (command === "agent_models") {
+      if (args?.providerInstanceId === "prov-codex") {
+        return {
+          models: [{ id: "gpt-5", name: "GPT-5", description: "Reasoning", supportsEffort: true, effortLevels: ["low", "high"] }],
+          error: null,
+        };
+      }
+      return {
+        models: [
+          { id: "default", name: "CLI Default", description: "", supportsEffort: true, effortLevels: ["medium", "high"] },
+          { id: "sonnet", name: "Sonnet", description: "Fast", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
+        ],
+        error: null,
+      };
+    }
+    if (command === "agent_send") {
+      if (args?.prompt === "FAIL_SEND") throw new Error("CLI crashed");
+      return undefined;
+    }
+    if (command === "agent_interrupt") {
+      return undefined;
+    }
+    throw new Error(`Unexpected IPC command: ${command}`);
+  });
+
+  const store = new AgentStore({
+    call: call as never,
+    listen: async (h) => {
+      envelopeHandlers.push(h);
+      return () => {};
+    },
+    usage: vi.fn(async (): Promise<ProviderUsage[]> => []),
+    listenUsage: async () => () => {},
+  });
+
+  const emit = (e: AgentEnvelope) => {
+    store.handleEvent(e);
+  };
+
+  const addChildSessionToTree = (child: AgentSession, messages: AgentMessage[] = []) => {
+    state = {
+      ...state,
+      projects: state.projects.map((p) =>
+        p.id === child.projectId ? { ...p, sessions: [...p.sessions, child] } : p,
+      ),
+    };
+    transcripts.set(child.id, { session: child, messages });
+  };
+
+  const bridge = createLibreChatBridge(store);
+  const req = (path: string, init?: RequestInit) => bridge.request(new Request(`http://localhost${path}`, init));
+  const reqJson = async (path: string, init?: RequestInit) => {
+    const res = await req(path, init);
+    return { res, status: res.status, data: res.status === 204 ? null : await res.json() };
+  };
+
+  return { store, bridge, call, emit, req, reqJson, addChildSessionToTree };
+}
+
+describe("librechatBridge", () => {
+  it("normalizes /librechat/api and /api paths, enforces narrow allowlist, and returns 501 for unsupported features", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+
+    expect((await f.req("/health")).status).toBe(200);
+    expect((await f.req("/librechat/health")).status).toBe(200);
+
+    const prefixed = await f.reqJson("/librechat/api/user");
+    const root = await f.reqJson("/api/user");
+    expect(prefixed.status).toBe(200);
+    expect(prefixed.data).toEqual(root.data);
+    expect(root.data).toMatchObject({ id: "local-user", role: "USER", provider: "local" });
+
+    expect((await f.reqJson("/api/share/123")).status).toBe(501);
+    expect((await f.reqJson("/api/memories")).status).toBe(501);
+    expect((await f.reqJson("/api/keys")).status).toBe(501);
+    expect((await f.reqJson("/api/convos/fork", { method: "POST" })).status).toBe(501);
+    expect((await f.reqJson("/api/messages/branch", { method: "POST" })).status).toBe(501);
+    expect((await f.reqJson("/api/agents/chat/steer", { method: "POST" })).status).toBe(501);
+    expect((await f.reqJson("/api/projects/conversations/sess-older", { method: "POST" })).status).toBe(501);
+
+    expect((await f.req("/other/path")).status).toBe(404);
+    expect((await f.reqJson("/api/nonexistent/route")).status).toBe(404);
+    expect((await f.reqJson("/api/user", { method: "POST" })).status).toBe(405);
+
+    f.bridge.dispose();
+    expect((await f.reqJson("/api/user")).status).toBe(503);
+  });
+
+  it("serves startup boot endpoints, endpoints/models without exposing profileDir", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+
+    const refresh = await f.reqJson("/api/auth/refresh", { method: "POST" });
+    expect(refresh.status).toBe(200);
+    expect(refresh.data).toMatchObject({ token: "local-workspace-session", user: { id: "local-user" } });
+
+    const role = await f.reqJson("/api/roles/USER");
+    expect(role.status).toBe(200);
+    expect(role.data.permissions.PROJECTS).toEqual({ USE: true, CREATE: true });
+    expect(role.data.permissions.AGENTS).toMatchObject({ USE: true, CREATE: false });
+
+    const config = await f.reqJson("/api/config");
+    expect(config.status).toBe(200);
+    expect(config.data).toMatchObject({
+      emailLoginEnabled: false,
+      registrationEnabled: false,
+      sharedLinksEnabled: false,
+      interface: { defaultEndpoint: "Work", defaultModel: "default" },
+    });
+
+    const endpoints = await f.reqJson("/api/endpoints");
+    expect(endpoints.status).toBe(200);
+    expect(Object.keys(endpoints.data)).toEqual(["Work", "Work (2)"]);
+    expect(endpoints.data.Work).toMatchObject({ type: "anthropic", modelDisplayLabel: "Work", userProvide: false });
+    expect(endpoints.data["Work (2)"]).toMatchObject({ type: "openAI", modelDisplayLabel: "Work", userProvide: false });
+
+    const models = await f.reqJson("/api/models");
+    expect(models.status).toBe(200);
+    expect(models.data).toEqual({
+      Work: ["default", "sonnet"],
+      "Work (2)": ["default", "gpt-5"],
+    });
+    expect(f.call).toHaveBeenCalledWith("agent_models", { providerInstanceId: "prov-claude" });
+    expect(f.call).toHaveBeenCalledWith("agent_models", { providerInstanceId: "prov-codex" });
+
+    const capabilities = await f.reqJson("/api/endpoints/reasoning-capabilities?endpoint=Work%20(2)");
+    expect(capabilities.status).toBe(200);
+    expect(capabilities.data.models["gpt-5"].supported_efforts).toEqual(["low", "high"]);
+
+    const agents = await f.reqJson("/api/agents");
+    expect(agents.data).toEqual({ object: "list", data: [], first_id: "", last_id: "", has_more: false });
+
+    const serialized = JSON.stringify([endpoints.data, models.data, config.data, refresh.data]);
+    expect(serialized).not.toContain("/secret/credentials");
+    expect(serialized).not.toContain("profileDir");
+  });
+
+  it("maps projects with 24-hex ObjectIds and supports create/rename/delete", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+
+    const list = await f.reqJson("/api/projects");
+    expect(list.status).toBe(200);
+    expect(list.data.projects).toHaveLength(1);
+    const hexId: string = list.data.projects[0]._id;
+    expect(hexId).toMatch(/^[a-f\d]{24}$/);
+    expect(list.data.projects[0]).toMatchObject({
+      name: "Alpha Workspace",
+      conversationCount: 2, // excludes sess-child-1 & sess-grandchild-1
+      lastConversationId: "sess-newer",
+    });
+
+    // Create via pickFolder when path omitted
+    const created = await f.reqJson("/api/projects", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Picked Repo" }),
+    });
+    expect(created.status).toBe(201);
+    expect(created.data._id).toMatch(/^[a-f\d]{24}$/);
+    expect(created.data.name).toBe("Picked Repo");
+    expect(created.data.description).toBe("/workspace/picked");
+
+    // Rename works; unsupported metadata patch returns 501
+    const renamed = await f.reqJson(`/api/projects/${created.data._id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "Renamed Repo" }),
+    });
+    expect(renamed.status).toBe(200);
+    expect(renamed.data.name).toBe("Renamed Repo");
+
+    const unsupportedPatch = await f.reqJson(`/api/projects/${created.data._id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instructions: "Be strict" }),
+    });
+    expect(unsupportedPatch.status).toBe(501);
+
+    const deleted = await f.reqJson(`/api/projects/${created.data._id}`, { method: "DELETE" });
+    expect(deleted.status).toBe(200);
+    expect(deleted.data.deletedProjectId).toBe(created.data._id);
+  });
+
+  it("returns chronological top-level conversations, handles mutations, and maps messages + subagent handles", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+
+    const convos = await f.reqJson("/api/convos");
+    expect(convos.status).toBe(200);
+    expect(convos.data.conversations.map((c: { conversationId: string }) => c.conversationId)).toEqual([
+      "sess-newer",
+      "sess-older",
+    ]);
+
+    const missingEmpty = await f.req("/api/convos/does-not-exist?missing=empty");
+    expect(missingEmpty.status).toBe(204);
+    expect((await f.reqJson("/api/convos/does-not-exist")).status).toBe(404);
+
+    // Filter by 24-hex projectId
+    const projects = await f.reqJson("/api/projects");
+    const hexId = projects.data.projects[0]._id;
+    const byProject = await f.reqJson(`/api/convos?projectId=${hexId}&search=older`);
+    expect(byProject.data.conversations.map((c: { conversationId: string }) => c.conversationId)).toEqual([
+      "sess-older",
+    ]);
+
+    // Rename & delete
+    const renamed = await f.reqJson("/api/convos/update", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ arg: { conversationId: "sess-older", title: "Renamed Chat" } }),
+    });
+    expect(renamed.status).toBe(200);
+    expect(renamed.data.title).toBe("Renamed Chat");
+
+    // Messages return TMessage[] directly and lazily open session
+    const msgs = await f.reqJson("/api/messages/sess-newer");
+    expect(msgs.status).toBe(200);
+    expect(Array.isArray(msgs.data)).toBe(true);
+    expect(msgs.data).toHaveLength(2);
+    expect(msgs.data[0]).toMatchObject({ isCreatedByUser: true, text: "Investigate bug" });
+    const assistantMsg = msgs.data[1];
+    expect(assistantMsg.isCreatedByUser).toBe(false);
+    expect(assistantMsg.content[0]).toMatchObject({
+      type: "tool_call",
+      tool_call: { id: "tu-del-1", name: "subagent" },
+    });
+    const parsedArgs = JSON.parse(assistantMsg.content[0].tool_call.args);
+    expect(parsedArgs).toMatchObject({ run_in_background: true, subagent_type: "researcher" });
+    const parsedOutput = JSON.parse(assistantMsg.content[0].tool_call.output);
+    expect(parsedOutput).toMatchObject({
+      background_task_id: "sess-child-1",
+      subagent_thread_id: "sess-child-1",
+      tool: "subagent",
+    });
+
+    const del = await f.reqJson("/api/convos", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ arg: { conversationId: "sess-older" } }),
+    });
+    expect(del.status).toBe(200);
+    expect(f.call).toHaveBeenCalledWith("agent_delete_session", { id: "sess-older" });
+  });
+
+  it("sends a different provider account in the same LibreChat conversation", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+    const res = await f.reqJson("/api/agents/chat/Work%20(2)", {
+      method: "POST",
+      body: JSON.stringify({ conversationId: "sess-older", endpoint: "Work (2)", model: "gpt-5", text: "Continue" }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.data.conversationId).toBe("sess-older");
+    expect(f.call).toHaveBeenCalledWith("agent_send", expect.objectContaining({
+      sessionId: "sess-older", providerId: "prov-codex", model: "gpt-5", prompt: "Continue",
+    }));
+    expect(f.call.mock.calls.some(([command]) => command === "agent_create_session")).toBe(false);
+  });
+
+  it("streams SSE generation deltas, nested subagent updates, resume sync, and abort", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+
+    // Start new conversation with endpoint "Work"
+    const start = await f.reqJson("/api/agents/chat/Work", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversationId: "new",
+        text: "Run audit with helper",
+        model: "default",
+        effort: "high",
+        mode: "plan",
+      }),
+    });
+    expect(start.status).toBe(200);
+    const { streamId, conversationId } = start.data as { streamId: string; conversationId: string };
+    expect(f.call).toHaveBeenCalledWith(
+      "agent_send",
+      expect.objectContaining({
+        sessionId: conversationId,
+        prompt: "Run audit with helper",
+        model: "",
+        effort: "high",
+        mode: "plan",
+      }),
+    );
+
+    const active = await f.reqJson("/api/agents/chat/active");
+    expect(active.data.activeJobIds).toContain(conversationId);
+
+    // Emit delegation + nested subagent transcript updates before closing
+    const childId = "sess-live-child";
+    f.addChildSessionToTree({
+      id: childId,
+      projectId: "proj-alpha",
+      providerInstanceId: "prov-claude",
+      title: "auditor",
+      providerSessionId: null,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      status: "running",
+      parentSessionId: conversationId,
+    });
+    await f.store.open(childId);
+
+    f.emit({
+      sessionId: conversationId,
+      event: {
+        kind: "tool",
+        toolUseId: "tu-live-del",
+        name: "Agent",
+        input: { prompt: "Audit files", subagent_type: "auditor" },
+        state: "started",
+        output: null,
+        childSessionId: childId,
+      },
+    });
+    // Child writes text and executes a tool directly in "done" state
+    f.emit({ sessionId: childId, event: { kind: "text", messageId: "cm-1", delta: "Reading source..." } });
+    f.emit({
+      sessionId: childId,
+      event: {
+        kind: "tool",
+        toolUseId: "tu-child-read",
+        name: "Read",
+        input: { file_path: "src/app.ts" },
+        state: "done",
+        output: "file body",
+      },
+    });
+    f.emit({
+      sessionId: conversationId,
+      event: {
+        kind: "tool",
+        toolUseId: "tu-live-del",
+        name: "Agent",
+        input: { prompt: "Audit files", subagent_type: "auditor" },
+        state: "done",
+        output: "Audit passed",
+        childSessionId: childId,
+      },
+    });
+    f.emit({ sessionId: conversationId, event: { kind: "text", messageId: "am-1", delta: "All clear." } });
+    f.emit({ sessionId: conversationId, event: { kind: "done", durationMs: 42, costUsd: null } });
+
+    const sseRes = await f.req(`/api/agents/chat/stream/${streamId}?resume=true`);
+    expect(sseRes.status).toBe(200);
+    const frames = parseSseFrames(await sseRes.text());
+
+    expect(frames[0]).toMatchObject({ sync: true, streamId });
+    expect(frames.some((fr) => fr.created === true)).toBe(true);
+    expect(frames.some((fr) => fr.event === "on_subagent_update" && (fr.data as { phase: string }).phase === "start")).toBe(true);
+    expect(
+      frames.some(
+        (fr) => fr.event === "on_subagent_update" && (fr.data as { phase: string }).phase === "message_delta",
+      ),
+    ).toBe(true);
+    expect(
+      frames.some(
+        (fr) => fr.event === "on_subagent_update" && (fr.data as { phase: string }).phase === "run_step_completed",
+      ),
+    ).toBe(true);
+    expect(frames.some((fr) => fr.event === "on_subagent_update" && (fr.data as { phase: string }).phase === "stop")).toBe(
+      true,
+    );
+    expect(
+      frames.some(
+        (fr) =>
+          fr.event === "on_message_delta" &&
+          ((fr.data as { delta?: { content?: { text?: string } } }).delta?.content?.text ?? "") === "All clear.",
+      ),
+    ).toBe(true);
+    const finalFrame = frames.at(-1)!;
+    expect(finalFrame).toMatchObject({
+      final: true,
+      terminalStatus: "complete",
+      responseMessage: { text: "All clear." },
+    });
+
+    // Abort mid-stream emits aborted final frame and calls agent_interrupt
+    const start2 = await f.reqJson("/api/agents/chat/Work", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId, text: "Start second turn" }),
+    });
+    const streamId2 = start2.data.streamId as string;
+    const ssePromise = f.req(`/api/agents/chat/stream/${streamId2}`).then((r) => r.text());
+
+    const abortRes = await f.reqJson("/api/agents/chat/abort", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId, streamId: streamId2 }),
+    });
+    expect(abortRes.status).toBe(200);
+    expect(f.call).toHaveBeenCalledWith("agent_interrupt", { sessionId: conversationId });
+
+    const abortedFrames = parseSseFrames(await ssePromise);
+    expect(abortedFrames.at(-1)).toMatchObject({
+      final: true,
+      aborted: true,
+      terminalStatus: "aborted",
+    });
+
+    const statusAfter = await f.reqJson(`/api/agents/chat/status/${conversationId}`);
+    expect(statusAfter.data).toMatchObject({ active: false, status: "aborted" });
+  });
+
+  it("queries direct and nested subagent views, messages, and task content via REST", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+
+    const index = await f.reqJson("/api/convos/sess-newer/subagents");
+    expect(index.status).toBe(200);
+    expect(index.data.children).toHaveLength(1);
+    expect(index.data.children[0]).toMatchObject({
+      threadId: "sess-child-1",
+      parentToolCallId: "tu-del-1",
+      subagentType: "researcher",
+      status: "completed",
+    });
+
+    // Depth-1 child view
+    const childView = await f.reqJson("/api/convos/sess-newer/subagents/sess-child-1");
+    expect(childView.status).toBe(200);
+    expect(childView.data.depth).toBe(1);
+
+    // Depth-2 grandchild reachable through root ancestor
+    const grandchildView = await f.reqJson("/api/convos/sess-newer/subagents/sess-grandchild-1");
+    expect(grandchildView.status).toBe(200);
+    expect(grandchildView.data).toMatchObject({
+      threadId: "sess-grandchild-1",
+      parentConversationId: "sess-child-1",
+      parentToolCallId: "tu-del-2",
+      depth: 2,
+      status: "completed",
+    });
+
+    const childMsgs = await f.reqJson("/api/convos/sess-newer/subagents/sess-grandchild-1/messages");
+    expect(childMsgs.status).toBe(200);
+    expect(childMsgs.data.messages).toHaveLength(2);
+
+    const taskContent = await f.reqJson("/api/convos/sess-newer/subagents/sess-grandchild-1/tasks/sess-grandchild-1/content");
+    expect(taskContent.status).toBe(200);
+    expect(taskContent.data).toMatchObject({
+      threadId: "sess-grandchild-1",
+      recovery: "complete",
+      content: [
+        expect.objectContaining({ type: "tool_call", tool_call: expect.objectContaining({ id: "tu-gc-1", name: "Read" }) }),
+        { type: "text", text: "Deep leaf complete" },
+      ],
+    });
+
+    // Unrelated session cannot access another conversation's subagent
+    expect((await f.reqJson("/api/convos/sess-older/subagents/sess-child-1")).status).toBe(404);
+  });
+
+  it("handles attachment upload, download, delete, size limit enforcement, and send forwarding", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+
+    const form = new FormData();
+    form.append("file", new File([new Uint8Array([1, 2, 3, 4])], "notes.txt", { type: "text/plain" }));
+    const uploaded = await f.reqJson("/api/files", { method: "POST", body: form });
+    expect(uploaded.status).toBe(200);
+    const fileId = uploaded.data.file_id as string;
+    expect(uploaded.data).toMatchObject({
+      file_id: fileId,
+      filename: "notes.txt",
+      filepath: `/api/files/download/local-user/${fileId}`,
+      bytes: 4,
+    });
+
+    const download = await f.req(`/api/files/download/local-user/${fileId}`);
+    expect(download.status).toBe(200);
+    expect(Array.from(new Uint8Array(await download.arrayBuffer()))).toEqual([1, 2, 3, 4]);
+
+    // Chat send forwards staged attachment as base64 and consumes it
+    const sent = await f.reqJson("/api/agents/chat/Work", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversationId: "sess-older",
+        text: "Analyze file",
+        files: [{ file_id: fileId }],
+      }),
+    });
+    expect(sent.status).toBe(200);
+    expect(f.call).toHaveBeenCalledWith(
+      "agent_send",
+      expect.objectContaining({
+        sessionId: "sess-older",
+        attachments: [{ name: "notes.txt", mime: "text/plain", dataBase64: "AQIDBA==" }],
+      }),
+    );
+
+    // Second send with already-consumed file_id fails cleanly
+    const reuse = await f.reqJson("/api/agents/chat/Work", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        conversationId: "sess-older",
+        text: "Reuse",
+        files: [{ file_id: fileId }],
+      }),
+    });
+    expect(reuse.status).toBe(400);
+
+    // Oversized upload rejected
+    const bigForm = new FormData();
+    bigForm.append("file", new File([new Uint8Array(8 * 1024 * 1024 + 1)], "huge.bin"));
+    expect((await f.reqJson("/api/files/images", { method: "POST", body: bigForm })).status).toBe(400);
+
+    // Delete staged file
+    const form2 = new FormData();
+    form2.append("file", new File([new Uint8Array([9])], "del.txt", { type: "text/plain" }));
+    const up2 = await f.reqJson("/api/files/images", { method: "POST", body: form2 });
+    const del = await f.reqJson("/api/files", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ files: [{ file_id: up2.data.file_id }] }),
+    });
+    expect(del.status).toBe(200);
+    expect(del.data.deletedFileIds).toEqual([up2.data.file_id]);
+  });
+
+  it("emits terminal error frame when agent_send rejects", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+
+    const start = await f.reqJson("/api/agents/chat/Work", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId: "sess-older", text: "FAIL_SEND" }),
+    });
+    expect(start.status).toBe(200);
+
+    const sseRes = await f.req(`/api/agents/chat/stream/${start.data.streamId}`);
+    const frames = parseSseFrames(await sseRes.text());
+    expect(frames.at(-1)).toMatchObject({
+      final: true,
+      terminalStatus: "error",
+      error: { message: "CLI crashed" },
+    });
+  });
+});

@@ -215,16 +215,19 @@ async function stdioProbe(id) {
 }
 
 try {
-  await step("catalog contains exactly the six admitted MCPs", async () => {
+  await step("catalog contains exactly the six admitted GitHub MCPs plus Roblox Studio", async () => {
     const value = await run(["dashboard"]);
-    assert.deepEqual(
-      value.catalog.map((m) => m.id).sort(),
-      [...expected].sort(),
-    );
+    const github = value.catalog.filter((m) => m.source === "github");
+    assert.deepEqual(github.map((m) => m.id).sort(), [...expected].sort());
     assert.ok(
-      value.catalog.every((m) =>
+      github.every((m) =>
         m.repository.startsWith("https://github.com/Ximeeek/"),
       ),
+    );
+    // Roblox Studio is a system source (already on disk), not a GitHub MCP.
+    assert.deepEqual(
+      value.catalog.filter((m) => m.source === "system").map((m) => m.id),
+      ["roblox-studio"],
     );
     return { ids: value.catalog.map((m) => m.id), runtime: value.runtime };
   });
@@ -251,14 +254,18 @@ try {
   await step("GitHub refresh resolves immutable revisions", async () => {
     const value = await run(["refresh"]);
     assert.ok(
-      value.catalog.every((m) => /^[a-f0-9]{40}$/.test(m.latestCommit)),
+      value.catalog
+        .filter((m) => m.source === "github")
+        .every((m) => /^[a-f0-9]{40}$/.test(m.latestCommit)),
       "Every upstream branch must resolve to an exact commit.",
     );
-    return value.catalog.map((m) => ({
-      id: m.id,
-      latestCommit: m.latestCommit,
-      error: m.error,
-    }));
+    return value.catalog
+      .filter((m) => m.source === "github")
+      .map((m) => ({
+        id: m.id,
+        latestCommit: m.latestCommit,
+        error: m.error,
+      }));
   });
   if (doInstall) {
     for (const id of expected) {
@@ -289,8 +296,11 @@ try {
     }
     await step("client configuration uses the stable executable", async () => {
       const value = await run(["client-config"]);
-      assert.equal(Object.keys(value.mcpServers).length, expected.length);
-      for (const item of Object.values(value.mcpServers)) {
+      const servers = Object.entries(value.mcpServers).filter(
+        ([name]) => name !== "xim3k-roblox-studio",
+      );
+      assert.equal(servers.length, expected.length);
+      for (const [, item] of servers) {
         assert.equal(path.resolve(item.command), path.resolve(executable));
         assert.ok(item.args.includes("--mcp"));
         assert.ok(!JSON.stringify(item).includes("node_modules"));

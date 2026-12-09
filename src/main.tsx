@@ -5,6 +5,9 @@ import App from "./App";
 import "./style.css";
 import "./motion.css";
 import "./theme.css";
+import "./librechat-theme.css";
+import "./librechat-shell.css";
+import "./librechat-chat.css";
 import { initializeAppearance } from "./appearance";
 initializeAppearance();
 ReactDOM.createRoot(document.getElementById("root")!).render(
