@@ -2,7 +2,9 @@
 
 A Tauri 2 desktop home for Ximeeek's MCP research servers. Browse the **Hacking MCPs** collection, install servers locally, connect them to an MCP client and keep their source revisions up to date.
 
-The collection includes Underc0de, elhacker, bugbounty.forum, UnknownCheats, Reddit, and Stack Overflow. **Stack Overflow is in development and may not work as expected.** Only repositories in the hub's curated catalog are installable. Skills are reserved for a later release.
+The collection includes Underc0de, elhacker, bugbounty.forum, UnknownCheats, Reddit, Stack Overflow, National Vulnerability Database (NVD), GitHub Advisories, and OSV.dev. **Stack Overflow is in development and may not work as expected.** Only repositories in the hub's curated catalog are installable. Skills are reserved for a later release.
+
+NVD, GitHub Advisories, and OSV.dev are additions to the source catalog and require a new desktop build; the published v0.6.3 installer predates them. Their own GitHub manifests provide launch commands and guided setup. Public research requires no credentials; only NVD offers an optional NIST-issued API key. See [vulnerability source integration](docs/VULNERABILITY-MCPS.md).
 
 ## Download
 
@@ -96,6 +98,7 @@ submission. It includes only the text entered in the form.
 - [Contributing to xim3k hub](CONTRIBUTING.md)
 - [MCP compatibility contract](docs/COMPATIBILITY.md)
 - [Adding and maintaining an MCP](docs/ADDING-MCPS.md), including the current Stack Overflow admission reference
+- [NVD, GitHub Advisories, and OSV.dev integration](docs/VULNERABILITY-MCPS.md)
 - [AI client connection and recovery](docs/AI-CLIENTS.md)
 - [Client refresh and restart behavior](docs/CLIENT-RESTARTS.md)
 - [Automatic MCP synchronization](docs/AUTOMATIC-CLIENT-SYNC.md)

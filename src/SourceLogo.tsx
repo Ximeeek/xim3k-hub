@@ -5,6 +5,9 @@ const accents: Record<string, string> = {
   underc0de: "#d8dfae",
   elhacker: "#c6d9df",
   stackoverflow: "#efd7c6",
+  nvd: "#c8dceb",
+  githubadvisories: "#ddd6ed",
+  osvdev: "#c8dfd0",
 };
 
 /** Bundled source identifiers; artwork provenance lives in SOURCE-ARTWORK.md. */
@@ -24,6 +27,20 @@ export function SourceLogo({ id, size = "normal" }: {
           alt="" draggable={false}
           width={vector ? 64 : 192}
           height={vector ? 64 : 192} />
+      ) : id === "nvd" ? (
+        <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="2.3">
+          <ellipse cx="20" cy="10" rx="12" ry="5" />
+          <path d="M8 10v10c0 6.7 24 6.7 24 0V10M8 20v10c0 6.7 24 6.7 24 0V20" />
+        </svg>
+      ) : id === "githubadvisories" ? (
+        <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinejoin="round">
+          <path d="M20 5l13 5v10c0 9-13 15-13 15S7 29 7 20V10zM20 12v11" />
+          <circle cx="20" cy="28" r="1.5" fill="currentColor" stroke="none" />
+        </svg>
+      ) : id === "osvdev" ? (
+        <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M20 5L5 13l15 8 15-8zM5 21l15 8 15-8M5 29l15 8 15-8" />
+        </svg>
       ) : id === "bugbounty-forum" ? (
         <svg viewBox="0 0 40 40" fill="none">
           <path d="M20 5l13 6v10c0 8-13 14-13 14S7 29 7 21V11z"
