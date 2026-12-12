@@ -311,7 +311,10 @@ mod tests {
         let regular = agent
             .create_session(&project.id, &provider.id, None)
             .unwrap();
-        let note = root.path().join("skill.md");
+        // The index lists canonical paths; a CI temp dir can be an 8.3 short name (RUNNER~1).
+        let note = vaults::directory(root.path().to_str().unwrap())
+            .unwrap()
+            .join("skill.md");
         fs::write(
             &note,
             "---\nname: Build skill\ndescription: Build instructions\n---\nBody",

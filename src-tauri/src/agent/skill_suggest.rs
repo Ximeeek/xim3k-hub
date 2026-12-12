@@ -639,6 +639,8 @@ mod tests {
         file(&root, "SKILL.md", "");
         file(&root, "one/reference.md", "# Reference");
         file(&root, "two/check.md", "# Check");
+        // Saved vault paths are canonical; a CI temp dir can be an 8.3 short name (RUNNER~1).
+        let root = vaults::directory(root.to_str().unwrap()).unwrap();
         let agent = Agent::new(dir.path());
         let provider = agent.add_provider("claude", "Test").unwrap();
         let project = agent
