@@ -39,4 +39,6 @@ not copies of the services' official logos. No external image request is made.
 
 These source identifiers include original PNGs and the documented UC vector adaptation; they are not MIT-licensed application artwork. Reddit and UnknownCheats retain the applicable rights and trademarks. This record establishes provenance, not a copyright license. Review the respective brand terms before broader redistribution; replace an asset if its owner requests removal or supplies approved artwork. Keep attribution/provenance when updating the files, and prefer a verified original higher-resolution UnknownCheats asset when one becomes publicly obtainable.
 
+Roblox Studio uses an inline tilted-square symbol in `src/SourceLogo.tsx`.
+
 Other source badges retain the application's existing symbols. Existing AI-client icon attribution files remain under `public/third-party/`.

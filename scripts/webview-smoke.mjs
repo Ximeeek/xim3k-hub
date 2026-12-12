@@ -47,6 +47,12 @@ try {
       (await page.locator("body").innerText()).includes("Local workspace"),
     );
   });
+  await check("Roblox Studio appears in its own library", async () => {
+    await page.getByRole("button", { name: /^Roblox MCPs/ }).click();
+    assert.equal(await page.locator("article").count(), 1);
+    await page.getByRole("button", { name: "View Roblox Studio details" }).waitFor();
+    await page.getByRole("button", { name: "Discover", exact: true }).click();
+  });
   await check("search and empty-state recovery", async () => {
     const search = page.getByRole("textbox", { name: "Search MCPs" });
     await search.fill("reddit");
@@ -60,13 +66,13 @@ try {
     await page.getByRole("button", { name: "Hacking", exact: true }).click();
     assert.equal(await page.locator("article").count(), 2);
     await page.getByRole("button", { name: "Bug bounty", exact: true }).click();
-    assert.equal(await page.locator("article").count(), 4);
+    assert.equal(await page.locator("article").count(), 7);
     await page.getByRole("button", { name: "All MCPs", exact: true }).click();
   });
   await check("native installed details and server configuration", async () => {
     await page.getByRole("button", { name: /^Installed/ }).click();
     installedCount = await page.locator("article").count();
-    assert.ok(installedCount > 0 && installedCount <= catalogCount);
+    assert.ok(installedCount > 0 && installedCount <= catalogCount + 1); // plus Roblox Studio
     await page
       .getByRole("button", { name: "View UnknownCheats details" })
       .click();

@@ -1,0 +1,947 @@
+/*
+ * LibreChat shell layout, collapsible sidebar, mobile drawer, and compact toolbar styles
+ * adapted from upstream client/src:
+ * - components/UnifiedSidebar/navigation.css (rail/label transitions & drawer states)
+ * - components/UnifiedSidebar/UnifiedSidebar.tsx (aside shell, width variables, mobile drawer)
+ * - components/UnifiedSidebar/ExpandedPanel.tsx (header strip, brand slot, NewChatButton, icon rail)
+ * - components/UnifiedSidebar/mobile/Scrim.tsx (backdrop scrim & focus ring)
+ * - components/Chat/Header.tsx & routes/Root.tsx (shell frame & compact header chrome)
+ *
+ * Scoped under html[data-gui="librechat"] .app-shell to layer cleanly over style.css,
+ * theme.css, and agent.css using --lc-* tokens from librechat-theme.css.
+ */
+
+html[data-gui="librechat"] .app-shell {
+  --lc-chrome-bar-h: 3rem;
+  --sidebar-navigation-duration: 300ms;
+  --sidebar-navigation-easing: cubic-bezier(0.32, 0.72, 0, 1);
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  padding-top: var(--titlebar-height, 40px);
+  background: rgb(var(--lc-surface-primary));
+  color: rgb(var(--lc-text-primary));
+}
+
+/* ---- Root shell frame (routes/Root.tsx) ---- */
+html[data-gui="librechat"] .app-shell .lc-shell-frame {
+  position: relative;
+  z-index: 0;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+}
+
+html[data-gui="librechat"] .app-shell .main-shell {
+  margin-left: 0;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: rgb(var(--lc-surface-primary));
+}
+
+html[data-gui="librechat"] .app-shell .main-shell:focus {
+  outline: none;
+}
+
+/* ---- Hub collapsible sidebar (UnifiedSidebar.tsx, ExpandedPanel.tsx, navigation.css) ---- */
+html[data-gui="librechat"] .app-shell .sidebar {
+  position: relative;
+  inset: auto;
+  flex-shrink: 0;
+  height: 100%;
+  width: var(--lc-sidebar-width, 224px);
+  min-width: var(--lc-sidebar-width, 224px);
+  max-width: var(--lc-sidebar-width, 224px);
+  padding: 0 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: rgb(var(--lc-surface-sidebar));
+  color: rgb(var(--lc-text-primary));
+  border-right: 1px solid rgb(var(--lc-border-light));
+  overflow: hidden;
+  z-index: 10;
+  transition:
+    width var(--sidebar-navigation-duration) var(--sidebar-navigation-easing),
+    min-width var(--sidebar-navigation-duration) var(--sidebar-navigation-easing),
+    max-width var(--sidebar-navigation-duration) var(--sidebar-navigation-easing);
+}
+
+html[data-gui="librechat"] .app-shell [data-sidebar-shell][data-sidebar-transition="none"] {
+  transition: none;
+}
+
+/* Top header strip inside sidebar (ExpandedPanel.tsx) */
+html[data-gui="librechat"] .app-shell .lc-sidebar-header {
+  position: relative;
+  margin: 0 -8px 2px;
+  padding: 0 8px;
+  height: calc(var(--lc-chrome-bar-h) + 1px);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid rgb(var(--lc-border-light));
+}
+
+html[data-gui="librechat"] .app-shell [data-sidebar-brand] {
+  position: absolute;
+  inset: 0 48px 0 8px;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 180ms ease,
+    visibility 180ms;
+}
+
+html[data-gui="librechat"] .app-shell [data-sidebar-labels="true"] [data-sidebar-brand] {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 80ms;
+}
+
+html[data-gui="librechat"] .app-shell [data-sidebar-labels="false"] [data-sidebar-brand] {
+  pointer-events: none;
+  transition: none;
+}
+
+html[data-gui="librechat"] .app-shell .lc-sidebar-header .brand {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0 4px;
+  border-radius: 8px;
+  color: rgb(var(--lc-accent-primary));
+  text-align: left;
+}
+
+html[data-gui="librechat"] .app-shell .lc-sidebar-header .brand-mark {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+
+html[data-gui="librechat"] .app-shell .lc-sidebar-header .brand > span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgb(var(--lc-text-primary));
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+html[data-gui="librechat"] .app-shell .lc-sidebar-header .brand-light {
+  color: rgb(var(--lc-text-secondary));
+  font-weight: 450;
+}
+
+html[data-gui="librechat"] .app-shell .lc-sidebar-header .beta {
+  position: static;
+  display: inline-block;
+  margin-left: 2px;
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .app-shell .lc-sidebar-toggle,
+html[data-gui="librechat"] .app-shell .lc-open-sidebar {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 8px;
+  color: rgb(var(--lc-text-secondary));
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+html[data-gui="librechat"] .app-shell .lc-sidebar-toggle {
+  margin-left: auto;
+}
+
+html[data-gui="librechat"] .app-shell .lc-sidebar-toggle:hover,
+html[data-gui="librechat"] .app-shell .lc-open-sidebar:hover {
+  background: rgb(var(--lc-surface-nav-hover));
+  color: rgb(var(--lc-text-primary));
+}
+
+/* Shared rail label fade (navigation.css) */
+html[data-gui="librechat"] .app-shell [data-sidebar-labels] [data-sidebar-navigation-label] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 180ms ease,
+    visibility 180ms;
+}
+
+html[data-gui="librechat"] .app-shell [data-sidebar-labels="true"] [data-sidebar-navigation-label] {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 80ms;
+}
+
+html[data-gui="librechat"] .app-shell [data-sidebar-labels="false"] [data-sidebar-navigation-label] {
+  position: absolute;
+  pointer-events: none;
+  width: 0;
+  transition: none;
+}
+
+/* New chat entry point (ExpandedPanel.tsx NewChatButton) */
+html[data-gui="librechat"] .app-shell .lc-new-chat-btn {
+  color: rgb(var(--lc-text-primary));
+  font-weight: 540;
+  background: transparent;
+}
+
+html[data-gui="librechat"] .app-shell .lc-new-chat-btn:hover {
+  background: rgb(var(--lc-surface-nav-hover));
+  color: rgb(var(--lc-text-primary));
+}
+
+/* Personal workspace switch */
+html[data-gui="librechat"] .app-shell .sidebar .workspace-switch {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  margin: 0 0 2px;
+  padding: 7px 8px;
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 8px;
+  background: rgb(var(--lc-surface-primary));
+  color: rgb(var(--lc-text-primary));
+  font-size: 12px;
+  font-weight: 550;
+  text-align: left;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .workspace-switch:hover {
+  background: rgb(var(--lc-surface-nav-hover));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .workspace-switch.is-active {
+  background: rgb(var(--lc-surface-nav-selected));
+  border-color: rgb(var(--lc-border-medium));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .workspace-avatar {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  border: 1px solid rgb(var(--lc-border-light));
+  background: rgb(var(--lc-surface-secondary));
+  color: rgb(var(--lc-text-secondary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .workspace-switch small {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+  font-weight: 400;
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .lc-nav-trailing {
+  margin-left: auto;
+  display: inline-flex;
+  flex-shrink: 0;
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar[data-sidebar-labels="false"] .workspace-switch {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  justify-content: center;
+  border-color: transparent;
+  background: transparent;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar[data-sidebar-labels="false"] .workspace-switch:hover,
+html[data-gui="librechat"] .app-shell .sidebar[data-sidebar-labels="false"] .workspace-switch.is-active {
+  background: rgb(var(--lc-surface-nav-hover));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar[data-sidebar-labels="false"] .workspace-switch .lc-nav-trailing {
+  display: none;
+}
+
+/* Scrollable nav list */
+html[data-gui="librechat"] .app-shell .sidebar .lc-sidebar-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 0;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .nav-section-label {
+  display: block;
+  margin: 0;
+  padding: 8px 10px 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .library-label {
+  margin-top: 8px;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .nav-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  min-height: 36px;
+  margin: 1px 0;
+  padding: 0 9.5px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 450;
+  color: rgb(var(--lc-text-secondary));
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .nav-item:hover {
+  background: rgb(var(--lc-surface-nav-hover));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .nav-item.active {
+  background: rgb(var(--lc-surface-nav-selected));
+  color: rgb(var(--lc-text-primary));
+  font-weight: 560;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .nav-item.active > svg {
+  color: rgb(var(--lc-accent-primary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .nav-item > span:nth-child(2) {
+  display: inline-block;
+  flex: 1;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .nav-active-dot {
+  display: none;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .nav-count {
+  position: static;
+  margin-left: auto;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 550;
+  background: rgb(var(--lc-surface-tertiary));
+  color: rgb(var(--lc-text-secondary));
+  display: inline-grid;
+  place-items: center;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .nav-count.orange {
+  background: color-mix(in srgb, rgb(var(--lc-accent-primary)) 16%, transparent);
+  color: rgb(var(--lc-accent-primary));
+  font-weight: 600;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar[data-sidebar-labels="false"] .nav-item {
+  width: 36px;
+  padding: 0 9.5px;
+  justify-content: flex-start;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar[data-sidebar-labels="false"] .nav-count {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 9999px;
+  font-size: 9px;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .lc-library-section {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .library-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: rgb(var(--lc-text-secondary));
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .library-item:hover:not(.coming) {
+  background: rgb(var(--lc-surface-nav-hover));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .library-item.selected {
+  background: rgb(var(--lc-surface-nav-selected));
+  color: rgb(var(--lc-text-primary));
+  font-weight: 550;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .library-item.coming {
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .library-item > span:last-child {
+  margin-left: auto;
+  font-size: 10px;
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .tiny-orange-dot {
+  background: rgb(var(--lc-accent-primary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar[data-sidebar-labels="false"] .nav-section-label,
+html[data-gui="librechat"] .app-shell .sidebar[data-sidebar-labels="false"] .lc-library-section,
+html[data-gui="librechat"] .app-shell .sidebar[data-sidebar-labels="false"] .sidebar-note {
+  display: none;
+}
+
+/* Sidebar bottom (ExpandedPanel.tsx footer) */
+html[data-gui="librechat"] .app-shell .sidebar .sidebar-bottom {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid rgb(var(--lc-border-light));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .sidebar-note {
+  display: block;
+  margin: 0 0 6px;
+  padding: 11px 12px;
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 10px;
+  background: rgb(var(--lc-surface-primary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .note-glyph {
+  color: rgb(var(--lc-text-tertiary));
+  margin-bottom: 6px;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .sidebar-note strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 580;
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .sidebar-note p {
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgb(var(--lc-text-secondary));
+  margin-top: 4px;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .sidebar-note button {
+  margin-top: 8px;
+  font-size: 11px;
+  font-weight: 550;
+  color: rgb(var(--lc-accent-primary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .sidebar-note button:hover {
+  text-decoration: underline;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .author {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  margin-top: 2px;
+  padding: 7px 6px 4px;
+  border-top: 1px solid rgb(var(--lc-border-light));
+  border-radius: 8px;
+  color: rgb(var(--lc-text-secondary));
+  text-align: left;
+  transition: background-color 150ms ease;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .author:hover {
+  background: rgb(var(--lc-surface-nav-hover));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .author-avatar {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  font-size: 18px;
+  background: rgb(var(--lc-surface-tertiary));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .author > span:nth-child(2) {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .author small {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar .author > svg {
+  display: block;
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .app-shell .sidebar[data-sidebar-labels="false"] .author {
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  justify-content: center;
+  border-top: 0;
+}
+
+html[data-gui="librechat"] .app-shell .sidebar[data-sidebar-labels="false"] .author > span:nth-child(2),
+html[data-gui="librechat"] .app-shell .sidebar[data-sidebar-labels="false"] .author > svg {
+  display: none;
+}
+
+/* ---- Compact Hub toolbar (components/Chat/Header.tsx) ---- */
+html[data-gui="librechat"] .app-shell .topbar {
+  height: calc(var(--lc-chrome-bar-h) + 1px);
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+  background: rgb(var(--lc-surface-primary));
+  border-bottom: 1px solid rgb(var(--lc-border-light));
+}
+
+html[data-gui="librechat"] .app-shell .topbar .lc-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+html[data-gui="librechat"] .app-shell .topbar .breadcrumb {
+  gap: 8px;
+  font-size: 12px;
+  color: rgb(var(--lc-text-tertiary));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html[data-gui="librechat"] .app-shell .topbar .breadcrumb svg {
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .app-shell .topbar .breadcrumb span {
+  color: rgb(var(--lc-text-primary));
+  font-weight: 600;
+}
+
+html[data-gui="librechat"] .app-shell .topbar .top-actions {
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+html[data-gui="librechat"] .app-shell .topbar .theme-toggle {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  border-color: rgb(var(--lc-border-light));
+  color: rgb(var(--lc-text-secondary));
+}
+
+html[data-gui="librechat"] .app-shell .topbar .theme-toggle:hover {
+  background: rgb(var(--lc-surface-nav-hover));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .app-shell .topbar .top-divider {
+  background: rgb(var(--lc-border-light));
+}
+
+html[data-gui="librechat"] .app-shell .topbar .github-link {
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: rgb(var(--lc-text-secondary));
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+html[data-gui="librechat"] .app-shell .topbar .github-link:hover {
+  background: rgb(var(--lc-surface-nav-hover));
+  color: rgb(var(--lc-text-primary));
+}
+
+/* ---- Agent collapsible shell (UnifiedSidebar.tsx, ExpandedPanel.tsx) ---- */
+html[data-gui="librechat"] .app-shell .agent-app {
+  --ag-side: rgb(var(--lc-surface-sidebar));
+  --ag-panel: rgb(var(--lc-surface-secondary));
+  --ag-card: rgb(var(--lc-surface-primary));
+  --ag-hover: rgb(var(--lc-surface-nav-hover));
+  --ag-muted: rgb(var(--lc-text-secondary));
+  --ag-border: rgb(var(--lc-border-light));
+  --ag-ok: rgb(var(--lc-status-success));
+  --ag-error: rgb(var(--lc-status-error));
+  background: rgb(var(--lc-surface-primary));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-layout {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: var(--lc-agent-side-w, 272px) minmax(0, 1fr);
+  transition: grid-template-columns var(--sidebar-navigation-duration) var(--sidebar-navigation-easing);
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-layout[data-changes="true"] {
+  grid-template-columns: var(--lc-agent-side-w, 272px) minmax(0, 1fr) clamp(300px, 30vw, 400px);
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 8px 8px;
+  background: rgb(var(--lc-surface-sidebar));
+  border-right: 1px solid rgb(var(--lc-border-light));
+  overflow: hidden;
+  align-items: stretch;
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .lc-sidebar-header {
+  margin: 0 -8px 4px;
+  padding: 0 8px;
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-mark {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  color: rgb(var(--lc-accent-primary));
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-brand {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-brand span {
+  font-weight: 450;
+  color: rgb(var(--lc-text-secondary));
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-back,
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .lc-agent-new-chat,
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-new,
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-footer-btn {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  height: 34px;
+  min-height: 34px;
+  margin: 0;
+  padding: 0 9.5px;
+  border-top: 0;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: rgb(var(--lc-text-secondary));
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .lc-agent-new-chat {
+  color: rgb(var(--lc-text-primary));
+  font-weight: 540;
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-back:hover,
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .lc-agent-new-chat:hover,
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-new:hover,
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-footer-btn:hover {
+  background: rgb(var(--lc-surface-nav-hover));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-search {
+  display: flex;
+  margin: 4px 0;
+  height: 34px;
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 10px;
+  background: rgb(var(--lc-surface-primary));
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-search:focus-within {
+  border-color: rgb(var(--lc-border-medium));
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-search input {
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-tree {
+  display: block;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-row:hover,
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-row:focus-within,
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .agent-row[data-selected="true"] {
+  background: rgb(var(--lc-surface-nav-selected));
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .lc-agent-footer {
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid rgb(var(--lc-border-light));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side .lc-agent-rail-spacer {
+  display: none;
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side[data-sidebar-labels="false"] .agent-search,
+html[data-gui="librechat"] .app-shell .agent-app .agent-side[data-sidebar-labels="false"] .agent-tree {
+  display: none;
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side[data-sidebar-labels="false"] .lc-agent-rail-spacer {
+  display: block;
+  flex: 1;
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-side[data-sidebar-labels="false"] .agent-back,
+html[data-gui="librechat"] .app-shell .agent-app .agent-side[data-sidebar-labels="false"] .lc-agent-new-chat,
+html[data-gui="librechat"] .app-shell .agent-app .agent-side[data-sidebar-labels="false"] .agent-new,
+html[data-gui="librechat"] .app-shell .agent-app .agent-side[data-sidebar-labels="false"] .agent-footer-btn {
+  width: 36px;
+  height: 36px;
+  padding: 0 9.5px;
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-main-pane {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-main-pane:focus {
+  outline: none;
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .agent-main-pane > .agent-chat {
+  flex: 1;
+  min-height: 0;
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .lc-agent-mobile-bar {
+  height: 46px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid rgb(var(--lc-border-light));
+  background: rgb(var(--lc-surface-primary));
+}
+
+html[data-gui="librechat"] .app-shell .agent-app .lc-agent-mobile-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: rgb(var(--lc-text-primary));
+}
+
+/* ---- Mobile drawer & scrim (UnifiedSidebar.tsx, mobile/Scrim.tsx, navigation.css) ---- */
+html[data-gui="librechat"] .app-shell .lc-mobile-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 109;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+}
+
+html[data-gui="librechat"] .app-shell .lc-scrim-fill {
+  position: absolute;
+  inset: 0;
+  background: rgb(0 0 0 / 0.45);
+}
+
+html[data-gui="librechat"] .app-shell .lc-scrim-ring {
+  position: absolute;
+  inset: 0;
+}
+
+html[data-gui="librechat"] .app-shell .lc-mobile-scrim:focus-visible .lc-scrim-ring {
+  box-shadow: inset 0 0 0 2px rgb(var(--lc-focus-control));
+}
+
+@media (max-width: 1000px) {
+  html[data-gui="librechat"] .app-shell .agent-app .agent-layout[data-changes="true"] {
+    grid-template-columns: var(--lc-agent-side-w, 272px) minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 768px) {
+  html[data-gui="librechat"] .app-shell .sidebar#mobile-drawer,
+  html[data-gui="librechat"] .app-shell .agent-app .agent-side#mobile-drawer {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: min(296px, 84vw);
+    min-width: min(296px, 84vw);
+    max-width: 84vw;
+    z-index: 110;
+    background: rgb(var(--lc-surface-sidebar));
+    border-right: 1px solid rgb(var(--lc-border-light));
+    box-shadow: 0 12px 40px rgb(0 0 0 / 0.25);
+    animation: none;
+  }
+
+  html[data-gui="librechat"] .app-shell #mobile-drawer[data-drawer-state="open"] {
+    transform: translate3d(0, 0, 0);
+  }
+
+  html[data-gui="librechat"] .app-shell #mobile-drawer[data-drawer-state="closed"] {
+    transform: translate3d(-100%, 0, 0);
+  }
+
+  html[data-gui="librechat"] .app-shell .agent-app .agent-layout,
+  html[data-gui="librechat"] .app-shell .agent-app .agent-layout[data-changes="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  html[data-gui="librechat"] .app-shell .topbar {
+    padding: 0 12px;
+  }
+
+  html[data-gui="librechat"] .app-shell .main-content {
+    padding: 20px 16px 0;
+  }
+}
+
+/* ---- Reduced motion (navigation.css) ---- */
+html[data-motion="reduced"] .app-shell [data-sidebar-shell],
+html[data-motion="reduced"] .app-shell [data-sidebar-brand],
+html[data-motion="reduced"] .app-shell [data-sidebar-navigation-label],
+html[data-motion="reduced"] .app-shell .agent-layout,
+html[data-motion="reduced"] .app-shell #mobile-drawer,
+html[data-motion="reduced"] .app-shell .lc-mobile-scrim {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-gui="librechat"] .app-shell [data-sidebar-shell],
+  html[data-gui="librechat"] .app-shell [data-sidebar-brand],
+  html[data-gui="librechat"] .app-shell [data-sidebar-navigation-label],
+  html[data-gui="librechat"] .app-shell .agent-layout,
+  html[data-gui="librechat"] .app-shell #mobile-drawer,
+  html[data-gui="librechat"] .app-shell .lc-mobile-scrim {
+    transition: none !important;
+  }
+}

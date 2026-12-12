@@ -84,6 +84,10 @@ variables. Explicit `NVD_DATA_DIR`, `GITHUBADVISORIES_DATA_DIR`, and
 
 When an older repository revision has no manifest, the hub can use the source's explicit built-in launch recipe. Stack Overflow has a distinct `dist/server.js` recipe without arguments and a ten-tool discovery threshold. A present but malformed or unsupported manifest is an error, never a reason to silently fall back. Stack Overflow is included in the current catalog as **In development — May not work as expected**; admission checks establish installability and startup, not reliable access to every Stack Overflow page.
 
+## System sources
+
+Roblox Studio is a **system source**, not a GitHub MCP: its server ships inside Roblox Studio, so the hub reads no manifest, downloads nothing and pins no revision. The hub only detects the launcher (Windows `%LOCALAPPDATA%\Roblox\mcp.bat`, macOS `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP`) and relays stdio to it as `xim3k-hub --mcp roblox-studio`. Updates come with Roblox Studio itself; install, update, rollback and uninstall are refused. The "Enable Studio as MCP server" setting cannot be detected, and Studio must be running for tools to respond.
+
 ## Compatibility boundary
 
 No installer can guarantee that arbitrary future source changes preserve behavior. Schema validation and a startup handshake check installability and MCP startup, not every tool's semantics or availability of the public source. Breaking protocol, runtime, required credentials, data migrations or manifest-schema changes require a coordinated hub update. Repositories must keep the committed lockfile synchronized and the server import/start path free of mandatory external forum requests.

@@ -84,7 +84,71 @@ pub fn catalog() -> Vec<CatalogEntry> {
         CatalogEntry { id: "osvdev", name: "OSV.dev", repo: "osvdev-mcp", description: "Search open-source vulnerabilities and query exact package versions, package URLs, and commits through OSV.", tags: vec!["Vulnerabilities", "Open source", "Packages"], prefix: "OSVDEV_" },
     ]
 }
+pub const ROBLOX_STUDIO: &str = "roblox-studio";
+const SYSTEM_ERROR: &str =
+    "Roblox Studio's MCP server is built into Roblox Studio and is managed there.";
+/// Placeholder revision for usage sidecars: system sources have no commits.
+pub const SYSTEM_REVISION: &str = "0000000000000000000000000000000000000000";
+/// A source already on disk (not downloaded from GitHub). It has no install,
+/// update, rollback or uninstall; `catalog()` deliberately stays GitHub-only.
+pub struct SystemSource {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub repository: &'static str,
+    pub category: &'static str,
+    pub tags: &'static [&'static str],
+}
+pub const SYSTEM_SOURCES: [SystemSource; 1] = [SystemSource {
+    id: ROBLOX_STUDIO,
+    name: "Roblox Studio",
+    description: "Control Roblox Studio from your AI client: read and edit scripts, inspect the data model, playtest and more. Uses the MCP server built into Studio.",
+    repository: "https://create.roblox.com/docs/studio/mcp",
+    category: "roblox-mcp",
+    tags: &["Roblox", "Game development", "Studio"],
+}];
+pub fn system_source(id: &str) -> Option<&'static SystemSource> {
+    SYSTEM_SOURCES.iter().find(|s| s.id == id)
+}
+/// Every id a client can launch: GitHub catalog entries, then system sources.
+pub fn source_ids() -> impl Iterator<Item = &'static str> {
+    catalog()
+        .into_iter()
+        .map(|e| e.id)
+        .chain(SYSTEM_SOURCES.iter().map(|s| s.id))
+}
+pub fn known_source(id: &str) -> Result<(), String> {
+    if system_source(id).is_some() {
+        Ok(())
+    } else {
+        entry(id).map(drop)
+    }
+}
+/// Where the launcher lives, if this platform has one. Never shown to users.
+pub fn studio_launcher() -> Option<std::path::PathBuf> {
+    if cfg!(windows) {
+        dirs::data_local_dir().map(|d| d.join("Roblox").join("mcp.bat"))
+    } else if cfg!(target_os = "macos") {
+        Some("/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP".into())
+    } else {
+        None
+    }
+}
+pub fn launcher_command(launcher: &Path) -> std::process::Command {
+    if cfg!(windows) {
+        let mut command = crate::io::command("cmd.exe");
+        command.arg("/c").arg(launcher);
+        command
+    } else {
+        crate::io::command(launcher)
+    }
+}
+/// GitHub entries only. System sources get the explanatory error instead of
+/// "Unknown MCP", so install/update/rollback/uninstall/config all refuse clearly.
 pub fn entry(id: &str) -> Result<CatalogEntry, String> {
+    if system_source(id).is_some() {
+        return Err(SYSTEM_ERROR.into());
+    }
     catalog().into_iter().find(|e| e.id == id).ok_or_else(|| {
         "Unknown MCP. This hub only installs verified Ximeeek repositories in its catalog.".into()
     })
@@ -655,5 +719,18 @@ mod tests {
         let fields = config_fields(&e);
         assert!(fields.iter().all(|f| f.key.starts_with("STACKOVERFLOW_")));
         assert!(fields.iter().all(|f| !f.secret));
+    }
+    #[test]
+    fn roblox_studio_is_a_system_source_outside_the_github_catalog() {
+        let s = system_source(ROBLOX_STUDIO).unwrap();
+        assert_eq!(s.category, "roblox-mcp");
+        assert_eq!(s.tags, ["Roblox", "Game development", "Studio"]);
+        assert_eq!(s.repository, "https://create.roblox.com/docs/studio/mcp");
+        assert!(catalog().iter().all(|e| e.id != ROBLOX_STUDIO));
+        assert!(entry(ROBLOX_STUDIO)
+            .err()
+            .is_some_and(|e| e.contains("managed there")));
+        assert!(known_source(ROBLOX_STUDIO).is_ok() && known_source("nope").is_err());
+        assert_eq!(source_ids().last(), Some(ROBLOX_STUDIO));
     }
 }

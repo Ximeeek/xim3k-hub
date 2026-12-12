@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
-    "build": "tsc -b && vite build",
+    "build": "npm run build:librechat && tsc -b && vite build",
     "preview": "vite preview --host 127.0.0.1",
     "tauri": "tauri",
-    "desktop": "tauri dev",
+    "build:librechat": "node scripts/build-librechat.mjs",
+    "desktop": "npm run build:librechat && tauri dev",
     "desktop:build": "node scripts/desktop-build.mjs",
     "check:privacy": "node scripts/privacy-check.mjs",
     "test:privacy": "node --test scripts/privacy.test.mjs",
@@ -34,6 +35,7 @@
     "test:workspace-ui": "node scripts/workspace-ui-smoke.mjs",
     "test:hints-report-ui": "node scripts/hints-report-ui-smoke.mjs",
     "test:repository-discovery": "node scripts/repository-discovery-smoke.mjs",
+    "shots:agent": "node scripts/agent-shots.mjs",
     "test:vulnerability-admission": "node scripts/vulnerability-admission-smoke.mjs",
     "test:vulnerability-setup-ui": "node scripts/vulnerability-setup-ui-smoke.mjs"
   },

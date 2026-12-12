@@ -2,7 +2,7 @@
 
 A Tauri 2 desktop home for Ximeeek's MCP research servers. Browse the **Hacking MCPs** collection, install servers locally, connect them to an MCP client and keep their source revisions up to date.
 
-The collection includes Underc0de, elhacker, bugbounty.forum, UnknownCheats, Reddit, Stack Overflow, National Vulnerability Database (NVD), GitHub Advisories, and OSV.dev. **Stack Overflow is in development and may not work as expected.** Only repositories in the hub's curated catalog are installable. Skills are reserved for a later release.
+The Hacking MCPs library includes Underc0de, elhacker, bugbounty.forum, UnknownCheats, Reddit, Stack Overflow, National Vulnerability Database (NVD), GitHub Advisories, and OSV.dev. **Stack Overflow is in development and may not work as expected.** The hub installs MCPs from its curated GitHub catalog. The Roblox MCPs library detects and connects the server bundled with Roblox Studio. The Agent tab runs sessions with supported local AI providers. Skills are reserved for a later release.
 
 NVD, GitHub Advisories, and OSV.dev join the catalog in v0.7.0; earlier installers do not include them. Their own GitHub manifests provide launch commands and guided setup. Public research requires no credentials; only NVD offers an optional NIST-issued API key. See [vulnerability source integration](docs/VULNERABILITY-MCPS.md).
 

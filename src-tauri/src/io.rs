@@ -461,6 +461,9 @@ impl ProcessJob {
         }
     }
 }
+// SAFETY: the job HANDLE is only closed on drop; Win32 handles may be used from any thread.
+#[cfg(windows)]
+unsafe impl Send for ProcessJob {}
 impl Drop for ProcessJob {
     fn drop(&mut self) {
         #[cfg(windows)]

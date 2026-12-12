@@ -2,6 +2,9 @@ import { describe, it, expect } from "vitest";
 import {
   CATALOG,
   selectCatalog,
+  categoryCatalog,
+  isSystemSource,
+  systemStatusLabel,
   isBusy,
   PREVIEW,
   niceDate,
@@ -33,13 +36,34 @@ const clientFixture: AiClient = {
   lastConnectedAt: null,
 };
 describe("catalog navigation", () => {
-  it("only surfaces the nine admitted owned repositories", () => {
-    expect(CATALOG).toHaveLength(9);
+  it("only surfaces the nine admitted owned repositories plus the Roblox Studio system source", () => {
+    expect(CATALOG).toHaveLength(10);
+    const hacking = categoryCatalog(CATALOG, "catalog");
+    expect(hacking).toHaveLength(9);
     expect(
-      CATALOG.every((m) =>
+      hacking.every((m) =>
         m.repository.startsWith("https://github.com/Ximeeek/"),
       ),
     ).toBe(true);
+  });
+  it("keeps Hacking and Roblox libraries separate while Installed lists both", () => {
+    const catalog = CATALOG.map((m) => ({ ...m, installed: true }));
+    expect(selectCatalog(catalog, "roblox", "all", "").map((m) => m.id)).toEqual(["roblox-studio"]);
+    expect(selectCatalog(catalog, "catalog", "all", "").map((m) => m.id)).not.toContain("roblox-studio");
+    expect(selectCatalog(catalog, "roblox", "all", "reddit")).toEqual([]);
+    expect(selectCatalog(catalog, "catalog", "all", "Roblox")).toEqual([]);
+    expect(selectCatalog(catalog, "installed", "all", "")).toHaveLength(10);
+    expect(categoryCatalog(catalog, "catalog")).toHaveLength(9);
+    expect(categoryCatalog(catalog, "roblox")).toHaveLength(1);
+    expect(categoryCatalog([], "roblox")).toEqual([]);
+  });
+  it("treats Roblox Studio as a never-simulated system source", () => {
+    const studio = CATALOG.find((m) => m.id === "roblox-studio")!;
+    expect(isSystemSource(studio)).toBe(true);
+    expect(isSystemSource(CATALOG[0])).toBe(false);
+    expect(studio.installed).toBe(false);
+    expect(systemStatusLabel(studio)).toBe("Roblox Studio not found");
+    expect(systemStatusLabel({ ...studio, installed: true, systemStatus: "ready" })).toBe("Detected");
   });
   it.each([
     ["nvd", "nvd-mcp", "NVD_"],

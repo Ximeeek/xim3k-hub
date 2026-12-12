@@ -1,0 +1,891 @@
+/*
+ * LibreChat chat layout and component styles adapted from upstream client/src:
+ * - components/Chat/ChatView.tsx & components/Chat/Presentation.tsx (canvas & scroll column)
+ * - components/Chat/Header.tsx & components/Chat/SubagentThreadLink.tsx (translucent top header & actions)
+ * - components/Chat/Landing.tsx & components/Chat/Input/ConversationStarters.tsx (welcome screen & starters)
+ * - components/Chat/Footer.tsx (quiet centered disclaimer)
+ * - components/Chat/Input/ChatForm.tsx, TextareaHeader.tsx & Composer/{Bar,Draft,Actions,Tray}.tsx (composer shell & bar)
+ * - components/Chat/Messages/{MessageIcon.tsx,Content/Parts/{CodeWindowHeader.tsx,ArtifactRow.tsx,WorkspaceChanges.tsx}}
+ * - components/Messages/Content/CodeBlock.tsx & style.css (code windows, scrollbars, popovers, motion)
+ *
+ * Scoped under html[data-gui="librechat"] and .agent-chat to layer cleanly over agent.css using --lc-* tokens
+ * defined in librechat-theme.css.
+ */
+
+/* ---- Scrollbar & canvas (Presentation.tsx, ChatView.tsx, style.css) ---- */
+html[data-gui="librechat"] .agent-chat {
+  --lc-column-max: 48rem;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: rgb(var(--lc-surface-primary));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-messages {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  padding: 4rem 1.25rem 1.5rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-messages:hover {
+  scrollbar-color: rgb(var(--lc-border-medium)) transparent;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-messages::-webkit-scrollbar {
+  width: 0.5rem;
+  height: 0.1em;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-messages::-webkit-scrollbar-track {
+  background-color: transparent;
+  border-radius: 9999px;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-messages::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 9999px;
+  transition: background-color 0.3s ease 0.5s;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-messages:hover::-webkit-scrollbar-thumb {
+  background-color: rgb(var(--lc-border-medium));
+  transition-delay: 0s;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-messages:focus-visible,
+html[data-gui="librechat"] .agent-chat .agent-code:focus-visible {
+  outline: 2px solid rgb(var(--lc-focus-control));
+  outline-offset: -2px;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-column {
+  width: 100%;
+  max-width: var(--lc-column-max);
+  min-height: 100%;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1.125rem;
+}
+
+/* ---- Translucent top header (Header.tsx, SubagentThreadLink.tsx) ---- */
+html[data-gui="librechat"] .agent-chat .agent-chat-header {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 20;
+  height: 3.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem 0.5rem 1rem;
+  border-bottom: 0;
+  background: linear-gradient(
+    to bottom,
+    rgb(var(--lc-surface-primary)) 0%,
+    rgb(var(--lc-surface-primary) / 0.8) 60%,
+    rgb(var(--lc-surface-primary) / 0) 100%
+  );
+  color: rgb(var(--lc-text-primary));
+  font-weight: 600;
+  pointer-events: none;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-title,
+html[data-gui="librechat"] .agent-chat .agent-header-actions {
+  pointer-events: auto;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-title h2 {
+  min-width: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-title h2 button {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  gap: 0.4rem;
+  height: 2.25rem;
+  margin: 0;
+  padding: 0 0.625rem;
+  border-radius: 0.75rem;
+  background-color: rgb(var(--lc-surface-primary) / 0.92);
+  color: rgb(var(--lc-text-primary));
+  font-weight: 600;
+  transition: background-color 150ms ease;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-title h2 button:hover {
+  background-color: rgb(var(--lc-surface-hover));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-title h2 button svg {
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-crumb {
+  color: rgb(var(--lc-text-tertiary));
+  font-size: 0.8125rem;
+  font-weight: 500;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-crumb::before {
+  content: "/";
+  margin-right: 0.5rem;
+  opacity: 0.45;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-chip {
+  height: 2rem;
+  padding: 0 0.625rem;
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 0.75rem;
+  background-color: rgb(var(--lc-surface-primary) / 0.92);
+  color: rgb(var(--lc-text-secondary));
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-chip.parent {
+  height: 2.125rem;
+  color: rgb(var(--lc-text-primary));
+  transition: background-color 150ms ease;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-chip.parent:hover:not(:disabled) {
+  background-color: rgb(var(--lc-surface-hover));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-header-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-chat-header .agent-tool-btn {
+  height: 2.25rem;
+  padding: 0 0.75rem;
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 0.75rem;
+  background-color: rgb(var(--lc-surface-primary) / 0.92);
+  color: rgb(var(--lc-text-primary));
+  font-size: 0.8125rem;
+  font-weight: 500;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-chat-header .agent-tool-btn:hover,
+html[data-gui="librechat"] .agent-chat .agent-chat-header .agent-tool-btn[aria-expanded="true"],
+html[data-gui="librechat"] .agent-chat .agent-chat-header .agent-tool-btn[aria-pressed="true"] {
+  background-color: rgb(var(--lc-surface-hover));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-count {
+  min-width: 1.125rem;
+  height: 1.125rem;
+  padding: 0 0.35rem;
+  border-radius: 9999px;
+  background-color: rgb(var(--lc-surface-tertiary));
+  color: rgb(var(--lc-text-primary));
+  font-size: 0.6875rem;
+}
+
+/* ---- Landing / Empty state (Landing.tsx, ConversationStarters.tsx) ---- */
+html[data-gui="librechat"] .agent-chat:has(.lc-landing) .agent-scroll {
+  flex: 0 1 auto;
+  margin-block-start: auto;
+}
+
+html[data-gui="librechat"] .agent-chat:has(.lc-landing) .agent-composer {
+  margin-block-end: auto;
+}
+
+html[data-gui="librechat"] .agent-chat:has(.lc-landing) .agent-messages {
+  padding-block-end: 0;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-start.lc-landing {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  padding: 1rem 0 1.5rem;
+  text-align: center;
+  color: rgb(var(--lc-text-secondary));
+}
+
+html[data-gui="librechat"] .agent-chat .lc-landing-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+}
+
+html[data-gui="librechat"] .agent-chat .lc-landing-avatar {
+  width: 2.625rem;
+  height: 2.625rem;
+  border-radius: 9999px;
+  display: grid;
+  place-items: center;
+  background-color: rgb(var(--lc-surface-secondary));
+  color: rgb(var(--lc-text-primary));
+  box-shadow: inset 0 0 0 1px rgb(var(--lc-border-light));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-start.lc-landing h3 {
+  margin: 0;
+  color: rgb(var(--lc-text-primary));
+  font-size: clamp(1.375rem, 2.4vw, 1.875rem);
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-start.lc-landing p {
+  margin: 0;
+  max-width: 28rem;
+  color: rgb(var(--lc-text-secondary));
+  font-family: inherit;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+html[data-gui="librechat"] .agent-chat .lc-starters {
+  margin-top: 0.75rem;
+  width: 100%;
+  max-width: 36rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.5rem;
+}
+
+html[data-gui="librechat"] .agent-chat .lc-starters button {
+  padding: 0.5625rem 0.9375rem;
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 1rem;
+  background-color: rgb(var(--lc-surface-primary));
+  color: rgb(var(--lc-text-secondary));
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  text-align: left;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+html[data-gui="librechat"] .agent-chat .lc-starters button:hover {
+  background-color: rgb(var(--lc-surface-secondary));
+  border-color: rgb(var(--lc-border-medium));
+  color: rgb(var(--lc-text-primary));
+}
+
+/* ---- Messages (MessageIcon.tsx, MarkdownComponents.tsx, CodeWindowHeader.tsx) ---- */
+html[data-gui="librechat"] .agent-chat .agent-msg {
+  min-width: 0;
+  font-size: 0.9375rem;
+  line-height: 1.6;
+  color: rgb(var(--lc-text-primary));
+  overflow-wrap: anywhere;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-msg p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-msg.user {
+  align-self: flex-end;
+  max-width: 78%;
+  padding: 0.625rem 1.125rem;
+  border: 0;
+  border-radius: 1.5rem;
+  background-color: rgb(var(--lc-surface-user-message));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-msg.user .agent-files {
+  padding: 0;
+  margin-top: 0.5rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-msg.assistant {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.875rem;
+  padding: 0.25rem 0;
+}
+
+html[data-gui="librechat"] .agent-chat .lc-msg-avatar {
+  flex-shrink: 0;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin-top: 0.0625rem;
+  border-radius: 9999px;
+  display: grid;
+  place-items: center;
+  background-color: rgb(var(--lc-surface-primary));
+  color: rgb(var(--lc-text-primary));
+  box-shadow: inset 0 0 0 1px rgb(var(--lc-border-light));
+}
+
+html[data-gui="librechat"] .agent-chat .lc-msg-avatar .agent-pmark {
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  background: transparent;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-msg.error {
+  color: rgb(var(--lc-status-error));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-msg.error .lc-msg-avatar {
+  color: rgb(var(--lc-status-error));
+  box-shadow: inset 0 0 0 1px rgb(var(--lc-status-error) / 0.4);
+  background-color: rgb(var(--lc-status-error) / 0.08);
+}
+
+html[data-gui="librechat"] .agent-chat .lc-msg-body {
+  flex: 1;
+  min-width: 0;
+}
+
+html[data-gui="librechat"] .agent-chat .lc-msg-body > * + * {
+  margin-top: 0.75rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-msg h4 {
+  margin: 1rem 0 0;
+  color: rgb(var(--lc-text-primary));
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-msg h4[data-level="1"] {
+  font-size: 1.125rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-msg.assistant :is(ul, ol) {
+  margin: 0;
+  padding-left: 1.375rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-msg.assistant li + li {
+  margin-top: 0.25rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-link {
+  color: rgb(var(--lc-link));
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: rgb(var(--lc-link) / 0.45);
+}
+
+html[data-gui="librechat"] .agent-chat .agent-msg code {
+  font-family: var(--ag-mono);
+  font-size: 0.8125rem;
+  padding: 0.125rem 0.375rem;
+  border-radius: 0.375rem;
+  background-color: rgb(var(--lc-surface-code-inline));
+  color: rgb(var(--lc-text-primary));
+}
+
+/* ---- CodeBlock & CodeWindowHeader (CodeBlock.tsx, CodeWindowHeader.tsx) ---- */
+html[data-gui="librechat"] .agent-chat .agent-codeblock.lc-codeblock {
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 0.75rem;
+  overflow: hidden;
+  background-color: rgb(var(--lc-surface-code-body));
+}
+
+html[data-gui="librechat"] .agent-chat .lc-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.4375rem 0.875rem;
+  background-color: rgb(var(--lc-surface-code));
+  border-bottom: 1px solid rgb(var(--lc-border-light));
+  color: rgb(var(--lc-text-secondary));
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+html[data-gui="librechat"] .agent-chat .lc-code-lang {
+  font-family: var(--ag-mono);
+  text-transform: lowercase;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-code-copy.lc-code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.1875rem 0.4375rem;
+  border-radius: 0.375rem;
+  color: rgb(var(--lc-text-secondary));
+  font-size: 0.75rem;
+  line-height: 1.25;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-code-copy.lc-code-copy:hover {
+  background-color: rgb(var(--lc-surface-hover));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-codeblock .agent-code {
+  margin: 0;
+  padding: 0.875rem 1rem;
+  max-height: 22rem;
+  overflow: auto;
+  border: 0;
+  border-radius: 0;
+  background-color: rgb(var(--lc-surface-code-body));
+  color: rgb(var(--lc-text-primary));
+  font-size: 0.8125rem;
+  line-height: 1.55;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-code {
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 0.625rem;
+  background-color: rgb(var(--lc-surface-code-body));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-code code,
+html[data-gui="librechat"] .agent-chat .agent-msg .agent-code code {
+  padding: 0;
+  background: transparent;
+  font-family: var(--ag-mono);
+  font-size: 0.8125rem;
+}
+
+/* ---- Tool rows & Delegation cards (ArtifactRow.tsx, WorkspaceChanges.tsx) ---- */
+html[data-gui="librechat"] .agent-chat .agent-tool.lc-tool-row {
+  margin-left: 2.625rem;
+  border: 0;
+  border-radius: 0;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-tool.lc-tool-row > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 100%;
+  width: auto;
+  min-height: 1.75rem;
+  padding: 0.25rem 0.5rem;
+  margin-left: -0.5rem;
+  border-radius: 0.5rem;
+  color: rgb(var(--lc-text-secondary));
+  font-size: 0.8125rem;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-tool.lc-tool-row > button:hover,
+html[data-gui="librechat"] .agent-chat .agent-tool.lc-tool-row > button[aria-expanded="true"] {
+  background-color: rgb(var(--lc-surface-secondary));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-tool.lc-tool-row strong {
+  font-weight: 500;
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-tool-input {
+  color: rgb(var(--lc-text-tertiary));
+  font-family: var(--ag-mono);
+  font-size: 0.75rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-tool.done .agent-tool-state,
+html[data-gui="librechat"] .agent-chat .agent-delegate.done .agent-tool-state {
+  color: rgb(var(--lc-status-success));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-tool.error .agent-tool-state,
+html[data-gui="librechat"] .agent-chat .agent-delegate.error .agent-tool-state {
+  color: rgb(var(--lc-status-error));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-tool.lc-tool-row .agent-chev {
+  color: rgb(var(--lc-text-tertiary));
+  transition: transform 200ms ease-out;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-tool.lc-tool-row > div {
+  padding: 0.375rem 0 0.25rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-delegate.lc-delegate {
+  margin-left: 2.625rem;
+  gap: 0.5rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid rgb(var(--lc-border-light));
+  border-left: 3px solid rgb(var(--lc-border-medium));
+  border-radius: 0.75rem;
+  background-color: rgb(var(--lc-surface-secondary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-delegate.lc-delegate.started,
+html[data-gui="librechat"] .agent-chat .agent-delegate.lc-delegate.done {
+  border-left-color: rgb(var(--lc-status-success));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-delegate.lc-delegate.error {
+  border-left-color: rgb(var(--lc-status-error));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-delegate-head {
+  font-size: 0.8125rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-delegate-label {
+  color: rgb(var(--lc-text-secondary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-delegate-open {
+  height: 1.625rem;
+  padding: 0 0.625rem;
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 0.5rem;
+  background-color: rgb(var(--lc-surface-primary));
+  color: rgb(var(--lc-text-primary));
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-delegate-open:hover:not(:disabled) {
+  background-color: rgb(var(--lc-surface-hover));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-delegate-task {
+  font-size: 0.8125rem;
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-delegate-live {
+  color: rgb(var(--lc-text-tertiary));
+  font-size: 0.75rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-delegate-more {
+  color: rgb(var(--lc-text-secondary));
+  font-size: 0.75rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-delegate-more:hover {
+  color: rgb(var(--lc-text-primary));
+}
+
+/* ---- Working status & run summary ---- */
+html[data-gui="librechat"] .agent-chat .agent-working {
+  margin-left: 2.625rem;
+  gap: 0.5rem;
+  color: rgb(var(--lc-text-secondary));
+  font-size: 0.8125rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-working-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-dots i {
+  background-color: rgb(var(--lc-text-secondary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-muted {
+  margin-left: 2.625rem;
+  color: rgb(var(--lc-text-muted));
+  font-size: 0.75rem;
+}
+
+/* ---- Jump to bottom ---- */
+html[data-gui="librechat"] .agent-chat .agent-jump {
+  bottom: 0.75rem;
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid rgb(var(--lc-border-light));
+  background-color: rgb(var(--lc-surface-popover));
+  color: rgb(var(--lc-text-primary));
+  box-shadow: var(--lc-theme-menu-shadow, 0 4px 12px rgb(0 0 0 / 0.14));
+  transition: background-color 150ms ease, transform 150ms ease;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-jump:hover {
+  background-color: rgb(var(--lc-surface-hover));
+}
+
+/* ---- Composer & Footer (ChatForm.tsx, TextareaHeader.tsx, Composer/{Bar,Draft,Actions}.tsx, Footer.tsx) ---- */
+html[data-gui="librechat"] .agent-chat .agent-composer {
+  flex-shrink: 0;
+  width: 100%;
+  max-width: calc(var(--lc-column-max) + 2.5rem);
+  margin: 0 auto;
+  padding: 0.25rem 1.25rem 0.5rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-usage-banner {
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 1rem;
+  background-color: rgb(var(--lc-surface-secondary));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-composer-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 1.625rem;
+  background-color: rgb(var(--lc-surface-composer));
+  box-shadow: 0 2px 10px rgb(var(--lc-black) / 0.04);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-composer-card:focus-within {
+  border-color: rgb(var(--lc-border-medium));
+}
+
+html[data-gui="librechat"] .agent-chat .lc-composer-header {
+  margin: 0.375rem;
+  margin-bottom: 0;
+  padding: 0.5rem 0.625rem;
+  border-radius: 1.125rem 1.125rem 0.5rem 0.5rem;
+  background-color: rgb(var(--lc-surface-secondary));
+}
+
+html[data-gui="librechat"] .agent-chat .lc-composer-header .agent-files {
+  padding: 0;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-file {
+  height: 2rem;
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 0.625rem;
+  background-color: rgb(var(--lc-surface-primary));
+  color: rgb(var(--lc-text-primary));
+  font-size: 0.75rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-composer-card textarea {
+  display: block;
+  width: 100%;
+  field-sizing: content;
+  min-height: 2.875rem;
+  max-height: 13.75rem;
+  resize: none;
+  padding: 0.875rem 1.125rem 0.375rem;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: rgb(var(--lc-text-primary));
+  font-size: 0.9375rem;
+  line-height: 1.5;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-composer-card textarea::placeholder {
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-toolbar.lc-composer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.625rem 0.5rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-toolbar.lc-composer-bar .agent-tool-btn {
+  height: 2.125rem;
+  padding: 0 0.75rem;
+  border-radius: 9999px;
+  color: rgb(var(--lc-text-secondary));
+  font-size: 0.8125rem;
+  font-weight: 500;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-toolbar.lc-composer-bar .agent-tool-btn.icon {
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  justify-content: center;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-toolbar.lc-composer-bar .agent-tool-btn:hover,
+html[data-gui="librechat"] .agent-chat .agent-toolbar.lc-composer-bar .agent-tool-btn[aria-expanded="true"],
+html[data-gui="librechat"] .agent-chat .agent-toolbar.lc-composer-bar .agent-tool-btn[aria-pressed="true"] {
+  background-color: rgb(var(--lc-surface-hover));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-segment {
+  margin-left: 0.125rem;
+  padding: 0.125rem;
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 9999px;
+  background-color: rgb(var(--lc-surface-secondary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-segment button {
+  height: 1.75rem;
+  padding: 0 0.6875rem;
+  border-radius: 9999px;
+  color: rgb(var(--lc-text-secondary));
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-segment button:hover {
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-segment button[aria-pressed="true"] {
+  background-color: rgb(var(--lc-surface-primary));
+  color: rgb(var(--lc-text-primary));
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgb(var(--lc-black) / 0.12);
+}
+
+/* Primary send / stop round button (Composer/Actions.tsx, RoundButton) */
+html[data-gui="librechat"] .agent-chat .agent-send {
+  margin-inline-start: auto;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 9999px;
+  background-color: rgb(var(--lc-button-primary));
+  color: rgb(var(--lc-text-inverted));
+  transition: background-color 150ms ease, opacity 150ms ease;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-send:hover:not(:disabled) {
+  background-color: rgb(var(--lc-button-primary-hover));
+  color: rgb(var(--lc-text-inverted));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-send:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-send.stop {
+  background-color: rgb(var(--lc-button-primary));
+  color: rgb(var(--lc-text-inverted));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-send.stop:hover {
+  background-color: rgb(var(--lc-status-error));
+  color: rgb(var(--lc-white));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-file-error {
+  margin-top: 0.375rem;
+  padding: 0 0.75rem;
+  color: rgb(var(--lc-status-error));
+  font-size: 0.75rem;
+}
+
+html[data-gui="librechat"] .agent-chat .agent-notice.lc-footer {
+  margin-top: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  color: rgb(var(--lc-text-muted));
+  font-size: 0.75rem;
+  opacity: 1;
+}
+
+/* ---- Popover menus (style.css .popover-ui / .select-item) ---- */
+html[data-gui="librechat"] .agent-chat .agent-menu {
+  padding: 0.375rem;
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 0.875rem;
+  background-color: rgb(var(--lc-surface-popover));
+  color: rgb(var(--lc-text-primary));
+  box-shadow: var(--lc-theme-menu-shadow, 0 10px 15px -3px rgb(0 0 0 / 0.15), 0 4px 6px -4px rgb(0 0 0 / 0.1));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-menu button[role="option"] {
+  border-radius: 0.5rem;
+  padding: 0.4375rem 0.5625rem;
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-menu button[role="option"]:hover,
+html[data-gui="librechat"] .agent-chat .agent-menu button[role="option"]:focus-visible {
+  background-color: rgb(var(--lc-surface-hover));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-menu button > svg {
+  color: rgb(var(--lc-accent-primary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-menu-group {
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .agent-chat .agent-menu button small {
+  color: rgb(var(--lc-text-secondary));
+}
+
+/* ---- Drop zone ---- */
+html[data-gui="librechat"] .agent-chat .agent-drop {
+  z-index: 30;
+  border: 2px dashed rgb(var(--lc-accent-primary));
+  border-radius: 1rem;
+  background-color: rgb(var(--lc-surface-primary) / 0.88);
+  color: rgb(var(--lc-text-primary));
+}
+
+/* ---- Reduced motion ---- */
+html[data-motion="reduced"] .agent-chat * {
+  transition-duration: 0s !important;
+  animation-duration: 0s !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-gui="librechat"] .agent-chat * {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+  }
+}
+
+@media (max-width: 900px) {
+  html[data-gui="librechat"] .agent-chat .agent-tool.lc-tool-row,
+  html[data-gui="librechat"] .agent-chat .agent-delegate.lc-delegate,
+  html[data-gui="librechat"] .agent-chat .agent-working,
+  html[data-gui="librechat"] .agent-chat .agent-muted {
+    margin-left: 0;
+  }
+}

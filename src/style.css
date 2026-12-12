@@ -273,6 +273,9 @@ svg {
   background: var(--orange);
   flex-shrink: 0;
 }
+.library-item.selected {
+  color: #f1f2e8;
+}
 .library-item.coming {
   color: #707667;
 }
@@ -803,6 +806,9 @@ svg {
   border-radius: 6px;
   color: #9da48c;
   width: 229px;
+}
+.catalog-toolbar .search {
+  margin-left: auto;
 }
 .search input {
   width: 100%;

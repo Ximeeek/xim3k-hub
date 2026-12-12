@@ -97,7 +97,7 @@ fn session_dir(root: &Path, id: &str) -> PathBuf {
     root.join("sessions").join(id)
 }
 fn safe_dir(root: &Path, id: &str) -> Result<PathBuf, String> {
-    crate::catalog::entry(id)?;
+    crate::catalog::known_source(id)?;
     for path in [root.join("sessions"), session_dir(root, id)] {
         fs::create_dir_all(&path).map_err(|_| "Cannot prepare MCP session storage.")?;
         let metadata =

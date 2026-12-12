@@ -1,0 +1,256 @@
+/* Stock tokens adapted from LibreChat packages/client/src/theme/defaults.css
+   at 5ced58ed657d322aa3809b69e16ab506de921392. See public/LICENSE-LIBRECHAT.txt. */
+html[data-gui="librechat"] {
+  --lc-white: 255 255 255;
+  --lc-black: 0 0 0;
+  --lc-gray-50: 247 247 248;
+  --lc-gray-100: 236 236 236;
+  --lc-gray-200: 227 227 227;
+  --lc-gray-300: 205 205 205;
+  --lc-gray-400: 153 150 150;
+  --lc-gray-500: 89 89 89;
+  --lc-gray-600: 66 66 66;
+  --lc-gray-650: 57 57 57;
+  --lc-gray-700: 47 47 47;
+  --lc-gray-800: 33 33 33;
+  --lc-gray-850: 23 23 23;
+  --lc-gray-875: 18 18 18;
+  --lc-gray-900: 13 13 13;
+  --lc-green-300: 110 231 183;
+  --lc-green-700: 4 120 87;
+  --lc-green-800: 6 95 70;
+  --lc-red-300: 252 165 165;
+  --lc-red-700: 185 28 28;
+  --lc-blue-400: 96 165 250;
+  --lc-blue-600: 37 99 235;
+  --lc-presentation: var(--lc-white);
+  --lc-text-primary: var(--lc-gray-800);
+  --lc-text-secondary: var(--lc-gray-600);
+  --lc-text-tertiary: var(--lc-gray-500);
+  --lc-text-muted: 105 110 121;
+  --lc-link: var(--lc-blue-600);
+  --lc-accent-primary: 18 110 107;
+  --lc-header-primary: var(--lc-white);
+  --lc-surface-active-alt: var(--lc-gray-200);
+  --lc-surface-hover: var(--lc-gray-200);
+  --lc-surface-hover-alt: var(--lc-gray-300);
+  --lc-surface-primary: var(--lc-white);
+  --lc-surface-primary-alt: var(--lc-gray-50);
+  --lc-surface-secondary: var(--lc-gray-50);
+  --lc-surface-tertiary: var(--lc-gray-100);
+  --lc-surface-dialog: var(--lc-white);
+  --lc-surface-submit: var(--lc-green-700);
+  --lc-surface-submit-hover: var(--lc-green-800);
+  --lc-surface-chat: var(--lc-white);
+  --lc-surface-code: var(--lc-surface-primary-alt);
+  --lc-surface-code-body: var(--lc-surface-chat);
+  --lc-surface-code-inline: var(--lc-surface-active-alt);
+  --lc-border-light: var(--lc-gray-200);
+  --lc-border-medium: var(--lc-gray-300);
+  --lc-surface-user-message: var(--lc-surface-tertiary);
+  --lc-surface-card: var(--lc-surface-secondary);
+  --lc-surface-card-hover: var(--lc-surface-tertiary);
+  --lc-surface-nav-hover: var(--lc-surface-active-alt);
+  --lc-surface-nav-selected: var(--lc-surface-active-alt);
+  --lc-surface-menu: var(--lc-presentation);
+  --lc-surface-popover: var(--lc-surface-primary);
+  --lc-surface-composer: var(--lc-surface-chat);
+  --lc-surface-search: var(--lc-surface-secondary);
+  --lc-surface-sidebar: var(--lc-surface-primary-alt);
+  --lc-focus-control: var(--lc-gray-800);
+  --lc-status-success: var(--lc-green-700);
+  --lc-status-error: var(--lc-red-700);
+  --lc-surface-inverted: var(--lc-gray-850);
+  --lc-surface-inverted-hover: var(--lc-gray-700);
+  --lc-button-primary: var(--lc-surface-inverted);
+  --lc-button-primary-hover: var(--lc-surface-inverted-hover);
+  --lc-text-inverted: var(--lc-white);
+  --paper: rgb(var(--lc-surface-primary));
+  --ink: rgb(var(--lc-text-primary));
+  --sidebar: rgb(var(--lc-surface-sidebar));
+  --line: rgb(var(--lc-border-light));
+  --orange: rgb(var(--lc-accent-primary));
+  --surface: rgb(var(--lc-surface-card));
+  --surface-raised: rgb(var(--lc-surface-dialog));
+  --surface-hover: rgb(var(--lc-surface-card-hover));
+  --muted: rgb(var(--lc-text-secondary));
+  --faint: rgb(var(--lc-text-tertiary));
+  --success: rgb(var(--lc-status-success));
+}
+
+html[data-gui="librechat"][data-theme="dark"] {
+  --lc-presentation: var(--lc-gray-800);
+  --lc-text-primary: var(--lc-gray-100);
+  --lc-text-secondary: var(--lc-gray-300);
+  --lc-text-tertiary: var(--lc-gray-400);
+  --lc-text-muted: 179 182 189;
+  --lc-link: var(--lc-blue-400);
+  --lc-accent-primary: 65 167 157;
+  --lc-header-primary: var(--lc-gray-700);
+  --lc-surface-active-alt: var(--lc-gray-700);
+  --lc-surface-hover: var(--lc-gray-650);
+  --lc-surface-hover-alt: var(--lc-gray-600);
+  --lc-surface-primary: var(--lc-gray-900);
+  --lc-surface-primary-alt: var(--lc-gray-850);
+  --lc-surface-secondary: var(--lc-gray-800);
+  --lc-surface-tertiary: var(--lc-gray-700);
+  --lc-surface-dialog: var(--lc-gray-875);
+  --lc-surface-submit: var(--lc-green-700);
+  --lc-surface-submit-hover: var(--lc-green-800);
+  --lc-surface-chat: var(--lc-gray-700);
+  --lc-surface-code: var(--lc-presentation);
+  --lc-surface-code-body: var(--lc-surface-primary-alt);
+  --lc-surface-code-inline: var(--lc-surface-hover-alt);
+  --lc-border-light: var(--lc-gray-800);
+  --lc-border-medium: var(--lc-gray-650);
+  --lc-surface-user-message: var(--lc-surface-tertiary);
+  --lc-surface-card: var(--lc-surface-secondary);
+  --lc-surface-card-hover: var(--lc-surface-tertiary);
+  --lc-surface-nav-hover: var(--lc-surface-active-alt);
+  --lc-surface-nav-selected: var(--lc-surface-active-alt);
+  --lc-surface-menu: var(--lc-presentation);
+  --lc-surface-popover: var(--lc-surface-secondary);
+  --lc-surface-composer: var(--lc-surface-chat);
+  --lc-surface-search: var(--lc-surface-secondary);
+  --lc-surface-sidebar: var(--lc-surface-primary-alt);
+  --lc-focus-control: var(--lc-gray-100);
+  --lc-status-success: var(--lc-green-300);
+  --lc-status-error: var(--lc-red-300);
+  --lc-surface-inverted: var(--lc-white);
+  --lc-surface-inverted-hover: var(--lc-gray-100);
+  --lc-button-primary: var(--lc-surface-inverted);
+  --lc-button-primary-hover: var(--lc-surface-inverted-hover);
+  --lc-text-inverted: var(--lc-gray-850);
+  --lc-theme-menu-shadow: 0 10px 15px -3px rgb(0 0 0 / 0.25), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+}
+
+html[data-gui="librechat"] :focus-visible {
+  outline: 2px solid rgb(var(--lc-focus-control));
+  outline-offset: 2px;
+}
+
+html[data-gui="librechat"] ::selection {
+  color: var(--ink);
+  background: color-mix(in srgb, rgb(var(--lc-accent-primary)) 35%, var(--paper));
+}
+
+html[data-gui="librechat"] :is(.window-titlebar, .topbar) {
+  color: var(--ink);
+  background: rgb(var(--lc-header-primary));
+  border-color: var(--line);
+}
+
+html[data-gui="librechat"] :is(.modal, .ag-dialog, .details, .window-titlebar-error) {
+  color: var(--ink);
+  background: var(--surface-raised);
+  border-color: var(--line);
+}
+
+html[data-gui="librechat"] :is(.hub-select-trigger, .search, .filter-tabs) {
+  color: var(--ink);
+  background: rgb(var(--lc-surface-search));
+  border-color: var(--line);
+}
+
+html[data-gui="librechat"] :is(.hub-select-menu, .command-panel) {
+  color: var(--ink);
+  background: rgb(var(--lc-surface-popover));
+  border-color: var(--line);
+  box-shadow: var(--lc-theme-menu-shadow);
+}
+
+html[data-gui="librechat"] :is(.hub-select-option:hover, .hub-select-option[data-active="true"], .filter-tabs button.active) {
+  color: var(--ink);
+  background: rgb(var(--lc-surface-nav-hover));
+}
+
+html[data-gui="librechat"] :is(.filter-tabs, .search, .hub-select-trigger) {
+  border-radius: 12px;
+}
+
+html[data-gui="librechat"] :is(.mcp-card, .settings-panel) {
+  color: var(--ink);
+  background: var(--surface-raised);
+  border-color: var(--line);
+  border-radius: 12px;
+}
+
+html[data-gui="librechat"] :is(.card-description, .section-subtitle, .setting-row p, .modal-description) {
+  color: var(--muted);
+}
+
+html[data-gui="librechat"] :is(.button.dark, .button.light) {
+  border-radius: 8px;
+  box-shadow: none;
+}
+
+html[data-gui="librechat"] .button.dark {
+  color: rgb(var(--lc-text-inverted));
+  background: rgb(var(--lc-button-primary));
+  border-color: rgb(var(--lc-button-primary));
+}
+
+html[data-gui="librechat"] .button.dark > svg:last-child {
+  color: inherit;
+}
+
+html[data-gui="librechat"] .button.dark:hover:not(:disabled) {
+  background: rgb(var(--lc-button-primary-hover));
+  border-color: rgb(var(--lc-button-primary-hover));
+}
+
+html[data-gui="librechat"] .button.light {
+  color: var(--ink);
+  background: var(--surface-raised);
+  border-color: rgb(var(--lc-border-medium));
+}
+
+html[data-gui="librechat"] .button.light:hover:not(:disabled) {
+  background: rgb(var(--lc-surface-nav-hover));
+}
+
+/* Vertical settings layout from client/src/components/Nav/Settings/Dialog.tsx. */
+html[data-gui="librechat"] .agent-settings {
+  width: min(56.25rem, calc(100vw - 4rem));
+  height: 85vh;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+html[data-gui="librechat"] .agent-settings > .ag-dialog-head {
+  grid-column: 1 / -1;
+  height: auto;
+  padding: 18px 20px;
+  background: inherit;
+}
+
+html[data-gui="librechat"] .agent-settings > .ag-dialog-head h2 {
+  font-size: 18px;
+  font-weight: 500;
+}
+
+html[data-gui="librechat"] .agent-settings .set-nav {
+  padding: 20px;
+  background: inherit;
+  border-right: 0;
+}
+
+html[data-gui="librechat"] .agent-settings .set-item[aria-current="page"] {
+  background: rgb(var(--lc-surface-nav-selected));
+}
+
+html[data-gui="librechat"] .agent-settings .appearance-panel {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+
+html[data-gui="librechat"] .agent-settings .appearance-panel .settings-section-icon {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  html[data-gui="librechat"] .agent-settings .set-nav {
+    padding: 12px 8px;
+  }
+}

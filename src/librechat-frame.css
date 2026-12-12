@@ -1,0 +1,70 @@
+.librechat-frame {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--paper);
+}
+
+.librechat-frame-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  padding: 3px 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.librechat-frame-bar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 6px;
+}
+
+.librechat-frame-bar button:hover {
+  background: var(--surface-hover);
+}
+
+.librechat-frame iframe {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: var(--paper);
+}
+
+.librechat-checkpoints {
+  width: min(760px, 92vw);
+  max-height: 85vh;
+  overflow: auto;
+  padding: 18px;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.librechat-checkpoints header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.librechat-checkpoints li {
+  margin-block: 8px;
+}
+
+.librechat-checkpoints button {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+
+.librechat-checkpoints pre {
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--line);
+}

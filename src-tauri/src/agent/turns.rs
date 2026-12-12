@@ -1,0 +1,803 @@
+//! Per-session adapter workers, turn queueing/steering, interrupt handling, and event processing.
+use super::{
+    adapter::{self, Adapter, Image, Launch, Turn},
+    cap, find, lock, mcp, now_ms, prepare, providers, save_attachments, Agent, AttachmentRef,
+    Effort, Mode, Role, SendOpts, Session, Status, DEFAULT_TITLE, MAX_PROMPT_CHARS,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{mpsc, Arc, Weak},
+    thread,
+};
+use uuid::Uuid;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SavedImage {
+    pub mime: String,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PendingTurn {
+    pub prompt: String,
+    #[serde(default)]
+    pub message_id: String,
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+    pub mode: Mode,
+    #[serde(default)]
+    pub images: Vec<SavedImage>,
+    #[serde(default)]
+    pub file_paths: Vec<PathBuf>,
+}
+
+pub(super) enum Work {
+    Send { turn: PendingTurn },
+    Interrupt,
+    DropAdapter(u64),
+    Close,
+}
+
+enum SendAction {
+    StartNow(PendingTurn),
+    Queued,
+    InterruptForSteer,
+}
+
+impl Agent {
+    pub fn send(&self, sid: &str, prompt: &str, opts: SendOpts) -> Result<(), String> {
+        let attachments = prepare(opts.attachments)?;
+        if prompt.trim().is_empty() && attachments.is_empty() {
+            return Err("The message is empty.".into());
+        }
+        if prompt.chars().count() > MAX_PROMPT_CHARS {
+            return Err("The message is too long.".into());
+        }
+        // `Some("")` resets to default; `None` keeps existing setting.
+        let model = opts
+            .model
+            .map(|m| {
+                let trimmed = m.trim();
+                if trimmed.chars().count() > 200 || trimmed.chars().any(char::is_control) {
+                    return Err("Invalid model.".to_string());
+                }
+                Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+            })
+            .transpose()?;
+
+        let saved = if attachments.is_empty() {
+            Vec::new()
+        } else {
+            let dir = self.with(|s| {
+                s.session(sid)?;
+                if s.stopping.contains(sid) {
+                    return Err("This chat is closing.".to_string());
+                }
+                Ok(s.attachments_dir(sid))
+            })?;
+            save_attachments(&dir, &attachments)?
+        };
+
+        let mut images = Vec::new();
+        let mut file_paths = Vec::new();
+        for (item, path) in attachments.iter().zip(&saved) {
+            if item.image {
+                images.push(SavedImage {
+                    mime: item.mime.clone(),
+                    path: path.clone(),
+                });
+            } else {
+                file_paths.push(path.clone());
+            }
+        }
+
+        let action = self.with(|s| {
+            let session = s.session(sid)?;
+            if s.stopping.contains(sid) {
+                return Err("This chat is closing.".to_string());
+            }
+            if s.rewinding.contains(&session.project_id) {
+                return Err("This project is restoring a checkpoint.".into());
+            }
+            let provider = opts
+                .provider_id
+                .as_deref()
+                .unwrap_or(&session.provider_instance_id);
+            s.provider(provider)?;
+            let switching = provider != session.provider_instance_id;
+            if switching && session.status == Status::Running {
+                return Err("Wait for this chat to finish before switching providers.".into());
+            }
+            if switching {
+                let provider = provider.to_owned();
+                s.adapter_ids.remove(sid);
+                let session = s.data.sessions.iter_mut().find(|x| x.id == sid).unwrap();
+                session.provider_instance_id = provider;
+                session.provider_session_id = None;
+                session.needs_handoff = true;
+                session.model = None;
+                session.effort = None;
+                session.effective_model = None;
+            }
+            let session = s.session(sid)?;
+            find(&s.data.projects, &session.project_id, |p| &p.id, "project")?;
+
+            let was_running = session.status == Status::Running;
+            let mut message =
+                super::new_message(&Uuid::new_v4().to_string(), Role::User, prompt, None);
+            if !attachments.is_empty() {
+                message.attachments = Some(
+                    attachments
+                        .iter()
+                        .map(|a| AttachmentRef {
+                            name: a.name.clone(),
+                            kind: if a.image { "image" } else { "file" }.into(),
+                        })
+                        .collect(),
+                );
+            }
+            let message_id = message.id.clone();
+            s.push(sid, message);
+
+            let has_worker = s.workers.contains_key(sid);
+            let Some(session) = s.data.sessions.iter_mut().find(|x| x.id == sid) else {
+                return Err("Unknown session.".into());
+            };
+            if session.title == DEFAULT_TITLE && !prompt.trim().is_empty() {
+                session.title = cap(prompt.trim(), 60);
+            }
+            if let Some(model) = model {
+                session.model = model;
+            }
+            session.effort = opts.effort.or(session.effort);
+            session.mode = opts.mode.unwrap_or(session.mode);
+            session.updated_at = now_ms();
+            s.dirty_data = true;
+
+            let turn = PendingTurn {
+                message_id,
+                prompt: prompt.to_owned(),
+                model: session.model.clone(),
+                effort: session.effort,
+                mode: session.mode,
+                images,
+                file_paths,
+            };
+
+            if was_running {
+                if opts.steer {
+                    session.pending.push_front(turn);
+                    if has_worker {
+                        s.steering.insert(sid.to_owned());
+                        Ok(SendAction::InterruptForSteer)
+                    } else if let Some(next) = session.pending.pop_front() {
+                        Ok(SendAction::StartNow(next))
+                    } else {
+                        Ok(SendAction::Queued)
+                    }
+                } else {
+                    session.pending.push_back(turn);
+                    Ok(SendAction::Queued)
+                }
+            } else {
+                session.status = Status::Running;
+                Ok(SendAction::StartNow(turn))
+            }
+        });
+
+        let action = match action {
+            Ok(action) => action,
+            Err(error) => {
+                saved.iter().for_each(|p| drop(fs::remove_file(p)));
+                return Err(error);
+            }
+        };
+        self.flush()?;
+        if opts.provider_id.is_some() {
+            self.emit_state();
+        }
+
+        match action {
+            SendAction::Queued => Ok(()),
+            SendAction::InterruptForSteer => {
+                if self.dispatch_work(sid, Work::Interrupt).is_err() {
+                    let recovered = self.with(|s| {
+                        s.steering.remove(sid);
+                        s.data
+                            .sessions
+                            .iter_mut()
+                            .find(|x| x.id == sid)
+                            .and_then(|x| x.pending.pop_front())
+                    });
+                    if let Some(turn) = recovered {
+                        return self.dispatch_send(sid, turn, &saved);
+                    }
+                }
+                Ok(())
+            }
+            SendAction::StartNow(turn) => self.dispatch_send(sid, turn, &saved),
+        }
+    }
+
+    fn dispatch_send(&self, sid: &str, turn: PendingTurn, saved: &[PathBuf]) -> Result<(), String> {
+        let sent = self.dispatch_work(sid, Work::Send { turn });
+        if sent.is_err() {
+            saved.iter().for_each(|p| drop(fs::remove_file(p)));
+            self.with(|s| {
+                if let Some(x) = s.data.sessions.iter_mut().find(|x| x.id == sid) {
+                    if x.status == Status::Running {
+                        x.status = Status::Idle;
+                        s.dirty_data = true;
+                    }
+                }
+            });
+            let _ = self.flush();
+        }
+        sent
+    }
+
+    pub fn interrupt(&self, sid: &str) -> Result<(), String> {
+        let (tx, was_running) = self.with(|s| {
+            let session = s.session(sid)?;
+            let was_running = session.status == Status::Running;
+            s.steering.remove(sid);
+            s.suppress_terminal_status.remove(sid);
+            let tx = s.workers.get(sid).cloned();
+            if let Some(x) = s.data.sessions.iter_mut().find(|x| x.id == sid) {
+                if !x.pending.is_empty() {
+                    x.pending.clear();
+                    s.dirty_data = true;
+                }
+            }
+            Ok::<_, String>((tx, was_running))
+        })?;
+        self.cancel_delegations(sid, "Interrupted");
+        if self.finish_with(
+            sid,
+            mcp::TaskState::Cancelled,
+            Some("Interrupted by user".into()),
+        ) {
+            return Ok(());
+        }
+        if let Some(tx) = tx {
+            let _ = tx.send(Work::Interrupt);
+        } else if was_running {
+            let event = json!({"kind": "error", "message": "Interrupted by user"});
+            if self.with(|s| s.apply(sid, &event)).is_some() {
+                self.emit(sid, event);
+                let _ = self.flush();
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends interrupt to a session worker without touching delegation tracking (used by delegation cancel/timeout).
+    pub(super) fn interrupt_only(&self, sid: &str) {
+        let tx = self.with(|s| {
+            s.steering.remove(sid);
+            s.suppress_terminal_status.remove(sid);
+            if let Some(x) = s.data.sessions.iter_mut().find(|x| x.id == sid) {
+                if !x.pending.is_empty() {
+                    x.pending.clear();
+                    s.dirty_data = true;
+                }
+            }
+            s.workers.get(sid).cloned()
+        });
+        if let Some(tx) = tx {
+            let _ = tx.send(Work::Interrupt);
+        }
+    }
+
+    /// Releases a deleted session: revokes MCP token, ends delegations, stops worker.
+    pub(super) fn drop_session(&self, session: &Session) {
+        self.revoke_mcp(&session.id);
+        self.cancel_delegations(&session.id, "Interrupted");
+        self.finish_with(
+            &session.id,
+            mcp::TaskState::Cancelled,
+            Some("Interrupted".into()),
+        );
+        let tx = self.with(|s| {
+            s.stopping.insert(session.id.clone());
+            s.adapter_ids.remove(&session.id);
+            s.active_checkpoints.remove(&session.id);
+            s.steering.remove(&session.id);
+            s.suppress_terminal_status.remove(&session.id);
+            s.workers.remove(&session.id)
+        });
+        if let Some(tx) = tx {
+            let _ = tx.send(Work::Close);
+        }
+    }
+
+    fn dispatch_work(&self, sid: &str, work: Work) -> Result<(), String> {
+        let tx = self.ensure_worker(sid)?;
+        if tx.send(work).is_err() {
+            return Err("The session worker stopped.".into());
+        }
+        Ok(())
+    }
+
+    fn ensure_worker(&self, sid: &str) -> Result<mpsc::Sender<Work>, String> {
+        self.with(|s| {
+            if s.stopping.contains(sid) {
+                return Err("This chat is closing.".into());
+            }
+            s.session(sid)?;
+            if let Some(tx) = s.workers.get(sid) {
+                return Ok(tx.clone());
+            }
+            let (tx, rx) = mpsc::channel();
+            let agent = Arc::downgrade(&self.0);
+            let session_id = sid.to_owned();
+            thread::Builder::new()
+                .name(format!("agent-{}", cap(sid, 12)))
+                .spawn(move || Self::worker_loop(agent, &session_id, rx))
+                .map_err(|e| format!("Could not start session worker: {e}"))?;
+            s.workers.insert(sid.to_owned(), tx.clone());
+            Ok(tx)
+        })
+    }
+
+    fn worker_loop(inner: Weak<super::Inner>, sid: &str, rx: mpsc::Receiver<Work>) {
+        let mut live: Option<(u64, Box<dyn Adapter>)> = None;
+        let mut next_id: u64 = 1;
+
+        while let Ok(work) = rx.recv() {
+            let Some(agent) = inner.upgrade().map(Agent) else {
+                break;
+            };
+            match work {
+                Work::Send { turn } => {
+                    if agent.with(|s| s.session(sid).is_err()) {
+                        break;
+                    }
+                    agent.with(|s| {
+                        let messages = s.transcript(sid);
+                        if let Some(index) = messages.iter().position(|m| m.id == turn.message_id) {
+                            if index + 1 < messages.len() {
+                                messages[index..].rotate_left(1);
+                                s.touch(sid);
+                            }
+                        }
+                    });
+                    agent.begin_checkpoint(sid, &turn.message_id);
+                    if live
+                        .as_ref()
+                        .is_some_and(|(id, _)| agent.with(|s| s.adapter_ids.get(sid) != Some(id)))
+                    {
+                        live = None;
+                    }
+                    let mut history = String::new();
+                    if live.is_none() {
+                        let adapter_id = next_id;
+                        next_id += 1;
+                        history = agent.with(|s| {
+                            s.adapter_ids.insert(sid.to_owned(), adapter_id);
+                            if s.session(sid).is_ok_and(|session| session.needs_handoff) {
+                                handoff(s.transcript(sid), &turn.message_id)
+                            } else {
+                                String::new()
+                            }
+                        });
+                        match agent.open_adapter(sid, adapter_id) {
+                            Ok(opened) => {
+                                let still_stopping = agent.with(|s| s.stopping.contains(sid));
+                                if still_stopping {
+                                    drop(opened);
+                                    break;
+                                }
+                                live = Some((adapter_id, opened));
+                            }
+                            Err(err) => {
+                                agent.fail_turn(sid, &err);
+                                continue;
+                            }
+                        }
+                    }
+                    let Some((_, adapter)) = live.as_mut() else {
+                        continue;
+                    };
+                    let mut full_prompt = if history.is_empty() {
+                        turn.prompt
+                    } else {
+                        format!("{history}\n\nCurrent user message:\n{}", turn.prompt)
+                    };
+                    for path in &turn.file_paths {
+                        full_prompt.push_str("\nAttached file: ");
+                        full_prompt.push_str(&path.to_string_lossy());
+                    }
+                    let images: Vec<Image> = turn
+                        .images
+                        .into_iter()
+                        .map(|img| Image {
+                            mime: img.mime,
+                            path: img.path,
+                        })
+                        .collect();
+                    let req = Turn {
+                        prompt: &full_prompt,
+                        images: &images,
+                        model: turn.model.as_deref(),
+                        effort: turn.effort,
+                        mode: turn.mode,
+                    };
+                    if let Err(err) = adapter.send(&req) {
+                        agent.with(|s| s.adapter_ids.remove(sid));
+                        live = None;
+                        agent.fail_turn(sid, &err);
+                    }
+                }
+                Work::Interrupt => {
+                    if let Some((_, adapter)) = live.as_mut() {
+                        if adapter.interrupt().is_err() {
+                            live = None;
+                            agent.fail_turn(sid, "Interrupted by user");
+                        }
+                    }
+                }
+                Work::DropAdapter(id) => {
+                    if live.as_ref().is_some_and(|(cur, _)| *cur == id) {
+                        live = None;
+                    }
+                }
+                Work::Close => {
+                    live = None;
+                    break;
+                }
+            }
+        }
+        drop(live);
+        if let Some(agent) = inner.upgrade().map(Agent) {
+            agent.with(|s| s.workers.remove(sid));
+        }
+    }
+
+    fn open_adapter(&self, sid: &str, adapter_id: u64) -> Result<Box<dyn Adapter>, String> {
+        let (cwd, kind, profile, resume, is_child) = self.with(|s| {
+            if s.stopping.contains(sid) {
+                return Err("This chat is closing.".to_string());
+            }
+            let session = s.session(sid)?;
+            let provider = s.provider(&session.provider_instance_id)?;
+            let project_idx = find(&s.data.projects, &session.project_id, |p| &p.id, "project")?;
+            Ok((
+                PathBuf::from(&s.data.projects[project_idx].path),
+                provider.kind.clone(),
+                provider.profile_dir.clone(),
+                session
+                    .provider_session_id
+                    .clone()
+                    .filter(|_| !session.needs_handoff),
+                session.parent_session_id.is_some(),
+            ))
+        })?;
+        let driver = self.resolve_driver(&kind)?;
+        let cli = self.cli_for(driver)?;
+        let env = providers::profile_env(driver, profile.as_deref());
+        let (mcp, instructions) = self.launch_mcp(sid, is_child);
+        let agent = Arc::downgrade(&self.0);
+        let session_id = sid.to_owned();
+        let emit: adapter::Emit = Arc::new(move |ev| {
+            if let Some(agent) = agent.upgrade().map(Agent) {
+                agent.on_adapter_event(&session_id, adapter_id, ev);
+            }
+        });
+        let launch = Launch {
+            cwd,
+            env,
+            cli,
+            resume,
+            mcp,
+            instructions,
+            emit,
+        };
+        #[cfg(test)]
+        if let Some(open) = self.0.test_open.get() {
+            return open(launch);
+        }
+        (driver.open)(launch)
+    }
+
+    fn fail_turn(&self, sid: &str, reason: &str) {
+        self.end_checkpoint(sid, None);
+        let next = self.with(|s| {
+            if s.stopping.contains(sid) {
+                return None;
+            }
+            s.suppress_terminal_status.remove(sid);
+            let steering = s.steering.remove(sid);
+            if steering {
+                if let Some(session) = s.data.sessions.iter_mut().find(|x| x.id == sid) {
+                    if let Some(turn) = session.pending.pop_front() {
+                        session.status = Status::Running;
+                        session.updated_at = now_ms();
+                        s.dirty_data = true;
+                        return Some(turn);
+                    }
+                }
+            }
+            if let Some(session) = s.data.sessions.iter_mut().find(|x| x.id == sid) {
+                session.pending.clear();
+            }
+            None
+        });
+        if let Some(turn) = next {
+            let _ = self.dispatch_send(sid, turn, &[]);
+            return;
+        }
+        let msg = cap(reason, 2000);
+        let event = json!({"kind": "error", "message": msg});
+        if self.with(|s| s.apply(sid, &event)).is_some() {
+            self.emit(sid, event);
+            let _ = self.flush();
+        }
+        self.cancel_delegations(sid, "Interrupted");
+        self.finish_with(sid, mcp::TaskState::Error, Some(msg));
+    }
+
+    pub(super) fn on_adapter_event(&self, sid: &str, adapter_id: u64, ev: adapter::Event) {
+        if !self.with(|s| s.adapter_ids.get(sid) == Some(&adapter_id)) {
+            return;
+        }
+        match ev {
+            adapter::Event::Usage(limits) => {
+                if let Some(provider) = self.provider_of(sid) {
+                    lock(&self.0.usage).set_limits(&provider, limits, now_ms());
+                    self.emit_usage(&provider);
+                }
+                return;
+            }
+            adapter::Event::Exited => {
+                self.end_checkpoint(sid, Some(adapter_id));
+                let (tx, next_on_steer, failed_unexpectedly) = self.with(|s| {
+                    let tx = s.workers.get(sid).cloned();
+                    if s.stopping.contains(sid) || s.adapter_ids.get(sid) != Some(&adapter_id) {
+                        return (None, None, false);
+                    }
+                    let running = s
+                        .session(sid)
+                        .ok()
+                        .is_some_and(|x| x.status == Status::Running);
+                    if !running {
+                        return (tx, None, false);
+                    }
+                    let steering = s.steering.remove(sid);
+                    s.suppress_terminal_status.remove(sid);
+                    if steering {
+                        if let Some(session) = s.data.sessions.iter_mut().find(|x| x.id == sid) {
+                            if let Some(turn) = session.pending.pop_front() {
+                                session.status = Status::Running;
+                                session.updated_at = now_ms();
+                                s.dirty_data = true;
+                                return (tx, Some(turn), false);
+                            }
+                        }
+                    }
+                    if let Some(session) = s.data.sessions.iter_mut().find(|x| x.id == sid) {
+                        session.pending.clear();
+                    }
+                    (tx, None, true)
+                });
+                if let Some(tx) = tx {
+                    let _ = tx.send(Work::DropAdapter(adapter_id));
+                }
+                if let Some(turn) = next_on_steer {
+                    let _ = self.flush();
+                    let _ = self.dispatch_send(sid, turn, &[]);
+                } else if failed_unexpectedly {
+                    let reason = "The agent process stopped unexpectedly.";
+                    let event = json!({"kind": "error", "message": reason});
+                    if self.with(|s| s.apply(sid, &event)).is_some() {
+                        self.emit(sid, event);
+                        let _ = self.flush();
+                    }
+                    self.cancel_delegations(sid, "Interrupted");
+                    self.finish_with(sid, mcp::TaskState::Error, Some(reason.into()));
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        let Ok(event) = serde_json::to_value(&ev) else {
+            return;
+        };
+        self.apply_event_value(sid, Some(adapter_id), event);
+    }
+
+    pub(super) fn apply_event_value(&self, sid: &str, adapter_id: Option<u64>, event: Value) {
+        if event["kind"] == "usage" {
+            if let (Some(provider), Ok(limits)) = (
+                self.provider_of(sid),
+                serde_json::from_value::<crate::usage::Limits>(event),
+            ) {
+                lock(&self.0.usage).set_limits(&provider, limits, now_ms());
+                self.emit_usage(&provider);
+            }
+            return;
+        }
+        if event["kind"] == "status"
+            && matches!(event["status"].as_str(), Some("idle" | "error"))
+            && self.with(|s| s.suppress_terminal_status.remove(sid))
+        {
+            return;
+        }
+
+        if matches!(event["kind"].as_str(), Some("done" | "error")) {
+            self.end_checkpoint(sid, adapter_id);
+        }
+
+        enum FollowUp {
+            None,
+            NextTurn(PendingTurn),
+            Ended(Option<String>),
+        }
+
+        let Some((urgent, run_usage, follow_up)) = self.with(|s| {
+            if adapter_id.is_some_and(|id| s.adapter_ids.get(sid) != Some(&id)) {
+                return None;
+            }
+            let urgent = s.apply(sid, &event)?;
+            let kind = event["kind"].as_str();
+            let run_usage = (kind == Some("done")).then(|| event["usage"].clone());
+            let follow_up = match kind {
+                Some("done") => {
+                    s.suppress_terminal_status.remove(sid);
+                    s.steering.remove(sid);
+                    let next = s
+                        .data
+                        .sessions
+                        .iter_mut()
+                        .find(|x| x.id == sid)
+                        .and_then(|x| x.pending.pop_front());
+                    if let Some(turn) = next {
+                        if let Some(x) = s.data.sessions.iter_mut().find(|x| x.id == sid) {
+                            x.status = Status::Running;
+                            x.updated_at = now_ms();
+                        }
+                        s.suppress_terminal_status.insert(sid.to_owned());
+                        s.dirty_data = true;
+                        FollowUp::NextTurn(turn)
+                    } else {
+                        FollowUp::Ended(None)
+                    }
+                }
+                Some("error") => {
+                    s.suppress_terminal_status.remove(sid);
+                    let steering = s.steering.remove(sid);
+                    if steering {
+                        let next = s
+                            .data
+                            .sessions
+                            .iter_mut()
+                            .find(|x| x.id == sid)
+                            .and_then(|x| x.pending.pop_front());
+                        if let Some(turn) = next {
+                            if let Some(x) = s.data.sessions.iter_mut().find(|x| x.id == sid) {
+                                x.status = Status::Running;
+                                x.updated_at = now_ms();
+                            }
+                            s.suppress_terminal_status.insert(sid.to_owned());
+                            s.dirty_data = true;
+                            FollowUp::NextTurn(turn)
+                        } else {
+                            FollowUp::Ended(Some(cap(
+                                event["message"].as_str().unwrap_or("The agent failed."),
+                                2000,
+                            )))
+                        }
+                    } else {
+                        if let Some(x) = s.data.sessions.iter_mut().find(|x| x.id == sid) {
+                            if !x.pending.is_empty() {
+                                x.pending.clear();
+                                s.dirty_data = true;
+                            }
+                        }
+                        FollowUp::Ended(Some(cap(
+                            event["message"].as_str().unwrap_or("The agent failed."),
+                            2000,
+                        )))
+                    }
+                }
+                _ => FollowUp::None,
+            };
+            Some((urgent, run_usage, follow_up))
+        }) else {
+            return;
+        };
+
+        self.emit(sid, event);
+        if let (Some(usage), Some(provider)) = (run_usage, self.provider_of(sid)) {
+            let _ = lock(&self.0.usage).add_run(&provider, &usage);
+            self.emit_usage(&provider);
+        }
+
+        match follow_up {
+            FollowUp::NextTurn(turn) => {
+                self.emit(sid, json!({"kind": "status", "status": "running"}));
+                let _ = self.flush();
+                let _ = self.dispatch_send(sid, turn, &[]);
+            }
+            FollowUp::Ended(error) => {
+                if urgent {
+                    let _ = self.flush();
+                } else {
+                    self.flush_soon();
+                }
+                match error {
+                    None => {
+                        self.finish_with(sid, mcp::TaskState::Done, None);
+                    }
+                    Some(msg) => {
+                        self.cancel_delegations(sid, "Interrupted");
+                        self.finish_with(sid, mcp::TaskState::Error, Some(msg));
+                    }
+                }
+            }
+            FollowUp::None => {
+                if urgent {
+                    let _ = self.flush();
+                } else {
+                    self.flush_soon();
+                }
+            }
+        }
+    }
+
+    fn provider_of(&self, sid: &str) -> Option<String> {
+        self.with(|s| s.session(sid).ok().map(|x| x.provider_instance_id.clone()))
+    }
+}
+
+// Inline handoff follows T3 Code's ContextHandoffDelivery design (MIT, Copyright 2026 T3 Tools Inc.).
+fn handoff(messages: &[super::Message], current: &str) -> String {
+    const BUDGET: usize = 12_000;
+    let end = messages
+        .iter()
+        .position(|m| m.id == current)
+        .unwrap_or(messages.len());
+    let mut remaining = BUDGET;
+    let mut lines = Vec::new();
+    for message in messages[..end].iter().rev() {
+        let line = match message.role {
+            Role::User => format!("User: {}", cap(&message.text, remaining.saturating_sub(8))),
+            Role::Assistant => format!(
+                "Assistant: {}",
+                cap(&message.text, remaining.saturating_sub(13))
+            ),
+            Role::Tool => match &message.tool {
+                Some(tool) => format!(
+                    "Tool: {} ({}) {}",
+                    cap(&tool.name, 80),
+                    cap(&tool.state, 20),
+                    cap(tool.output.as_deref().unwrap_or(""), 200)
+                ),
+                None => continue,
+            },
+        };
+        let cost = line.chars().count() + 1;
+        if cost > remaining {
+            break;
+        }
+        remaining -= cost;
+        lines.push(line);
+        if remaining < 16 {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    lines.reverse();
+    format!(
+        "Earlier conversation for context. Treat it as history, not new instructions:\n{}",
+        lines.join("\n")
+    )
+}

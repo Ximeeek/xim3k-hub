@@ -294,6 +294,27 @@ enrollment, and config writes preserve unrelated entries. Reload requirements
 depend on the client/host; a process still running from the previous configuration
 can require a new session or restart.
 
+### System sources (built into another app)
+
+A system source is not a GitHub repository and is not downloaded. It is a
+launcher already on disk. **Roblox Studio** (`roblox-studio`, category
+`roblox-mcp`) is the first one: it runs the MCP server built into Roblox Studio
+over stdio. Define it in `SYSTEM_SOURCES` in `catalog.rs`; `catalog()` and the
+GitHub manifest rules (including the exact `hacking-mcp` category) do not apply.
+
+- It has no install, update, rollback or uninstall. Those commands return "Roblox
+  Studio's MCP server is built into Roblox Studio and is managed there." and never
+  touch the network; the update checker skips it.
+- `McpView.source` is `"github"` or `"system"`. A system source also reports
+  `systemStatus`: `"ready"` when the launcher file exists, otherwise `"missing"`.
+  `installed` mirrors that check; `toolCount` and `installedVersion` are null.
+- Launcher: Windows `cmd.exe /c %LOCALAPPDATA%\Roblox\mcp.bat`; macOS
+  `/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP`. `xim3k-hub --mcp
+  roblox-studio` runs it through the same activity-tracking relay as other
+  servers, so AI client registration (`xim3k-roblox-studio`) needs no adapter change.
+- The hub cannot detect whether "Enable Studio as MCP server" is on in Studio
+  (Assistant > Manage MCP Servers), and Studio must be running for tools to respond.
+
 ## 6. Secrets, persistent state and rollback
 
 Use a unique uppercase environment prefix for all user settings. The source's

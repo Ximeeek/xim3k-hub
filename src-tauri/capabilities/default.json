@@ -5,7 +5,11 @@
   "windows": ["main"],
   "permissions": [
     "core:default",
+    "agent-checkpoints:allow-list",
+    "agent-checkpoints:allow-diff",
+    "agent-checkpoints:allow-revert",
     "process:allow-restart",
+    "dialog:allow-open",
     "core:window:allow-close",
     "core:window:allow-destroy",
     "core:window:allow-minimize",

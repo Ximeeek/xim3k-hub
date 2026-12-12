@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -7,6 +7,7 @@ import {
   ArrowDown,
   ArrowRight,
   ArrowUpRight,
+  Bot,
   Check,
   CheckCheck,
   ChevronDown,
@@ -32,6 +33,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  SquarePen,
   Sun,
   Terminal,
   Trash2,
@@ -43,12 +45,15 @@ import {
   CATALOG,
   PREVIEW,
   allowedEnvKey,
+  categoryCatalog,
   envPrefix,
   errorText,
   isBusy,
+  isSystemSource,
   niceDate,
   selectCatalog,
   shortCommit,
+  systemStatusLabel,
 } from "./model";
 import type { Dashboard, Filter, McpView, Page, Progress } from "./model";
 import { Connections } from "./Clients";
@@ -74,17 +79,36 @@ import { StartupScreen } from "./StartupScreen";
 import "./transfer-controls.css";
 import { WorkspaceGraph } from "./WorkspaceGraph";
 import { WorkspaceStore } from "./workspaceStore";
+import { Agent } from "./Agent";
+import { LibreChatFrame } from "./LibreChatFrame";
+import { createLibreChatBridge, type LibreChatBridge } from "./librechatBridge";
+import { AgentStore } from "./agentStore";
+import type { AgentEnvelope, ProviderUsage } from "./agentModel";
 import type { WorkspaceChange, WorkspaceGraph as WorkspaceGraphData } from "./workspaceModel";
 import { WorkspaceIntroduction, dismissWorkspaceIntroduction } from "./WorkspaceIntroduction";
 import { ReportBug } from "./ReportBug";
+import {
+  BrandMark,
+  COLLAPSED_WIDTH,
+  EASING,
+  HUB_SIDEBAR_WIDTH,
+  MOBILE_DRAWER_ID,
+  MobileDrawerScrim,
+  OpenSidebarButton,
+  SidebarToggleButton,
+  TRANSITION_MS,
+  useSidebarController,
+} from "./LibreChatShell";
 
 const native = isTauri();
 const shortcutLabel = searchShortcut(navigator.platform);
 const pageTitles: Record<Page, string> = {
   catalog: "Discover",
+  roblox: "Roblox MCPs",
   installed: "Your library",
   updates: "Updates",
   activity: "Activity",
+  agent: "Agent",
   clients: "AI clients",
   workspace: "Personal workspace",
   settings: "Settings",
@@ -154,6 +178,14 @@ const sourceNotes: Record<string, { heading: string; items: string[] }> = {
       "Extract inert links and code references for further research.",
     ],
   },
+  "roblox-studio": {
+    heading: "Your AI, inside Roblox Studio.",
+    items: [
+      "Inspect and edit the places open in Roblox Studio.",
+      "Runs through Studio's own built-in launcher. Nothing is downloaded.",
+      "Saving never publishes. Publishing stays in Studio.",
+    ],
+  },
   stackoverflow: {
     heading: "A working answer starts with a source.",
     items: [
@@ -164,22 +196,6 @@ const sourceNotes: Record<string, { heading: string; items: string[] }> = {
   },
 };
 
-function Mark({ small = false }: { small?: boolean }) {
-  return (
-    <svg
-      className={small ? "brand-mark small" : "brand-mark"}
-      viewBox="0 0 40 40"
-      fill="none"
-      aria-hidden="true"
-    >
-      <rect width="40" height="40" rx="12" fill="currentColor" />
-      <path
-        d="M9 10h8l3 7 3-7h8l-8 10 8 10h-8l-3-7-3 7H9l8-10z"
-        fill="#1d1e1b"
-      />
-    </svg>
-  );
-}
 function IconButton({
   icon: Icon,
   label,
@@ -249,6 +265,8 @@ export default function App() {
   const { appearance, setAppearance } = useAppearance();
   const appUpdates = useAppUpdates();
   const mcpUsage = useMcpUsage();
+  const sidebar = useSidebarController("xim3k-hub:sidebar-expanded:v1");
+  const [newChatSignal, setNewChatSignal] = useState(0);
   const [dashboard, setDashboard] = useState<Dashboard>(PREVIEW);
   const [page, setPage] = useState<Page>("catalog");
   const [filter, setFilter] = useState<Filter>("all");
@@ -277,6 +295,7 @@ export default function App() {
     action: "uninstall_mcp" | "rollback_mcp";
   } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const hubPage = useRef<Page>("catalog");
   const installed = dashboard.catalog.filter((m) => m.installed);
   const updates = installed.filter((m) => m.updateAvailable);
   const ordered = useMemo(
@@ -289,6 +308,8 @@ export default function App() {
     [dashboard.catalog],
   );
   const filtered = selectCatalog(ordered, page, filter, query);
+  const hackingCount = categoryCatalog(dashboard.catalog, "catalog").length;
+  const robloxCount = categoryCatalog(dashboard.catalog, "roblox").length;
   const selected = dashboard.catalog.find((m) => m.id === selectedId);
   const notify = (text: string, error = false) =>
     setToast({ text: displayLocalPath(text), error });
@@ -297,6 +318,21 @@ export default function App() {
     write: (intent) => invoke<WorkspaceChange>("set_workspace_connection", intent),
     reportError: (message) => setToast({ text: displayLocalPath(message), error: true }),
   }, native));
+  // App-owned like the workspace store, so session status dots keep updating on other pages.
+  const [agent] = useState(() => new AgentStore({
+    call: <T,>(command: string, args?: Record<string, unknown>) => invoke<T>(command, args),
+    listen: (handler) => listen<AgentEnvelope>("agent-event", (e) => handler(e.payload)),
+    usage: (providerId) => invoke<ProviderUsage[]>("agent_usage", { providerId }),
+    listenUsage: (handler) => listen<ProviderUsage>("agent-usage", (e) => handler(e.payload)),
+  }));
+  useEffect(() => (native ? agent.start() : undefined), [agent]);
+  const [libreChatBridge, setLibreChatBridge] = useState<LibreChatBridge | null>(null);
+  useEffect(() => {
+    if (!native) return;
+    const bridge = createLibreChatBridge(agent);
+    setLibreChatBridge(bridge);
+    return () => bridge.dispose();
+  }, [agent]);
   useEffect(() => {
     if (!native) return;
     let disposed = false;
@@ -359,7 +395,7 @@ export default function App() {
     const key = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "k") {
         e.preventDefault();
-        setPage("catalog");
+        setPage((current) => (current === "roblox" || current === "agent" ? current : "catalog"));
         setTimeout(() => searchRef.current?.focus(), 0);
       }
     };
@@ -396,12 +432,19 @@ export default function App() {
     }
   };
   const activeTools = ordered.filter((m) => busy(m.id));
-  const installable = filtered.filter((m) => !m.installed && !busy(m.id));
+  const installable = filtered.filter((m) => !m.installed && !busy(m.id) && !isSystemSource(m));
   const navigate = (next: Page) => {
     if (next === "workspace") dismissWorkspaceIntroduction();
+    if (next === "agent" && page !== "agent") hubPage.current = page;
+    if (next !== "agent") setNewChatSignal(0);
     setPage(next);
     setFilter("all");
     setQuery("");
+    sidebar.closeOnMobile();
+  };
+  const openNewChat = () => {
+    setNewChatSignal((n) => n + 1);
+    navigate("agent");
   };
   const operate = async (action: McpAction, id: string) => {
     if (!native) {
@@ -515,6 +558,29 @@ export default function App() {
   const primaryAction = (m: McpView) =>
     void operate(m.installed ? "update_mcp" : "install_mcp", m.id);
 
+  // The agent is a full-window app: no hub sidebar or page chrome, only the window titlebar.
+  if (page === "agent") {
+    return (
+      <div className="app-shell">
+        <AppUpdateScheduler />
+        <Titlebar />
+        {native ? (
+          <LibreChatFrame store={agent} bridge={libreChatBridge} onBack={() => navigate(hubPage.current)} />
+        ) : <Agent
+          store={agent}
+          native={native}
+          appearance={appearance}
+          onAppearance={setAppearance}
+          newChatSignal={newChatSignal}
+          onBack={() => navigate(hubPage.current)}
+        />}
+      </div>
+    );
+  }
+
+  const sidebarWidth = sidebar.isSmallScreen ? HUB_SIDEBAR_WIDTH : sidebar.expanded ? HUB_SIDEBAR_WIDTH : COLLAPSED_WIDTH;
+  const sidebarControlsId = sidebar.isSmallScreen ? MOBILE_DRAWER_ID : "hub-sidebar";
+
   return (
     <div className="app-shell">
       <AppUpdateScheduler />
@@ -523,139 +589,230 @@ export default function App() {
         setStartupError("");
         void getDashboard();
       }} />}
-      <aside className="sidebar" inert={loading}>
-        <button
-          className="brand"
-          onClick={() => navigate("catalog")}
-          aria-label="xim3k hub home"
+      {/* Shell frame, collapsible rail, mobile drawer, and compact header adapted from LibreChat client/src:
+          routes/Root.tsx, components/UnifiedSidebar/{UnifiedSidebar,ExpandedPanel}.tsx,
+          components/Chat/{Header.tsx,Menus/OpenSidebar.tsx} */}
+      <div className="lc-shell-frame">
+        <aside
+          ref={sidebar.asideRef}
+          id={sidebarControlsId}
+          className="sidebar"
+          aria-label="Primary navigation"
+          data-sidebar-shell=""
+          data-sidebar-labels={sidebar.showLabels}
+          data-drawer-state={sidebar.isSmallScreen ? (sidebar.expanded ? "open" : "closed") : undefined}
+          data-sidebar-transition={sidebar.isSmallScreen || sidebar.prefersReducedMotion ? "none" : undefined}
+          style={{
+            "--lc-sidebar-width": `${sidebarWidth}px`,
+            ...(sidebar.isSmallScreen && !sidebar.prefersReducedMotion
+              ? { transition: `transform ${TRANSITION_MS}ms ${EASING}` }
+              : {}),
+          } as CSSProperties}
+          inert={loading || (sidebar.isSmallScreen && !sidebar.expanded)}
         >
-          <Mark />
-          <span>
-            xim3k<span className="brand-light"> hub</span>
-            <span className="beta">BETA</span>
-          </span>
-        </button>
-        <button className={`workspace-switch workspace-launch ${page === "workspace" ? "is-active" : ""}`}
-          onClick={() => navigate("workspace")} aria-label="Open personal workspace" aria-current={page === "workspace" ? "page" : undefined}>
-          <span className="workspace-avatar">
-            <GitBranch size={16} />
-          </span>
-          <span>
-            Personal workspace<small>Local to this computer</small>
-          </span>
-          <ArrowUpRight size={14} />
-        </button>
-        <div className="nav-section-label">WORKSPACE</div>
-        <nav aria-label="Main navigation">
-          <Nav
-            icon={Grid2X2}
-            label="Discover"
-            active={page === "catalog"}
-            onClick={() => navigate("catalog")}
-          />
-          <Nav
-            icon={FolderCheck}
-            label="Installed"
-            active={page === "installed"}
-            count={installed.length || undefined}
-            onClick={() => navigate("installed")}
-          />
-          <Nav
-            icon={RefreshCw}
-            label="Updates"
-            active={page === "updates"}
-            count={(updates.length + (appUpdates.state.version && ["downloading", "verifying", "ready", "preparing", "installing"].includes(appUpdates.state.phase) ? 1 : 0)) || undefined}
-            accent
-            onClick={() => navigate("updates")}
-          />
-          <Nav
-            icon={Plug}
-            label="AI clients"
-            active={page === "clients"}
-            onClick={() => navigate("clients")}
-          />
-          <Nav
-            icon={History}
-            label="Activity"
-            active={page === "activity"}
-            onClick={() => navigate("activity")}
-          />
-        </nav>
-        <div className="nav-section-label library-label">LIBRARY</div>
-        <button
-          className="library-item selected"
-          onClick={() => {
-            navigate("catalog");
-            setFilter("all");
-          }}
-        >
-          <span className="tiny-orange-dot" />
-          Hacking MCPs<span>{String(dashboard.catalog.length).padStart(2, "0")}</span>
-        </button>
-        <div className="library-item coming">
-          <Sparkles size={14} />
-          Skills<span>SOON</span>
-        </div>
-        <div className="sidebar-bottom">
-          <div className="sidebar-note">
-            <div className="note-glyph">
-              <Layers3 size={22} />
+          <div className="lc-sidebar-header">
+            <div data-sidebar-brand="" aria-hidden={!sidebar.showLabels}>
+              <button
+                type="button"
+                className="brand"
+                onClick={() => navigate("catalog")}
+                aria-label="xim3k hub home"
+                tabIndex={sidebar.showLabels ? undefined : -1}
+              >
+                <BrandMark />
+                <span>
+                  xim3k<span className="brand-light"> hub</span>
+                  <span className="beta">BETA</span>
+                </span>
+              </button>
             </div>
-            <strong>Good tools. Zero friction.</strong>
-            <p>
-              Install once. Stay up to date.
-              <br />
-              Keep your focus on the research.
-            </p>
-            <button onClick={() => setModal("guide")}>
-              How the hub works
-              <ArrowUpRight size={13} />
-            </button>
+            <SidebarToggleButton
+              expanded={sidebar.expanded}
+              controlsId={sidebarControlsId}
+              onClick={sidebar.toggleSidebar}
+            />
           </div>
-          <Nav
-            icon={Settings2}
-            label="Settings"
-            active={page === "settings"}
-            onClick={() => navigate("settings")}
-          />
           <button
-            className="author"
-            onClick={() => void external("https://github.com/Ximeeek")}
+            type="button"
+            className="nav-item lc-new-chat-btn"
+            data-testid="new-chat-button"
+            aria-label={!sidebar.showLabels ? "New chat" : undefined}
+            title={!sidebar.showLabels ? "New chat" : undefined}
+            onClick={openNewChat}
           >
-            <span className="author-avatar">x</span>
-            <span>
-              Made by Ximeeek<small>Independent tools, connected.</small>
-            </span>
-            <ArrowUpRight size={14} />
+            <SquarePen size={17} aria-hidden="true" />
+            <span data-sidebar-navigation-label="">New chat</span>
           </button>
-        </div>
-      </aside>
-      <div className="main-shell" inert={loading}>
-        <header className="topbar">
-          <div className="breadcrumb">
-            Workspace
-            <ChevronRight size={12} />
-            <span>{pageTitles[page]}</span>
+          <button
+            type="button"
+            className={`workspace-switch workspace-launch ${page === "workspace" ? "is-active" : ""}`}
+            onClick={() => navigate("workspace")}
+            aria-label="Open personal workspace"
+            title={!sidebar.showLabels ? "Personal workspace" : undefined}
+            aria-current={page === "workspace" ? "page" : undefined}
+          >
+            <span className="workspace-avatar">
+              <GitBranch size={16} aria-hidden="true" />
+            </span>
+            <span data-sidebar-navigation-label="">
+              Personal workspace<small>Local to this computer</small>
+            </span>
+            <span className="lc-nav-trailing" aria-hidden="true">
+              <ArrowUpRight size={14} />
+            </span>
+          </button>
+          <div className="lc-sidebar-scroll">
+            <div className="nav-section-label">WORKSPACE</div>
+            <nav aria-label="Main navigation">
+              <Nav
+                icon={Grid2X2}
+                label="Discover"
+                active={page === "catalog"}
+                showLabels={sidebar.showLabels}
+                onClick={() => navigate("catalog")}
+              />
+              <Nav
+                icon={FolderCheck}
+                label="Installed"
+                active={page === "installed"}
+                count={installed.length || undefined}
+                showLabels={sidebar.showLabels}
+                onClick={() => navigate("installed")}
+              />
+              <Nav
+                icon={RefreshCw}
+                label="Updates"
+                active={page === "updates"}
+                count={(updates.length + (appUpdates.state.version && ["downloading", "verifying", "ready", "preparing", "installing"].includes(appUpdates.state.phase) ? 1 : 0)) || undefined}
+                accent
+                showLabels={sidebar.showLabels}
+                onClick={() => navigate("updates")}
+              />
+              <Nav
+                icon={Plug}
+                label="AI clients"
+                active={page === "clients"}
+                showLabels={sidebar.showLabels}
+                onClick={() => navigate("clients")}
+              />
+              <Nav
+                icon={History}
+                label="Activity"
+                active={page === "activity"}
+                showLabels={sidebar.showLabels}
+                onClick={() => navigate("activity")}
+              />
+              <Nav
+                icon={Bot}
+                label="Agent"
+                active={false}
+                showLabels={sidebar.showLabels}
+                onClick={() => navigate("agent")}
+              />
+            </nav>
+            <div className="lc-library-section">
+              <div className="nav-section-label library-label">LIBRARY</div>
+              <button
+                className={`library-item ${page === "catalog" ? "selected" : ""}`}
+                aria-current={page === "catalog" ? "page" : undefined}
+                onClick={() => navigate("catalog")}
+              >
+                <span className="tiny-orange-dot" />
+                Hacking MCPs<span>{String(hackingCount).padStart(2, "0")}</span>
+              </button>
+              <button
+                className={`library-item ${page === "roblox" ? "selected" : ""}`}
+                aria-current={page === "roblox" ? "page" : undefined}
+                onClick={() => navigate("roblox")}
+              >
+                <span className="tiny-orange-dot" />
+                Roblox MCPs<span>{String(robloxCount).padStart(2, "0")}</span>
+              </button>
+              <div className="library-item coming">
+                <Sparkles size={14} />
+                Skills<span>SOON</span>
+              </div>
+            </div>
           </div>
-          <div className="top-actions">
-            <button type="button" className="theme-toggle"
-              aria-label={appearance.theme === "dark" ? "Switch to light theme" : "Switch to black theme"}
-              title={appearance.theme === "dark" ? "Light theme" : "Black theme"}
-              onClick={() => setAppearance({ theme: appearance.theme === "dark" ? "light" : "dark" })}>
-              {appearance.theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-            </button>
-            <AppUpdateNotice updates={appUpdates} onOpen={() => navigate("updates")} />
-            <span className="top-divider" />
+          <div className="sidebar-bottom">
+            <div className="sidebar-note">
+              <div className="note-glyph">
+                <Layers3 size={22} />
+              </div>
+              <strong>Good tools. Zero friction.</strong>
+              <p>
+                Install once. Stay up to date.
+                <br />
+                Keep your focus on the research.
+              </p>
+              <button onClick={() => setModal("guide")}>
+                How the hub works
+                <ArrowUpRight size={13} />
+              </button>
+            </div>
+            <Nav
+              icon={Settings2}
+              label="Settings"
+              active={page === "settings"}
+              showLabels={sidebar.showLabels}
+              onClick={() => navigate("settings")}
+            />
             <button
-              className="github-link"
-              onClick={() => void external("https://github.com/Ximeeek/xim3k-hub")}
+              type="button"
+              className="author"
+              aria-label={!sidebar.showLabels ? "Made by Ximeeek" : undefined}
+              title={!sidebar.showLabels ? "Made by Ximeeek" : undefined}
+              onClick={() => void external("https://github.com/Ximeeek")}
             >
-              <Github size={15} />
-              <span>GitHub</span>
-              <ArrowUpRight size={12} />
+              <span className="author-avatar">x</span>
+              <span data-sidebar-navigation-label="">
+                Made by Ximeeek<small>Independent tools, connected.</small>
+              </span>
+              <ArrowUpRight size={14} aria-hidden="true" />
             </button>
           </div>
-        </header>
+        </aside>
+        <div
+          ref={sidebar.paneRef}
+          className="main-shell"
+          data-testid="app-pane"
+          tabIndex={-1}
+          inert={loading || (sidebar.isSmallScreen && (sidebar.expanded || sidebar.isSliding))}
+        >
+          <header className="topbar">
+            <div className="lc-topbar-left">
+              {sidebar.isSmallScreen && (
+                <OpenSidebarButton
+                  buttonRef={sidebar.openerRef}
+                  expanded={sidebar.expanded}
+                  onClick={sidebar.openSidebar}
+                />
+              )}
+              <div className="breadcrumb">
+                Workspace
+                <ChevronRight size={12} />
+                <span>{pageTitles[page]}</span>
+              </div>
+            </div>
+            <div className="top-actions">
+              <button type="button" className="theme-toggle"
+                aria-label={appearance.theme === "dark" ? "Switch to light theme" : "Switch to black theme"}
+                title={appearance.theme === "dark" ? "Light theme" : "Black theme"}
+                onClick={() => setAppearance({ theme: appearance.theme === "dark" ? "light" : "dark" })}>
+                {appearance.theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+              </button>
+              <AppUpdateNotice updates={appUpdates} onOpen={() => navigate("updates")} />
+              <span className="top-divider" />
+              <button
+                className="github-link"
+                onClick={() => void external("https://github.com/Ximeeek/xim3k-hub")}
+              >
+                <Github size={15} />
+                <span>GitHub</span>
+                <ArrowUpRight size={12} />
+              </button>
+            </div>
+          </header>
         <main key={page} className={`main-content page-${page}`} tabIndex={0} aria-label={pageTitles[page]}>
           {page === "catalog" && (
             <>
@@ -700,7 +857,7 @@ export default function App() {
                     <i />
                   </div>
                   <div className="orbit-label">
-                    <span />{dashboard.catalog.length} SOURCES. ONE HUB.
+                    <span />{hackingCount} SOURCES. ONE HUB.
                   </div>
                   <div className="floating-tile tile-terminal">
                     <Terminal size={22} />
@@ -722,7 +879,9 @@ export default function App() {
             <div className="page-heading">
               <div className="eyebrow">YOUR WORKSPACE</div>
               <h1>
-                {page === "installed"
+                {page === "roblox"
+                  ? "Roblox, connected."
+                  : page === "installed"
                   ? "Your toolkit."
                   : page === "updates"
                     ? "Updates, in one place."
@@ -733,7 +892,9 @@ export default function App() {
                         : "Make it yours."}
               </h1>
               <p>
-                {page === "installed"
+                {page === "roblox"
+                  ? "Give your AI a way into Roblox Studio on this computer."
+                  : page === "installed"
                   ? "Installed locally. Ready for your next research session."
                   : page === "updates"
                     ? "Keep your hub and MCP packages up to date."
@@ -747,7 +908,7 @@ export default function App() {
           )}
           {page === "updates" && <AppUpdateSettings updates={appUpdates}
             busy={Boolean(Object.keys(operations).length || dashboard.busy.length)} overview />}
-          {["catalog", "installed", "updates"].includes(page) && (
+          {["catalog", "roblox", "installed", "updates"].includes(page) && (
             <>
               <section className="catalog-section" aria-label="MCP catalog">
                 <div className="section-top">
@@ -755,13 +916,17 @@ export default function App() {
                     <h2>
                       {page === "catalog"
                         ? "The collection"
+                        : page === "roblox"
+                          ? "Roblox MCPs"
                         : page === "installed"
                           ? "Installed MCPs"
                           : "MCP updates"}
                     </h2>
                     <span className="count-badge">
                       {page === "catalog"
-                        ? dashboard.catalog.length
+                        ? hackingCount
+                        : page === "roblox"
+                          ? robloxCount
                         : page === "installed"
                           ? installed.length
                           : updates.length}
@@ -769,6 +934,11 @@ export default function App() {
                     {page === "catalog" && (
                       <span className="section-subtitle">
                         Built for hacking research.
+                      </span>
+                    )}
+                    {page === "roblox" && (
+                      <span className="section-subtitle">
+                        Built for Roblox development.
                       </span>
                     )}
                   </div>
@@ -804,7 +974,7 @@ export default function App() {
                   </div>
                 </div>
                 <div className="catalog-toolbar">
-                  <div className="filter-tabs" aria-label="Filter collection">
+                  {page !== "roblox" && <div className="filter-tabs" aria-label="Filter collection">
                     {(
                       [
                         ["all", "All MCPs"],
@@ -821,7 +991,7 @@ export default function App() {
                         {label}
                       </button>
                     ))}
-                  </div>
+                  </div>}
                   <div className="search">
                     <Search size={15} />
                     <input
@@ -901,7 +1071,7 @@ export default function App() {
                         mcp={m}
                         usage={mcpUsage}
                         index={
-                          CATALOG.findIndex((c) => c.id === m.id) + 1 || i + 1
+                          page === "roblox" ? i + 1 : CATALOG.findIndex((c) => c.id === m.id) + 1 || i + 1
                         }
                         busy={busy(m.id)}
                         progress={toolProgress(m.id)}
@@ -966,7 +1136,7 @@ export default function App() {
                     Connected by the hub.
                   </span>
                   <span>
-                    {dashboard.catalog.length} MCPs <span className="footer-separator">/</span> Open
+                    {hackingCount} MCPs <span className="footer-separator">/</span> Open
                     source <span className="footer-separator">/</span> Always
                     evolving
                   </span>
@@ -1072,6 +1242,15 @@ export default function App() {
             </span>
           </footer>
         </main>
+        </div>
+        {sidebar.isSmallScreen && (sidebar.expanded || sidebar.isSliding) && (
+          <MobileDrawerScrim
+            expanded={sidebar.expanded}
+            isSliding={sidebar.isSliding}
+            prefersReducedMotion={sidebar.prefersReducedMotion}
+            onClick={sidebar.closeSidebar}
+          />
+        )}
       </div>
       <WorkspaceIntroduction enabled={!loading && installed.length > 0 && page !== "workspace" && !selectedId && !modal && !confirm}
         onOpen={() => navigate("workspace")} />
@@ -1124,7 +1303,7 @@ export default function App() {
           onClose={() => setModal(null)}
         >
           <div className="guide-intro">
-            <Mark />
+            <BrandMark />
             <p>
               Small tools. Bigger possibilities.
               <br />
@@ -1222,6 +1401,7 @@ function Nav({
   active,
   count,
   accent,
+  showLabels = true,
   onClick,
 }: {
   icon: LucideIcon;
@@ -1229,16 +1409,20 @@ function Nav({
   active: boolean;
   count?: number;
   accent?: boolean;
+  showLabels?: boolean;
   onClick: () => void;
 }) {
   return (
     <button
+      type="button"
       className={`nav-item ${active ? "active" : ""}`}
       aria-current={active ? "page" : undefined}
+      aria-label={!showLabels ? label : undefined}
+      title={!showLabels ? label : undefined}
       onClick={onClick}
     >
-      <Icon size={17} />
-      <span>{label}</span>
+      <Icon size={17} aria-hidden="true" />
+      <span data-sidebar-navigation-label="">{label}</span>
       {count !== undefined && (
         <span className={`nav-count ${accent ? "orange" : ""}`}>{count}</span>
       )}
@@ -1272,6 +1456,7 @@ function McpCard({
   onUninstall: () => void;
   onCancel: () => void;
 }) {
+  const system = isSystemSource(m);
   return (
     <article
       className={`mcp-card ${busy ? "card-busy" : ""}`}
@@ -1302,6 +1487,7 @@ function McpCard({
       <p className="card-description">{m.description}</p>
       <div className="card-tags">
         {m.maturity === "development" && <span className="development-badge">In development</span>}
+        {system && <span>{systemStatusLabel(m)}</span>}
         {(m.tags?.length
           ? m.tags
           : CATALOG.find((x) => x.id === m.id)?.tags || []
@@ -1314,7 +1500,7 @@ function McpCard({
       {m.installed && <McpUsage id={m.id} snapshot={usage} />}
       <div className="card-bottom">
         <span className="card-byline">
-          <span className="maker-mark">x</span>Ximeeek
+          {system ? "Built into Studio" : <><span className="maker-mark">x</span>Ximeeek</>}
           {m.installedVersion && (
             <span className="card-version">v{m.installedVersion}</span>
           )}
@@ -1326,7 +1512,7 @@ function McpCard({
               <X size={14} />
             </button>
           )}
-          {m.installed && !busy && (
+          {m.installed && !busy && !system && (
             <button
               className="card-uninstall"
               aria-label={`Uninstall ${m.name}`}
@@ -1337,7 +1523,7 @@ function McpCard({
               <Trash2 size={14} />
             </button>
           )}
-          {m.installed && m.updateAvailable && !busy && <button className="card-uninstall"
+          {m.installed && m.updateAvailable && !busy && !system && <button className="card-uninstall"
             aria-label={`Update ${m.name}`} title={`Update ${m.name}`} onClick={onInstall}><RefreshCw size={14} /></button>}
           {busy ? (
             <button className="install-button busy" disabled>
@@ -1348,8 +1534,9 @@ function McpCard({
                 {operationLabel(progress, action)}
               </span>
             </button>
-          ) : m.installed ? (
-            <button className="install-button connected" onClick={onConnect}>
+          ) : m.installed || system ? (
+            <button className="install-button connected" onClick={onConnect}
+              disabled={!m.installed} title={m.installed ? undefined : systemStatusLabel(m)}>
               <Plug size={13} />
               Connect
             </button>
@@ -1481,6 +1668,7 @@ function Details({
     }
   };
   const notes = sourceNotes[m.id];
+  const system = isSystemSource(m);
   const profile = m.setup?.profiles.find((item) => item.id === profileId);
   const fields = profile ? m.configFields.filter((field) => profile.fields.includes(field.key)) : m.configFields;
   return (
@@ -1488,10 +1676,15 @@ function Details({
       <div className="details-header">
         <SourceLogo id={m.id} size="large" />
         <div>
-          <span className="eyebrow">HACKING MCP / BY XIMEEEK</span>
+          <span className="eyebrow">{system ? "ROBLOX MCP / BUILT INTO STUDIO" : "HACKING MCP / BY XIMEEEK"}</span>
           <h2>{m.name}</h2>
           <span className="details-status">
-            {m.installed ? (
+            {system ? (
+              <>
+                {m.installed && <span className="tiny-dot green" />}
+                {systemStatusLabel(m)}
+              </>
+            ) : m.installed ? (
               <>
                 <span className="tiny-dot green" />
                 Installed locally
@@ -1507,7 +1700,7 @@ function Details({
       {m.maturity === "development" && <div className="development-note" role="note"><Info size={15} />
         <p><strong>In development.</strong> This MCP may not work as expected. Tools, access methods, and responses are still being refined.</p>
       </div>}
-      <div className="detail-tabs">
+      {!system && <div className="detail-tabs">
         <button
           className={tab === "overview" ? "active" : ""}
           onClick={() => setTab("overview")}
@@ -1521,8 +1714,8 @@ function Details({
           Configuration
           <SlidersHorizontal size={13} />
         </button>
-      </div>
-      {tab === "overview" ? (
+      </div>}
+      {tab === "overview" || system ? (
         <div className="detail-overview">
           <h3>{notes?.heading || "A source worth exploring."}</h3>
           <p>{m.description}</p>
@@ -1544,16 +1737,16 @@ function Details({
             </div>
             <div>
               <span>Runtime</span>
-              <strong>Node.js 22+</strong>
+              <strong>{system ? "Built into Roblox Studio" : "Node.js 22+"}</strong>
             </div>
-            <div>
+            {!system && <div>
               <span>Version</span>
               <strong>
                 {m.installedVersion
                   ? `v${m.installedVersion}`
                   : "Latest source"}
               </strong>
-            </div>
+            </div>}
             {m.installedCommit && (
               <div>
                 <span>Installed revision</span>
@@ -1569,12 +1762,20 @@ function Details({
               <p>{m.error}</p>
             </div>
           )}
+          {system && <div className="info-box" role="note">
+            <Info size={16} />
+            <p>
+              Enable it in Studio: Assistant &gt; ... &gt; Manage MCP Servers &gt; "Enable Studio as MCP server".
+              Studio must be running. Connected clients can read and modify your open places, so connect only trusted clients.
+              <code> save_place</code> saves but never publishes.
+            </p>
+          </div>}
           <button
             className="repo-link"
             onClick={() => void onExternal(m.repository)}
           >
-            <Github size={16} />
-            {m.repository.replace("https://github.com/", "")}
+            {!system && <Github size={16} />}
+            {m.repository.replace(/^https:\/\/(github\.com\/)?/, "")}
             <ExternalLink size={13} />
           </button>
         </div>
@@ -1741,7 +1942,7 @@ function Details({
       )}
       <div className="details-footer">
         <div>
-          {m.installed && (
+          {m.installed && !system && (
             <>
               {m.updateAvailable && <IconButton icon={RefreshCw} label={`Update ${m.name}`} disabled={busy} onClick={onAction} />}
               <IconButton
@@ -1761,8 +1962,9 @@ function Details({
             </>
           )}
         </div>
-        {m.installed ? (
-          <button className="button dark" onClick={onConnect} disabled={busy}>
+        {m.installed || system ? (
+          <button className="button dark" onClick={onConnect} disabled={busy || !m.installed}
+            title={m.installed ? undefined : systemStatusLabel(m)}>
             <Plug size={15} />
             Connect to your AI
             <ArrowUpRight size={14} />

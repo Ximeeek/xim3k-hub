@@ -24,6 +24,7 @@ try {
     errors: { underc0de: "GitHub API rate limit reached. Try again later; installed servers keep working.",
       reddit: "A package health check failed." }, activity: [], lastChecked: null }));
   const first = await cli("refresh");
+  first.catalog = first.catalog.filter(item => item.source !== "system");
   assert.equal(first.catalog.length, 9);
   assert.equal(first.activity[0].message, "Checked 9 of 9 repositories for updates.");
   assert.equal(first.activity[0].kind, "check");
@@ -41,6 +42,7 @@ try {
   report.checks.push("all metadata came from Git without REST fallback");
   for (let reopen = 0; reopen < 3; reopen++) {
     const next = await cli("refresh");
+    next.catalog = next.catalog.filter(item => item.source !== "system");
     assert.deepEqual(next.catalog.map(item => item.latestCommit), first.catalog.map(item => item.latestCommit));
     assert.deepEqual(await Promise.all(files.map(file => readFile(path.join(cache, file), "utf8"))), before);
   }

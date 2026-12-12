@@ -26,11 +26,13 @@ flate2 = "1"
 tar = "0.4"
 fs2 = "0.4"
 dirs = "6"
+tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 open = "5"
 base64 = "0.22"
 tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2.4.0"
+tauri-plugin-dialog = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp", "Win32_UI_WindowsAndMessaging", "Win32_System_IO", "Win32_Security_Cryptography", "Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
@@ -39,7 +41,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 libc = "0.2"
 
 [dev-dependencies]
-tempfile = "3"
 tauri = { version = "2", features = ["test"] }
 
 [profile.dev]

@@ -5,6 +5,7 @@ const accents: Record<string, string> = {
   underc0de: "#d8dfae",
   elhacker: "#c6d9df",
   stackoverflow: "#efd7c6",
+  "roblox-studio": "#d3dde8",
   nvd: "#c8dceb",
   githubadvisories: "#ddd6ed",
   osvdev: "#c8dfd0",
@@ -47,6 +48,13 @@ export function SourceLogo({ id, size = "normal" }: {
             stroke="currentColor" strokeWidth="2.5" />
           <path d="M15 17h10v10H15zM17 13l3 4 3-4M11 20h4m10 0h4m-18 5h4m10 0h4m-9-8v10"
             stroke="currentColor" strokeWidth="2" />
+        </svg>
+      ) : id === "roblox-studio" ? (
+        <svg viewBox="0 0 40 40" fill="none">
+          <rect x="9" y="9" width="22" height="22" rx="3" transform="rotate(15 20 20)"
+            stroke="currentColor" strokeWidth="2.5" />
+          <rect x="16.5" y="16.5" width="7" height="7" transform="rotate(15 20 20)"
+            fill="currentColor" />
         </svg>
       ) : id === "underc0de" ? (
         <span className="mono-logo">u<span>0</span></span>

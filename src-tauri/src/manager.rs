@@ -131,6 +131,11 @@ pub struct McpView {
     pub config_fields: Vec<ConfigField>,
     pub setup: Option<crate::setup::SetupSpec>,
     pub error: Option<String>,
+    /// "github" (downloaded and managed here) or "system" (already on disk).
+    pub source: &'static str,
+    /// System sources only: "ready" when the launcher exists, else "missing".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_status: Option<&'static str>,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,6 +195,8 @@ pub struct Manager {
     runtime: Arc<Mutex<RuntimeInfo>>,
     reporter: Arc<Mutex<Option<Reporter>>>,
     install_jobs: crate::install_jobs::InstallJobs,
+    /// Roblox Studio's launcher location; a field so tests can point elsewhere.
+    studio_launcher: Option<PathBuf>,
 }
 struct BusyGuard {
     busy: Arc<Mutex<Vec<String>>>,
@@ -226,7 +233,14 @@ impl Manager {
             install_jobs: Default::default(),
             runtime: Arc::new(Mutex::new(available)),
             reporter: Default::default(),
+            studio_launcher: catalog::studio_launcher(),
         })
+    }
+    /// The launcher file if this system source is present on this computer.
+    fn system_launcher(&self, id: &str) -> Option<&Path> {
+        self.studio_launcher
+            .as_deref()
+            .filter(|p| id == catalog::ROBLOX_STUDIO && p.is_file())
     }
     pub fn set_reporter(&self, reporter: Reporter) {
         if let Ok(mut value) = self.reporter.lock() {
@@ -326,8 +340,34 @@ impl Manager {
         let state = self.read_state()?;
         let catalog=catalog::catalog().into_iter().map(|e|{
             let installed=state.installed.get(e.id);let current=installed.map(|i|&i.current);let latest=state.latest.get(e.id);let previous=installed.and_then(|i|i.previous.as_ref());
-            McpView{id:e.id.into(),name:e.name.into(),repository:format!("https://github.com/Ximeeek/{}",e.repo),description:e.description.into(),category:"hacking-mcp".into(),maturity:(e.id == "stackoverflow").then(|| "development".into()),tags:e.tags.iter().map(|s|s.to_string()).collect(),transport:"stdio".into(),installed:current.is_some(),installed_version:current.map(|r|r.version.clone()),installed_commit:current.map(|r|r.commit.clone()),latest_commit:latest.map(|r|r.commit.clone()),update_available:matches!((current,latest),(Some(a),Some(b))if a.commit!=b.commit),installed_at:current.map(|r|r.installed_at),tool_count:current.map(|r|r.tool_count),previous_commit:previous.map(|r|r.commit.clone()),can_rollback:previous.is_some(),config_fields:current.and_then(|r|r.setup.as_ref()).map(|s|s.fields.clone()).or_else(||crate::setup::legacy(&e).map(|s|s.fields)).unwrap_or_else(||catalog::config_fields(&e)),setup:current.and_then(|r|r.setup.clone()).or_else(||crate::setup::legacy(&e)),error:state.errors.get(e.id).or_else(||state.source_errors.get(e.id)).cloned()}
-        }).collect();
+            McpView{id:e.id.into(),name:e.name.into(),repository:format!("https://github.com/Ximeeek/{}",e.repo),description:e.description.into(),category:"hacking-mcp".into(),maturity:(e.id == "stackoverflow").then(|| "development".into()),tags:e.tags.iter().map(|s|s.to_string()).collect(),transport:"stdio".into(),installed:current.is_some(),installed_version:current.map(|r|r.version.clone()),installed_commit:current.map(|r|r.commit.clone()),latest_commit:latest.map(|r|r.commit.clone()),update_available:matches!((current,latest),(Some(a),Some(b))if a.commit!=b.commit),installed_at:current.map(|r|r.installed_at),tool_count:current.map(|r|r.tool_count),previous_commit:previous.map(|r|r.commit.clone()),can_rollback:previous.is_some(),config_fields:current.and_then(|r|r.setup.as_ref()).map(|s|s.fields.clone()).or_else(||crate::setup::legacy(&e).map(|s|s.fields)).unwrap_or_else(||catalog::config_fields(&e)),setup:current.and_then(|r|r.setup.clone()).or_else(||crate::setup::legacy(&e)),error:state.errors.get(e.id).or_else(||state.source_errors.get(e.id)).cloned(),source:"github",system_status:None}
+        }).chain(catalog::SYSTEM_SOURCES.iter().map(|s| {
+            let ready = self.system_launcher(s.id).is_some();
+            McpView {
+                id: s.id.into(),
+                name: s.name.into(),
+                repository: s.repository.into(),
+                description: s.description.into(),
+                category: s.category.into(),
+                maturity: None,
+                tags: s.tags.iter().map(|t| t.to_string()).collect(),
+                transport: "stdio".into(),
+                installed: ready,
+                installed_version: None,
+                installed_commit: None,
+                latest_commit: None,
+                update_available: false,
+                installed_at: None,
+                tool_count: None,
+                previous_commit: None,
+                can_rollback: false,
+                config_fields: Vec::new(),
+                setup: None,
+                error: None,
+                source: "system",
+                system_status: Some(if ready { "ready" } else { "missing" }),
+            }
+        })).collect();
         Ok(Dashboard {
             catalog,
             preferences: state.preferences,
@@ -354,18 +394,17 @@ impl Manager {
     }
     pub fn mcp_usage(&self) -> Result<Vec<crate::mcp_usage::UsageView>, String> {
         let state = self.read_state()?;
-        catalog::catalog()
-            .iter()
-            .map(|entry| {
+        catalog::source_ids()
+            .map(|id| {
                 let mut commits = std::collections::BTreeSet::new();
-                if let Some(installation) = state.installed.get(entry.id) {
+                if let Some(installation) = state.installed.get(id) {
                     commits.insert(installation.current.commit.clone());
                     if let Some(previous) = &installation.previous {
                         commits.insert(previous.commit.clone());
                     }
                 }
                 // Retained revisions can still have old clients attached.
-                let locks = self.root.join("locks").join(entry.id);
+                let locks = self.root.join("locks").join(id);
                 if locks.is_dir() {
                     for file in
                         fs::read_dir(locks).map_err(|_| "Cannot inspect MCP revision leases.")?
@@ -381,11 +420,7 @@ impl Manager {
                         }
                     }
                 }
-                crate::mcp_usage::snapshot(
-                    &self.root,
-                    entry.id,
-                    &commits.into_iter().collect::<Vec<_>>(),
-                )
+                crate::mcp_usage::snapshot(&self.root, id, &commits.into_iter().collect::<Vec<_>>())
             })
             .collect()
     }
@@ -486,7 +521,8 @@ impl Manager {
         self.dashboard()
     }
     pub fn get_config(&self, id: &str) -> Result<BTreeMap<String, String>, String> {
-        catalog::entry(id)?;
+        // System sources have no settings file, so they read as empty.
+        catalog::known_source(id)?;
         let path = self.root.join("config").join(format!("{id}.json"));
         if !path.exists() {
             return Ok(BTreeMap::new());
@@ -1163,7 +1199,7 @@ impl Manager {
     }
     pub fn client_config(&self, id: Option<&str>) -> Result<String, String> {
         if let Some(id) = id {
-            catalog::entry(id)?;
+            catalog::known_source(id)?;
         }
         let state = self.read_state()?;
         let mut servers = self.known_ai_client_launchers()?;
@@ -1172,19 +1208,20 @@ impl Manager {
                 return false;
             };
             !id.map(|id| id != server_id).unwrap_or(false)
-                && state.installed.contains_key(server_id)
+                && (state.installed.contains_key(server_id)
+                    || self.system_launcher(server_id).is_some())
         });
         serde_json::to_string_pretty(&json!({"mcpServers":servers})).map_err(|e| e.to_string())
     }
     fn known_ai_client_launchers(&self) -> Result<serde_json::Map<String, Value>, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut servers = serde_json::Map::new();
-        for e in catalog::catalog() {
-            let mut server = json!({"command":exe.to_string_lossy(),"args":["--mcp",e.id]});
+        for id in catalog::source_ids() {
+            let mut server = json!({"command":exe.to_string_lossy(),"args":["--mcp",id]});
             if std::env::var_os("XIM3K_HUB_DATA_DIR").is_some() {
                 server["env"] = json!({"XIM3K_HUB_DATA_DIR":self.root.to_string_lossy()});
             }
-            servers.insert(format!("xim3k-{}", e.id), server);
+            servers.insert(format!("xim3k-{id}"), server);
         }
         Ok(servers)
     }
@@ -1304,7 +1341,7 @@ impl Manager {
         mcp_id: &str,
         enabled: bool,
     ) -> Result<crate::clients::WorkspaceConnectionResult, String> {
-        catalog::entry(mcp_id)?;
+        catalog::known_source(mcp_id)?;
         // MCP calls hold a shared activity gate for their full lifetime. Taking
         // it exclusively makes graph disconnects fail fast during a live call
         // and prevents a new call from racing the config write.
@@ -1356,8 +1393,8 @@ impl Manager {
         // gates before requesting app closure so a slow unsaved-work prompt
         // cannot block other AI clients' MCP requests for the close timeout.
         let mut gates = Vec::new();
-        for entry in catalog::catalog() {
-            gates.push(io::locked_file(&crate::mcp_usage::gate_path(&self.root, entry.id), true)
+        for id in catalog::source_ids() {
+            gates.push(io::locked_file(&crate::mcp_usage::gate_path(&self.root, id), true)
                 .map_err(|_| "An MCP request is in progress. Finish active work before restarting a client; no process was stopped.")?);
         }
         if self.mcp_usage()?.iter().any(|usage| {
@@ -1397,15 +1434,15 @@ impl Manager {
         // A revision lease lasts as long as an AI client's cached MCP process,
         // not as long as a call. Freeze request/startup gates before inspecting
         // activity so an idle connection cannot become busy during retirement.
-        for entry in catalog::catalog() {
-            held.push(io::locked_file(&crate::mcp_usage::gate_path(&self.root, entry.id), true)
+        for id in catalog::source_ids() {
+            held.push(io::locked_file(&crate::mcp_usage::gate_path(&self.root, id), true)
                 .map_err(|_| "An MCP request or connection handshake is unfinished. Wait for it to finish before updating the app; no active work was stopped.")?);
         }
         let state = self.read_state()?;
         let mut revisions = Vec::new();
-        for entry in catalog::catalog() {
+        for id in catalog::source_ids() {
             let mut commits = std::collections::BTreeSet::new();
-            if let Some(installation) = state.installed.get(entry.id) {
+            if let Some(installation) = state.installed.get(id) {
                 commits.insert(installation.current.commit.clone());
                 if let Some(previous) = &installation.previous {
                     commits.insert(previous.commit.clone());
@@ -1413,8 +1450,8 @@ impl Manager {
             }
             // Include old retained sessions, not just the current pointer.
             for parent in [
-                self.root.join("packages").join(entry.id),
-                self.root.join("locks").join(entry.id),
+                self.root.join("packages").join(id),
+                self.root.join("locks").join(id),
             ] {
                 for ancestor in parent
                     .ancestors()
@@ -1462,7 +1499,7 @@ impl Manager {
                 }
             }
             let commits = commits.into_iter().collect::<Vec<_>>();
-            let usage = crate::mcp_usage::snapshot(&self.root, entry.id, &commits)?;
+            let usage = crate::mcp_usage::snapshot(&self.root, id, &commits)?;
             if usage.untracked_session {
                 return Err("An older or unmonitored MCP process is still running. Configuration removal does not close cached connections. Restart its AI client, then retry the app update; no process was stopped.".into());
             }
@@ -1473,7 +1510,7 @@ impl Manager {
             {
                 return Err("An MCP request is unfinished. Wait for it to finish before updating the app; no active work was stopped.".into());
             }
-            revisions.push((entry.id, commits, !usage.sessions.is_empty()));
+            revisions.push((id, commits, !usage.sessions.is_empty()));
         }
         // Complete every preflight first. A blocker in another MCP must not
         // cause unrelated idle connections to close on a refused update.
@@ -1546,6 +1583,19 @@ impl Manager {
         }
     }
     pub fn launch(&self, id: &str) -> Result<i32, String> {
+        if catalog::system_source(id).is_some() {
+            let startup = io::locked_file(&crate::mcp_usage::gate_path(&self.root, id), false)?;
+            let launcher = self.system_launcher(id).ok_or(
+                "Roblox Studio was not found. Install Roblox Studio and enable Studio as MCP server.",
+            )?;
+            return crate::mcp_usage::relay(
+                &self.root,
+                id,
+                catalog::SYSTEM_REVISION,
+                catalog::launcher_command(launcher),
+                startup,
+            );
+        }
         let entry = catalog::entry(id)?;
         let startup = io::locked_file(&crate::mcp_usage::gate_path(&self.root, id), false)?;
         let state = self.read_state()?;
@@ -1693,6 +1743,7 @@ mod tests {
             install_jobs: Default::default(),
             runtime: Default::default(),
             reporter: Default::default(),
+            studio_launcher: None,
         }
     }
 
@@ -2652,6 +2703,7 @@ mod tests {
                 ..Default::default()
             })),
             reporter: Default::default(),
+            studio_launcher: None,
         };
         let mut state = State::default();
         state
@@ -2679,6 +2731,7 @@ mod tests {
             install_jobs: Default::default(),
             runtime: Default::default(),
             reporter: Default::default(),
+            studio_launcher: None,
         };
         let raw = "Installation process failed (exit code: 1). private-old-output";
         let mut state = State::default();
@@ -2808,6 +2861,7 @@ mod tests {
             install_jobs: Default::default(),
             runtime: Default::default(),
             reporter: Default::default(),
+            studio_launcher: None,
         };
         let entry = catalog::entry("reddit").unwrap();
         let revision = |commit: char| Revision {
@@ -2850,5 +2904,56 @@ mod tests {
         drop(live_lock);
         manager.prune_versions();
         assert!(!manager.revision_dir("reddit", &live).unwrap().exists());
+    }
+
+    #[test]
+    fn system_source_follows_its_launcher_and_refuses_lifecycle_commands() {
+        let root = tempfile::tempdir().unwrap();
+        let launcher = root.path().join("mcp.bat");
+        let mut manager = fixture_manager(root.path());
+        manager.studio_launcher = Some(launcher.clone());
+        let view = |manager: &Manager| {
+            let dashboard = serde_json::to_value(manager.dashboard().unwrap()).unwrap();
+            let items = dashboard["catalog"].as_array().unwrap().clone();
+            assert!(items
+                .iter()
+                .filter(|m| m["id"] != "roblox-studio")
+                .all(|m| m["source"] == "github" && m.get("systemStatus").is_none()));
+            items
+                .into_iter()
+                .find(|m| m["id"] == "roblox-studio")
+                .unwrap()
+        };
+        let missing = view(&manager);
+        assert_eq!(missing["source"], "system");
+        assert_eq!(missing["systemStatus"], "missing");
+        assert_eq!(missing["installed"], false);
+        assert!(!manager
+            .client_config(None)
+            .unwrap()
+            .contains("roblox-studio"));
+        assert!(manager
+            .launch("roblox-studio")
+            .unwrap_err()
+            .starts_with("Roblox Studio was not found"));
+
+        fs::write(&launcher, "").unwrap();
+        let ready = view(&manager);
+        assert_eq!(ready["systemStatus"], "ready");
+        assert_eq!(ready["installed"], true);
+        assert!(ready["toolCount"].is_null() && ready["installedVersion"].is_null());
+        let config = manager.client_config(Some("roblox-studio")).unwrap();
+        assert!(config.contains("xim3k-roblox-studio") && config.contains("--mcp"));
+
+        let managed =
+            "Roblox Studio's MCP server is built into Roblox Studio and is managed there.";
+        assert_eq!(manager.install("roblox-studio").unwrap_err(), managed);
+        assert_eq!(manager.rollback("roblox-studio").unwrap_err(), managed);
+        assert_eq!(manager.uninstall("roblox-studio").unwrap_err(), managed);
+        assert!(manager
+            .mcp_usage()
+            .unwrap()
+            .iter()
+            .any(|u| u.id == "roblox-studio"));
     }
 }

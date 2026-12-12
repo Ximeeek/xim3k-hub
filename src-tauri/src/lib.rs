@@ -1,3 +1,4 @@
+mod agent;
 mod app_updates;
 mod catalog;
 mod client_config;
@@ -5,6 +6,7 @@ mod client_refresh;
 mod client_registry;
 mod client_runtime;
 mod clients;
+mod git;
 mod health;
 mod install_jobs;
 mod io;
@@ -15,6 +17,7 @@ mod runtime;
 mod secrets;
 mod setup;
 mod update_cache;
+mod usage;
 
 use manager::{Dashboard, Manager, Preferences};
 use serde::Serialize;
@@ -269,15 +272,25 @@ pub fn run() {
         }
     };
     let background = manager.clone();
+    let agent = agent::Agent::new(&manager.root);
+    let agent_setup = agent.clone();
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(manager)
+        .manage(agent)
         .setup(move |app| {
             let handle = app.handle().clone();
             background.set_reporter(std::sync::Arc::new(move |progress| {
                 let _ = handle.emit("hub:progress", progress);
             }));
+            let handle = app.handle().clone();
+            agent_setup.configure(move |event, payload| {
+                let _ = handle.emit(event, payload);
+            });
+            let seeder = agent_setup.clone();
+            tauri::async_runtime::spawn_blocking(move || seeder.seed_detected());
             std::thread::Builder::new()
                 .name("hub-update-check".into())
                 .spawn(move || loop {
@@ -288,6 +301,7 @@ pub fn run() {
                 })?;
             Ok(())
         })
+        .plugin(agent::checkpoints::plugin())
         .invoke_handler(tauri::generate_handler![
             get_mcp_usage,
             prepare_app_update,
@@ -318,7 +332,28 @@ pub fn run() {
             open_ai_client_config,
             get_diagnostics,
             open_external,
-            probe_mcp
+            probe_mcp,
+            agent::agent_state,
+            agent::agent_pick_folder,
+            agent::agent_create_project,
+            agent::agent_rename_project,
+            agent::agent_delete_project,
+            agent::agent_create_session,
+            agent::agent_rename_session,
+            agent::agent_delete_session,
+            agent::agent_get_session,
+            agent::agent_send,
+            agent::agent_interrupt,
+            agent::agent_add_provider,
+            agent::agent_remove_provider,
+            agent::agent_set_provider_sub_agent,
+            agent::agent_provider_kinds,
+            agent::agent_provider_status,
+            agent::agent_models,
+            agent::agent_usage,
+            agent::agent_git_status,
+            agent::agent_git_diff,
+            agent::agent_provider_login
         ])
         .run(tauri::generate_context!())
         .expect("Tauri could not start xim3k hub");
