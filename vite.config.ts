@@ -3,7 +3,7 @@ import react from "@vitejs/plugin-react";
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
-  test: { include: ["src/**/*.test.{ts,tsx}"] },
+  test: { include: ["src/**/*.test.{ts,tsx}", "scripts/librechat-overlay.test.mjs"] },
   server: {
     host: "127.0.0.1", port: 1420, strictPort: true,
     // Rust build outputs, downloaded MCP dependencies and isolated WebViews can

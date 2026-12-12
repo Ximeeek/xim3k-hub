@@ -4,7 +4,7 @@ use crate::{
     agent::{Effort, Mode, ModelInfo, Status},
     usage::Limits,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{path::PathBuf, sync::Arc};
 
@@ -18,15 +18,32 @@ pub enum ToolState {
     Error,
 }
 
-/// Tokens of one finished turn.
-#[derive(Serialize, Clone, Copy, Default)]
-#[serde(rename_all = "camelCase")]
+/// Token buckets for a turn. Input excludes cache buckets.
+#[derive(Serialize, Deserialize, Clone, Copy, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct TokenUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
     pub cost_usd: Option<f64>,
+}
+
+impl TokenUsage {
+    pub fn accumulate(&mut self, usage: Self) {
+        self.input_tokens += usage.input_tokens;
+        self.output_tokens += usage.output_tokens;
+        self.cache_read_tokens += usage.cache_read_tokens;
+        self.cache_write_tokens += usage.cache_write_tokens;
+        if let Some(cost) = usage.cost_usd {
+            self.cost_usd = Some(self.cost_usd.unwrap_or_default() + cost);
+        }
+    }
+
+    pub fn has_tokens(self) -> bool {
+        self.input_tokens | self.output_tokens | self.cache_read_tokens | self.cache_write_tokens
+            != 0
+    }
 }
 
 /// Serializes to the `agent-event` payload the frontend already understands.
@@ -50,6 +67,11 @@ pub enum Event {
         message_id: String,
         delta: String,
     },
+    /// Live reasoning delta, excluded from the transcript.
+    Thinking {
+        message_id: String,
+        delta: String,
+    },
     /// `started` then `done`/`error` with the same `tool_use_id`.
     Tool {
         tool_use_id: String,
@@ -57,6 +79,10 @@ pub enum Event {
         input: Value,
         state: ToolState,
         output: Option<String>,
+    },
+    /// Latest cumulative token buckets for the active turn.
+    Tokens {
+        usage: TokenUsage,
     },
     /// Fresh plan limits.
     Usage(Limits),
@@ -84,6 +110,7 @@ pub struct McpEndpoint {
 
 pub struct Launch {
     pub cwd: PathBuf,
+    pub ephemeral: bool,
     /// Extra environment (provider profile directory).
     pub env: Vec<(String, String)>,
     /// Resolved provider executable.
@@ -138,4 +165,69 @@ pub struct Driver {
     pub models: fn(&Probe) -> Result<Vec<ModelInfo>, String>,
     /// Blocking; never spends model tokens.
     pub usage: fn(&Probe) -> Result<Limits, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::Agent;
+    use serde_json::json;
+    use std::sync::mpsc;
+
+    #[test]
+    fn thinking_reaches_agent_event_without_changing_persisted_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = Agent::new(dir.path());
+        let provider = agent.view().providers[0].id.clone();
+        let project = agent
+            .create_project(dir.path().to_str().unwrap(), None)
+            .unwrap();
+        let session = agent.create_session(&project.id, &provider, None).unwrap();
+        let (tx, rx) = mpsc::channel();
+        assert!(agent
+            .0
+            .emitter
+            .set(Box::new(move |name, payload| {
+                tx.send((name.to_owned(), payload)).unwrap();
+            }))
+            .is_ok());
+        agent.with(|state| state.adapter_ids.insert(session.id.clone(), 42));
+
+        agent.on_adapter_event(
+            &session.id,
+            42,
+            Event::Thinking {
+                message_id: "m1".into(),
+                delta: "private reasoning".into(),
+            },
+        );
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            (
+                "agent-event".into(),
+                json!({
+                    "sessionId": session.id,
+                    "event": { "kind": "thinking", "messageId": "m1", "delta": "private reasoning" }
+                })
+            )
+        );
+        assert!(!agent.with(|state| state.dirty_data));
+        assert!(agent.get_session(&session.id).unwrap().messages.is_empty());
+
+        agent.on_adapter_event(
+            &session.id,
+            42,
+            Event::Text {
+                message_id: "m1".into(),
+                delta: "answer".into(),
+            },
+        );
+        agent.flush().unwrap();
+        let messages = Agent::new(dir.path())
+            .get_session(&session.id)
+            .unwrap()
+            .messages;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text, "answer");
+    }
 }

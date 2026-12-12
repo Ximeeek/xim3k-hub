@@ -296,6 +296,11 @@ fn parse_epoch_ms_iso(val: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn streams_acp_thinking() {
+        super::super::acp::assert_thinking_chunk(&super::acp_config());
+    }
+
     use super::*;
 
     #[test]

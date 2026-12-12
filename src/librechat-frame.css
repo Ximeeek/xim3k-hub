@@ -4,28 +4,8 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  background: var(--paper);
-}
-
-.librechat-frame-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-shrink: 0;
-  padding: 3px 8px;
-  border-bottom: 1px solid var(--line);
-}
-
-.librechat-frame-bar button {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 8px;
-  border-radius: 6px;
-}
-
-.librechat-frame-bar button:hover {
-  background: var(--surface-hover);
+  background: rgb(var(--lc-surface-primary));
+  color: rgb(var(--lc-text-primary));
 }
 
 .librechat-frame iframe {
@@ -33,38 +13,128 @@
   width: 100%;
   min-height: 0;
   border: 0;
-  background: var(--paper);
+  background: rgb(var(--lc-surface-primary));
 }
 
-.librechat-checkpoints {
-  width: min(760px, 92vw);
-  max-height: 85vh;
-  overflow: auto;
-  padding: 18px;
-  color: var(--ink);
-  background: var(--paper);
-  border: 1px solid var(--line);
+html[data-gui="librechat"] .agent-app .ag-dialog {
+  border: 1px solid rgb(var(--lc-border-light));
+  border-radius: 16px;
+  background: rgb(var(--lc-surface-dialog));
+  color: rgb(var(--lc-text-primary));
+  box-shadow: 0 25px 50px -12px rgb(0 0 0 / 0.25);
+}
+
+html[data-gui="librechat"] .agent-app .ag-dialog::backdrop {
+  background: rgb(0 0 0 / 0.5);
+  backdrop-filter: blur(4px);
+}
+
+html[data-gui="librechat"] .agent-app .ag-dialog-head {
+  border-bottom: 1px solid rgb(var(--lc-border-light));
+  background: inherit;
+}
+
+html[data-gui="librechat"] .agent-app .ag-dialog .icon-btn {
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  color: rgb(var(--lc-text-secondary));
+  background: transparent;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+html[data-gui="librechat"] .agent-app .ag-dialog .icon-btn:hover:not(:disabled) {
+  background: rgb(var(--lc-surface-hover));
+  color: rgb(var(--lc-text-primary));
+  border-color: transparent;
+}
+
+html[data-gui="librechat"] .agent-app .agent-settings .set-search {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid rgb(var(--lc-border-light));
+  background: rgb(var(--lc-surface-search));
+  color: rgb(var(--lc-text-tertiary));
+}
+
+html[data-gui="librechat"] .agent-app .agent-settings .set-search:focus-within {
+  border-color: rgb(var(--lc-focus-control));
+}
+
+html[data-gui="librechat"] .agent-app .agent-settings .set-search input {
+  font-size: 13px;
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .agent-app .agent-settings .set-item {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: rgb(var(--lc-text-secondary));
+  transition: background-color 150ms ease, color 150ms ease;
+}
+
+html[data-gui="librechat"] .agent-app .agent-settings .set-item:hover:not(:disabled) {
+  background: rgb(var(--lc-surface-hover));
+  color: rgb(var(--lc-text-primary));
+}
+
+html[data-gui="librechat"] .agent-app .agent-settings .set-item[aria-current="page"] {
+  background: rgb(var(--lc-surface-nav-selected));
+  color: rgb(var(--lc-text-primary));
+  font-weight: 500;
+}
+
+html[data-gui="librechat"] .agent-app .ag-dialog-scroll,
+html[data-gui="librechat"] .agent-app .set-nav-list {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--lc-border-medium)) transparent;
+}
+
+html[data-gui="librechat"] .agent-app .ag-dialog-scroll::-webkit-scrollbar,
+html[data-gui="librechat"] .agent-app .set-nav-list::-webkit-scrollbar {
+  width: 0.45rem;
+  height: 0.45rem;
+}
+
+html[data-gui="librechat"] .agent-app .ag-dialog-scroll::-webkit-scrollbar-thumb,
+html[data-gui="librechat"] .agent-app .set-nav-list::-webkit-scrollbar-thumb {
+  background-color: rgb(var(--lc-border-medium));
+  border-radius: 9999px;
+}
+
+html[data-gui="librechat"] .agent-app .ag-dialog .switch {
+  border-color: rgb(var(--lc-border-medium));
+  background: rgb(var(--lc-surface-tertiary));
+}
+
+html[data-gui="librechat"] .agent-app .ag-dialog .switch.on {
+  border-color: rgb(var(--lc-surface-submit));
+  background: rgb(var(--lc-surface-submit));
+}
+
+html[data-gui="librechat"] .agent-app .ag-dialog .switch > span {
+  background: rgb(var(--lc-white));
+}
+
+html[data-gui="librechat"] .agent-app .ag-dialog .agent-providers li {
+  border-color: rgb(var(--lc-border-light));
   border-radius: 10px;
+  background: rgb(var(--lc-surface-primary));
+  padding: 11px 13px;
 }
 
-.librechat-checkpoints header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
+html[data-gui="librechat"] .agent-app .ag-dialog .agent-provider-sub {
+  border-top-color: rgb(var(--lc-border-light));
 }
 
-.librechat-checkpoints li {
-  margin-block: 8px;
-}
-
-.librechat-checkpoints button {
-  padding: 4px 8px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-}
-
-.librechat-checkpoints pre {
-  padding: 8px;
-  overflow: auto;
-  border: 1px solid var(--line);
+html[data-gui="librechat"] .agent-app .ag-dialog .agent-add-provider input {
+  border-color: rgb(var(--lc-border-medium));
+  border-radius: 8px;
+  background: rgb(var(--lc-surface-primary));
+  color: rgb(var(--lc-text-primary));
+  font-size: 12.5px;
 }

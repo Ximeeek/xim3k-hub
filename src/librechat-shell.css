@@ -651,7 +651,7 @@ html[data-gui="librechat"] .app-shell .topbar .github-link:hover {
 }
 
 /* ---- Agent collapsible shell (UnifiedSidebar.tsx, ExpandedPanel.tsx) ---- */
-html[data-gui="librechat"] .app-shell .agent-app {
+html[data-gui="librechat"] .app-shell :is(.agent-app, .ag-dialog) {
   --ag-side: rgb(var(--lc-surface-sidebar));
   --ag-panel: rgb(var(--lc-surface-secondary));
   --ag-card: rgb(var(--lc-surface-primary));
@@ -660,6 +660,9 @@ html[data-gui="librechat"] .app-shell .agent-app {
   --ag-border: rgb(var(--lc-border-light));
   --ag-ok: rgb(var(--lc-status-success));
   --ag-error: rgb(var(--lc-status-error));
+}
+
+html[data-gui="librechat"] .app-shell .agent-app {
   background: rgb(var(--lc-surface-primary));
   color: rgb(var(--lc-text-primary));
 }

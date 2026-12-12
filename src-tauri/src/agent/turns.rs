@@ -104,10 +104,13 @@ impl Agent {
             if s.rewinding.contains(&session.project_id) {
                 return Err("This project is restoring a checkpoint.".into());
             }
-            let provider = opts
-                .provider_id
-                .as_deref()
-                .unwrap_or(&session.provider_instance_id);
+            let provider = if session.orchestrator {
+                &session.provider_instance_id
+            } else {
+                opts.provider_id
+                    .as_deref()
+                    .unwrap_or(&session.provider_instance_id)
+            };
             s.provider(provider)?;
             let switching = provider != session.provider_instance_id;
             if switching && session.status == Status::Running {
@@ -151,10 +154,12 @@ impl Agent {
             if session.title == DEFAULT_TITLE && !prompt.trim().is_empty() {
                 session.title = cap(prompt.trim(), 60);
             }
-            if let Some(model) = model {
-                session.model = model;
+            if !session.orchestrator {
+                if let Some(model) = model {
+                    session.model = model;
+                }
+                session.effort = opts.effort.or(session.effort);
             }
-            session.effort = opts.effort.or(session.effort);
             session.mode = opts.mode.unwrap_or(session.mode);
             session.updated_at = now_ms();
             s.dirty_data = true;
@@ -305,6 +310,7 @@ impl Agent {
         );
         let tx = self.with(|s| {
             s.stopping.insert(session.id.clone());
+            lock(&self.0.usage).discard(&session.id);
             s.adapter_ids.remove(&session.id);
             s.active_checkpoints.remove(&session.id);
             s.steering.remove(&session.id);
@@ -348,13 +354,14 @@ impl Agent {
     fn worker_loop(inner: Weak<super::Inner>, sid: &str, rx: mpsc::Receiver<Work>) {
         let mut live: Option<(u64, Box<dyn Adapter>)> = None;
         let mut next_id: u64 = 1;
+        let mut launched_settings = None;
 
         while let Ok(work) = rx.recv() {
             let Some(agent) = inner.upgrade().map(Agent) else {
                 break;
             };
             match work {
-                Work::Send { turn } => {
+                Work::Send { mut turn } => {
                     if agent.with(|s| s.session(sid).is_err()) {
                         break;
                     }
@@ -368,6 +375,17 @@ impl Agent {
                         }
                     });
                     agent.begin_checkpoint(sid, &turn.message_id);
+                    let settings = agent.with(|s| {
+                        s.prepare_orchestrator(sid).map(|(settings, session)| {
+                            turn.model.clone_from(&session.model);
+                            turn.effort = session.effort;
+                            settings
+                        })
+                    });
+                    if settings != launched_settings {
+                        agent.with(|s| s.adapter_ids.remove(sid));
+                        live = None;
+                    }
                     if live
                         .as_ref()
                         .is_some_and(|(id, _)| agent.with(|s| s.adapter_ids.get(sid) != Some(id)))
@@ -386,7 +404,7 @@ impl Agent {
                                 String::new()
                             }
                         });
-                        match agent.open_adapter(sid, adapter_id) {
+                        match agent.open_adapter(sid, adapter_id, settings.as_ref()) {
                             Ok(opened) => {
                                 let still_stopping = agent.with(|s| s.stopping.contains(sid));
                                 if still_stopping {
@@ -394,6 +412,7 @@ impl Agent {
                                     break;
                                 }
                                 live = Some((adapter_id, opened));
+                                launched_settings = settings;
                             }
                             Err(err) => {
                                 agent.fail_turn(sid, &err);
@@ -428,7 +447,21 @@ impl Agent {
                         effort: turn.effort,
                         mode: turn.mode,
                     };
+                    agent.with(|s| {
+                        if let Ok(session) = s.session(sid) {
+                            if let Ok(provider) = s.provider(&session.provider_instance_id) {
+                                let model = req.model.or(session.effective_model.as_deref());
+                                lock(&agent.0.usage).start(
+                                    session,
+                                    &provider.kind,
+                                    model,
+                                    req.prompt,
+                                );
+                            }
+                        }
+                    });
                     if let Err(err) = adapter.send(&req) {
+                        lock(&agent.0.usage).discard(sid);
                         agent.with(|s| s.adapter_ids.remove(sid));
                         live = None;
                         agent.fail_turn(sid, &err);
@@ -459,7 +492,12 @@ impl Agent {
         }
     }
 
-    fn open_adapter(&self, sid: &str, adapter_id: u64) -> Result<Box<dyn Adapter>, String> {
+    fn open_adapter(
+        &self,
+        sid: &str,
+        adapter_id: u64,
+        settings: Option<&super::orchestrator::ProjectSettings>,
+    ) -> Result<Box<dyn Adapter>, String> {
         let (cwd, kind, profile, resume, is_child) = self.with(|s| {
             if s.stopping.contains(sid) {
                 return Err("This chat is closing.".to_string());
@@ -481,7 +519,11 @@ impl Agent {
         let driver = self.resolve_driver(&kind)?;
         let cli = self.cli_for(driver)?;
         let env = providers::profile_env(driver, profile.as_deref());
-        let (mcp, instructions) = self.launch_mcp(sid, is_child);
+        let (mcp, agents) = self.launch_mcp(sid, is_child, settings.is_some());
+        let instructions = match settings {
+            Some(settings) => Some(settings.instructions(agents.as_deref())),
+            None => agents,
+        };
         let agent = Arc::downgrade(&self.0);
         let session_id = sid.to_owned();
         let emit: adapter::Emit = Arc::new(move |ev| {
@@ -490,6 +532,7 @@ impl Agent {
             }
         });
         let launch = Launch {
+            ephemeral: false,
             cwd,
             env,
             cli,
@@ -589,10 +632,18 @@ impl Agent {
                     let _ = tx.send(Work::DropAdapter(adapter_id));
                 }
                 if let Some(turn) = next_on_steer {
+                    if let Some(provider) = self.provider_of(sid) {
+                        lock(&self.0.usage).finish(sid, &provider, &Value::Null);
+                        self.emit_usage(&provider);
+                    }
                     let _ = self.flush();
                     let _ = self.dispatch_send(sid, turn, &[]);
                 } else if failed_unexpectedly {
                     let reason = "The agent process stopped unexpectedly.";
+                    if let Some(provider) = self.provider_of(sid) {
+                        lock(&self.0.usage).finish(sid, &provider, &Value::Null);
+                        self.emit_usage(&provider);
+                    }
                     let event = json!({"kind": "error", "message": reason});
                     if self.with(|s| s.apply(sid, &event)).is_some() {
                         self.emit(sid, event);
@@ -613,6 +664,30 @@ impl Agent {
     }
 
     pub(super) fn apply_event_value(&self, sid: &str, adapter_id: Option<u64>, event: Value) {
+        let kind = event["kind"].as_str().unwrap_or_default();
+        if matches!(kind, "tokens" | "text" | "thinking" | "session") {
+            let progress = self.with(|s| {
+                if adapter_id.is_some_and(|id| s.adapter_ids.get(sid) != Some(&id)) {
+                    return None;
+                }
+                lock(&self.0.usage).progress(sid, &event)
+            });
+            if let Some(progress) = progress {
+                self.emit(sid, progress);
+            }
+            if kind == "tokens" {
+                return;
+            }
+        }
+        if event["kind"] == "thinking" {
+            if self.with(|s| {
+                s.session(sid).is_ok()
+                    && adapter_id.is_none_or(|id| s.adapter_ids.get(sid) == Some(&id))
+            }) {
+                self.emit(sid, event);
+            }
+            return;
+        }
         if event["kind"] == "usage" {
             if let (Some(provider), Ok(limits)) = (
                 self.provider_of(sid),
@@ -640,13 +715,19 @@ impl Agent {
             Ended(Option<String>),
         }
 
-        let Some((urgent, run_usage, follow_up)) = self.with(|s| {
+        let Some((urgent, provider, follow_up)) = self.with(|s| {
             if adapter_id.is_some_and(|id| s.adapter_ids.get(sid) != Some(&id)) {
                 return None;
             }
             let urgent = s.apply(sid, &event)?;
             let kind = event["kind"].as_str();
-            let run_usage = (kind == Some("done")).then(|| event["usage"].clone());
+            let provider = if matches!(kind, Some("done" | "error")) {
+                let provider = &s.session(sid).ok()?.provider_instance_id;
+                lock(&self.0.usage).finish(sid, provider, &event);
+                Some(provider.clone())
+            } else {
+                None
+            };
             let follow_up = match kind {
                 Some("done") => {
                     s.suppress_terminal_status.remove(sid);
@@ -708,14 +789,13 @@ impl Agent {
                 }
                 _ => FollowUp::None,
             };
-            Some((urgent, run_usage, follow_up))
+            Some((urgent, provider, follow_up))
         }) else {
             return;
         };
 
         self.emit(sid, event);
-        if let (Some(usage), Some(provider)) = (run_usage, self.provider_of(sid)) {
-            let _ = lock(&self.0.usage).add_run(&provider, &usage);
+        if let Some(provider) = provider {
             self.emit_usage(&provider);
         }
 

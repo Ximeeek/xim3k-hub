@@ -458,6 +458,7 @@ struct SessionState {
     last_error: Option<String>,
     streamed_messages: HashSet<String>,
     seen_tools: HashSet<String>,
+    commands: HashMap<String, (String, String)>,
     token_baseline: Option<TokenCounts>,
     turn_tokens: HashMap<String, TokenCounts>,
 }
@@ -476,6 +477,7 @@ impl SessionState {
             last_error: None,
             streamed_messages: HashSet::new(),
             seen_tools: HashSet::new(),
+            commands: HashMap::new(),
             token_baseline: None,
             turn_tokens: HashMap::new(),
         }
@@ -490,6 +492,7 @@ impl SessionState {
         self.last_error = None;
         self.streamed_messages.clear();
         self.seen_tools.clear();
+        self.commands.clear();
     }
 
     fn cancel_pending_turn(&mut self) {
@@ -510,6 +513,7 @@ impl SessionState {
         self.last_error = None;
         self.streamed_messages.clear();
         self.seen_tools.clear();
+        self.commands.clear();
     }
 
     fn take_running_event(&mut self) -> Option<Event> {
@@ -527,6 +531,15 @@ impl SessionState {
         if let Some(ev) = self.take_running_event() {
             events.push(ev);
         }
+    }
+
+    fn accepts_turn_update(&self, params: &Value) -> bool {
+        self.active
+            && self.turn_id.as_deref().is_none_or(|id| {
+                params["turnId"]
+                    .as_str()
+                    .is_none_or(|turn_id| turn_id == id)
+            })
     }
 
     fn handle_notification(&mut self, method: &str, params: &Value) -> Vec<Event> {
@@ -567,6 +580,41 @@ impl SessionState {
                     });
                 }
             }
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                if self.accepts_turn_update(params) {
+                    if let (Some(id), Some(delta)) = (
+                        params["itemId"].as_str().filter(|s| !s.is_empty()),
+                        params["delta"].as_str().filter(|s| !s.is_empty()),
+                    ) {
+                        events.push(Event::Thinking {
+                            message_id: id.to_owned(),
+                            delta: delta.to_owned(),
+                        });
+                    }
+                }
+            }
+            "item/commandExecution/outputDelta" if self.accepts_turn_update(params) => {
+                if let (Some(id), Some(delta)) = (
+                    params["itemId"].as_str(),
+                    params["delta"].as_str().filter(|s| !s.is_empty()),
+                ) {
+                    if let Some((command, output)) = self.commands.get_mut(id) {
+                        super::append_tool_output(output, delta);
+                        events.push(Event::Tool {
+                            tool_use_id: id.to_owned(),
+                            name: "Bash".into(),
+                            input: json!({ "command": command }),
+                            state: ToolState::Started,
+                            output: Some(output.clone()),
+                        });
+                    }
+                }
+            }
+            "item/fileChange/patchUpdated" if self.accepts_turn_update(params) => {
+                if let Some(id) = params["itemId"].as_str().filter(|s| !s.is_empty()) {
+                    self.map_file_change(id, params, false, &mut events);
+                }
+            }
             "item/started" => {
                 if self.active {
                     self.ensure_running(&mut events);
@@ -592,10 +640,12 @@ impl SessionState {
                     .unwrap_or(last);
                 self.token_baseline = Some(total);
                 if self.active && self.turn_id.as_deref().is_none_or(|id| id == turn_id) {
-                    self.turn_tokens
-                        .entry(turn_id.to_owned())
-                        .or_default()
-                        .add_assign(delta);
+                    let tokens = self.turn_tokens.entry(turn_id.to_owned()).or_default();
+                    tokens.add_assign(delta);
+                    let usage = tokens.into_token_usage();
+                    if usage.has_tokens() {
+                        events.push(Event::Tokens { usage });
+                    }
                 }
             }
             "account/rateLimits/updated" => {
@@ -735,49 +785,37 @@ impl SessionState {
                     .or_else(|| item["exit_code"].as_i64());
                 let ok = !matches!(status, "failed" | "declined" | "cancelled" | "interrupted")
                     && exit_code.unwrap_or(0) == 0;
-                let output = item["aggregatedOutput"]
+                let aggregate = item["aggregatedOutput"]
                     .as_str()
                     .or_else(|| item["aggregated_output"].as_str())
                     .unwrap_or_default();
-                self.emit_tool(id, "Bash", input, completed, ok, output, events);
-            }
-            "fileChange" => {
-                let changes: Vec<Value> = item["changes"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|c| {
-                        let path = c["path"].as_str().unwrap_or_default();
-                        let change_kind = c["kind"]["type"]
-                            .as_str()
-                            .or_else(|| c["kind"].as_str())
-                            .unwrap_or("update");
-                        json!({ "path": path, "kind": change_kind })
-                    })
-                    .collect();
-                let output = changes
-                    .iter()
-                    .map(|c| {
-                        format!(
-                            "{} {}",
-                            c["kind"].as_str().unwrap_or("update"),
-                            c["path"].as_str().unwrap_or_default()
+                if completed {
+                    let streamed = self.commands.remove(id).map(|(_, output)| output);
+                    let output = if aggregate.is_empty() {
+                        streamed.as_deref().unwrap_or_default()
+                    } else {
+                        super::tool_output_tail(aggregate)
+                    };
+                    self.emit_tool(id, "Bash", input, true, ok, output, events);
+                } else {
+                    self.commands.entry(id.to_owned()).or_insert_with(|| {
+                        (
+                            command.to_owned(),
+                            super::tool_output_tail(aggregate).to_owned(),
                         )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let status = item["status"].as_str().unwrap_or_default();
-                let ok = status != "failed" && status != "declined";
-                self.emit_tool(
-                    id,
-                    "Edit",
-                    json!({ "changes": changes }),
-                    completed,
-                    ok,
-                    &output,
-                    events,
-                );
+                    });
+                    self.emit_tool(
+                        id,
+                        "Bash",
+                        input,
+                        false,
+                        ok,
+                        super::tool_output_tail(aggregate),
+                        events,
+                    );
+                }
             }
+            "fileChange" => self.map_file_change(id, item, completed, events),
             "mcpToolCall" => {
                 let server = item["server"].as_str().unwrap_or_default();
                 let tool = item["tool"].as_str().unwrap_or_default();
@@ -818,6 +856,51 @@ impl SessionState {
         }
     }
 
+    fn map_file_change(
+        &mut self,
+        id: &str,
+        item: &Value,
+        completed: bool,
+        events: &mut Vec<Event>,
+    ) {
+        use std::fmt::Write as _;
+
+        let mut output = String::new();
+        let changes: Vec<Value> = item["changes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|change| {
+                let path = change["path"].as_str().unwrap_or_default();
+                let kind = change["kind"]["type"]
+                    .as_str()
+                    .or_else(|| change["kind"].as_str())
+                    .unwrap_or("update");
+                let diff = change["diff"].as_str().unwrap_or_default();
+                if !output.is_empty() {
+                    output.push('\n');
+                }
+                let _ = write!(output, "{kind} {path}");
+                if !diff.is_empty() {
+                    output.push('\n');
+                    output.push_str(diff);
+                }
+                json!({ "path": path, "kind": kind })
+            })
+            .collect();
+        let status = item["status"].as_str().unwrap_or_default();
+        let ok = !matches!(status, "failed" | "declined");
+        self.emit_tool(
+            id,
+            "Edit",
+            json!({ "changes": changes }),
+            completed,
+            ok,
+            &output,
+            events,
+        );
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn emit_tool(
         &mut self,
@@ -829,13 +912,13 @@ impl SessionState {
         output: &str,
         events: &mut Vec<Event>,
     ) {
-        if self.seen_tools.insert(id.to_owned()) {
+        if self.seen_tools.insert(id.to_owned()) || (!completed && !output.is_empty()) {
             events.push(Event::Tool {
                 tool_use_id: id.to_owned(),
                 name: name.to_owned(),
                 input: input.clone(),
                 state: ToolState::Started,
-                output: None,
+                output: (!completed && !output.is_empty()).then(|| output.to_owned()),
             });
         }
         if completed {
@@ -1047,6 +1130,7 @@ mod tests {
 
     fn test_launch(resume: Option<&str>, with_mcp: bool, instructions: Option<&str>) -> Launch {
         Launch {
+            ephemeral: false,
             cwd: PathBuf::from("/workspace/project"),
             env: vec![],
             cli: PathBuf::from("codex"),
@@ -1286,15 +1370,68 @@ mod tests {
         assert_eq!(values[7]["output"], "done");
         assert_eq!(values[8]["name"], "WebSearch");
         assert_eq!(values[9]["state"], "done");
-        let done = &values[10];
+        assert_eq!(values[10]["kind"], "tokens");
+        let done = &values[11];
+        assert_eq!(values[10]["usage"], done["usage"]);
         assert_eq!(done["kind"], "done");
         assert_eq!(done["durationMs"], 420);
         assert_eq!(done["usage"]["inputTokens"], 90);
         assert_eq!(done["usage"]["cacheReadTokens"], 20);
         assert_eq!(done["usage"]["cacheWriteTokens"], 10);
         assert_eq!(done["usage"]["outputTokens"], 30);
-        assert_eq!(values[11]["kind"], "status");
-        assert_eq!(values[11]["status"], "idle");
+        assert_eq!(values[12]["kind"], "status");
+        assert_eq!(values[12]["status"], "idle");
+    }
+
+    #[test]
+    fn streams_reasoning_command_tail_and_file_patch() {
+        let mut st = SessionState::new("/work".into());
+        st.begin_turn();
+        for method in [
+            "item/reasoning/summaryTextDelta",
+            "item/reasoning/textDelta",
+        ] {
+            let events =
+                st.handle_notification(method, &json!({ "itemId": "r1", "delta": "checking" }));
+            assert!(
+                matches!(events.as_slice(), [Event::Thinking { message_id, delta }]
+                if message_id == "r1" && delta == "checking")
+            );
+        }
+
+        st.handle_notification(
+            "item/started",
+            &json!({
+                "item": { "id": "bash1", "type": "commandExecution", "command": "cargo test" }
+            }),
+        );
+        let output = format!("{}\ntest result: ok", "é".repeat(4100));
+        let events = st.handle_notification(
+            "item/commandExecution/outputDelta",
+            &json!({
+                "itemId": "bash1", "delta": output,
+            }),
+        );
+        assert!(
+            matches!(events.as_slice(), [Event::Tool { input, state: ToolState::Started, output: Some(out), .. }]
+            if input["command"] == "cargo test" && out.chars().count() == 4000 && out.ends_with("test result: ok"))
+        );
+        let events = st.handle_notification("item/completed", &json!({
+            "item": { "id": "bash1", "type": "commandExecution", "command": "cargo test", "status": "completed" }
+        }));
+        assert!(
+            matches!(events.as_slice(), [Event::Tool { state: ToolState::Done, output: Some(out), .. }]
+            if out.ends_with("test result: ok"))
+        );
+
+        let events = st.handle_notification("item/fileChange/patchUpdated", &json!({
+            "itemId": "edit1",
+            "changes": [{ "path": "src/lib.rs", "kind": { "type": "update" }, "diff": "-old\n+new" }],
+        }));
+        assert!(
+            matches!(events.as_slice(), [Event::Tool { input, state: ToolState::Started, output: Some(out), .. }]
+            if input["changes"][0]["path"] == "src/lib.rs" && out == "update src/lib.rs\n-old\n+new")
+        );
     }
 
     #[test]

@@ -44,10 +44,19 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const requested = process.argv.slice(2);
   const files = requested.length ? requested : execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], { encoding: "utf8" }).split("\0").filter(Boolean);
   const failures = [];
+  let filesScanned = 0;
   for (const file of files) {
-    const findings = privacyFindings(readFileSync(file));
+    let content;
+    try { content = readFileSync(file); }
+    catch (error) {
+      // The index still lists tracked files deleted in the working tree.
+      if (!requested.length && error.code === "ENOENT") continue;
+      throw error;
+    }
+    filesScanned++;
+    const findings = privacyFindings(content);
     if (findings.length) failures.push({ file: path.relative(process.cwd(), path.resolve(file)), findings });
   }
-  console.log(JSON.stringify({ filesScanned: files.length, failures }, null, 2));
+  console.log(JSON.stringify({ filesScanned, failures }, null, 2));
   if (failures.length) process.exitCode = 1;
 }

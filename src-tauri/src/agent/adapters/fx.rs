@@ -257,6 +257,11 @@ fn usage(_probe: &Probe) -> Result<Limits, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn streams_acp_thinking() {
+        super::super::acp::assert_thinking_chunk(&super::acp_config());
+    }
+
     use super::*;
     use crate::agent::adapters::acp::{ConfigOption, ModeOption, ModelCandidate, SelectChoice};
     use serde_json::json;

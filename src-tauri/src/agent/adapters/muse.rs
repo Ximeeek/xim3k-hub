@@ -69,9 +69,11 @@ struct ItemTrack {
     kind: String,
     status: String,
     text_buf: String,
+    reasoning_summaries: HashMap<usize, String>,
     emitted_len: usize,
     tool_started: bool,
     tool_finished: bool,
+    tool_output: String,
     tool_name: String,
     tool_input: Value,
 }
@@ -746,15 +748,52 @@ fn apply_item_delta(turn: &mut ActiveTurn, params: &Value) -> Vec<Event> {
     let Some(track) = turn.items.get_mut(item_id) else {
         return Vec::new();
     };
-    if track.status != "inProgress" || track.kind != "agentMessage" || field != "text" {
+    if track.status != "inProgress" {
+        return Vec::new();
+    }
+    if track.tool_started && !track.tool_finished && matches!(field, "output" | "visibleOutput") {
+        super::append_tool_output(&mut track.tool_output, delta);
+        return vec![Event::Tool {
+            tool_use_id: item_id.to_owned(),
+            name: track.tool_name.clone(),
+            input: track.tool_input.clone(),
+            state: ToolState::Started,
+            output: Some(track.tool_output.clone()),
+        }];
+    }
+    if track.kind == "reasoning" {
+        if let Some(index) = field
+            .strip_prefix("summary.")
+            .and_then(|i| i.parse::<usize>().ok())
+        {
+            track
+                .reasoning_summaries
+                .entry(index)
+                .or_default()
+                .push_str(delta);
+            return vec![item_text_event(
+                "reasoning",
+                &format!("{item_id}-summary-{index}"),
+                delta,
+            )];
+        }
+    }
+    if !matches!(track.kind.as_str(), "agentMessage" | "reasoning") || field != "text" {
         return Vec::new();
     }
     track.text_buf.push_str(delta);
     track.emitted_len = track.text_buf.len();
-    vec![Event::Text {
-        message_id: item_id.to_owned(),
-        delta: delta.to_owned(),
-    }]
+    vec![item_text_event(&track.kind, item_id, delta)]
+}
+
+fn item_text_event(kind: &str, id: &str, text: &str) -> Event {
+    let message_id = id.to_owned();
+    let delta = text.to_owned();
+    if kind == "reasoning" {
+        Event::Thinking { message_id, delta }
+    } else {
+        Event::Text { message_id, delta }
+    }
 }
 
 fn apply_item_event(turn: &mut ActiveTurn, item: &Value) -> Vec<Event> {
@@ -785,7 +824,26 @@ fn apply_item_event(turn: &mut ActiveTurn, item: &Value) -> Vec<Event> {
     track.kind = kind.to_owned();
     track.status = status.to_owned();
 
-    if kind == "agentMessage" {
+    if matches!(kind, "agentMessage" | "reasoning") {
+        if kind == "reasoning" && item["text"].as_str().is_none() {
+            if let Some(summary) = item["summary"].as_array() {
+                let mut events = Vec::new();
+                for (index, full) in summary.iter().enumerate() {
+                    let Some(full) = full.as_str() else { continue };
+                    let previous = track.reasoning_summaries.entry(index).or_default();
+                    let delta = full.strip_prefix(previous.as_str()).unwrap_or(full);
+                    if !delta.is_empty() {
+                        events.push(item_text_event(
+                            kind,
+                            &format!("{item_id}-summary-{index}"),
+                            delta,
+                        ));
+                        *previous = full.to_owned();
+                    }
+                }
+                return events;
+            }
+        }
         let full_text = item["text"].as_str().unwrap_or("");
         if full_text.len() > track.emitted_len
             && full_text.is_char_boundary(track.emitted_len)
@@ -796,18 +854,12 @@ fn apply_item_event(turn: &mut ActiveTurn, item: &Value) -> Vec<Event> {
             track.text_buf = full_text.to_owned();
             track.emitted_len = full_text.len();
             if !suffix.is_empty() {
-                return vec![Event::Text {
-                    message_id: item_id.to_owned(),
-                    delta: suffix.to_owned(),
-                }];
+                return vec![item_text_event(kind, item_id, suffix)];
             }
         } else if track.emitted_len == 0 && !full_text.is_empty() {
             track.text_buf = full_text.to_owned();
             track.emitted_len = full_text.len();
-            return vec![Event::Text {
-                message_id: item_id.to_owned(),
-                delta: full_text.to_owned(),
-            }];
+            return vec![item_text_event(kind, item_id, full_text)];
         }
         return Vec::new();
     }
@@ -827,17 +879,26 @@ fn apply_item_event(turn: &mut ActiveTurn, item: &Value) -> Vec<Event> {
         track.tool_input = json!({});
     }
 
+    let live_output = extract_tool_output(item);
+    let output = live_output
+        .as_deref()
+        .or_else(|| (!track.tool_output.is_empty()).then_some(track.tool_output.as_str()))
+        .map(super::tool_output_tail)
+        .map(str::to_owned);
     let mut events = Vec::new();
     match status {
         "inProgress" => {
-            if !track.tool_started {
+            if let Some(snapshot) = &live_output {
+                track.tool_output = super::tool_output_tail(snapshot).to_owned();
+            }
+            if !track.tool_started || live_output.is_some() {
                 track.tool_started = true;
                 events.push(Event::Tool {
                     tool_use_id: item_id.to_owned(),
                     name: track.tool_name.clone(),
                     input: track.tool_input.clone(),
                     state: ToolState::Started,
-                    output: None,
+                    output,
                 });
             }
         }
@@ -859,7 +920,7 @@ fn apply_item_event(turn: &mut ActiveTurn, item: &Value) -> Vec<Event> {
                     name: track.tool_name.clone(),
                     input: track.tool_input.clone(),
                     state: ToolState::Done,
-                    output: extract_tool_output(item),
+                    output,
                 });
             }
         }
@@ -881,7 +942,7 @@ fn apply_item_event(turn: &mut ActiveTurn, item: &Value) -> Vec<Event> {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
-                    .or_else(|| extract_tool_output(item));
+                    .or(output);
                 events.push(Event::Tool {
                     tool_use_id: item_id.to_owned(),
                     name: track.tool_name.clone(),
@@ -1140,6 +1201,36 @@ mod tests {
                 "item": { "itemId": "m1", "turnId": "t1", "kind": "agentMessage", "status": "inProgress", "revision": 1 }
             }),
         );
+        handle_notification(
+            &state,
+            "item/started",
+            &json!({
+                "turnId": "t1",
+                "item": { "itemId": "r1", "turnId": "t1", "kind": "reasoning", "status": "inProgress", "revision": 1 }
+            }),
+        );
+        let thinking = handle_notification(
+            &state,
+            "item/delta",
+            &json!({
+                "turnId": "t1", "itemId": "r1", "field": "text", "delta": "checking"
+            }),
+        );
+        assert!(
+            matches!(thinking.as_slice(), [Event::Thinking { message_id, delta }]
+            if message_id == "r1" && delta == "checking")
+        );
+        let summary = handle_notification(
+            &state,
+            "item/delta",
+            &json!({
+                "turnId": "t1", "itemId": "r1", "field": "summary.0", "delta": "summary"
+            }),
+        );
+        assert!(
+            matches!(summary.as_slice(), [Event::Thinking { message_id, delta }]
+            if message_id == "r1-summary-0" && delta == "summary")
+        );
         let d1 = handle_notification(
             &state,
             "item/delta",
@@ -1190,6 +1281,18 @@ mod tests {
             Event::Tool { tool_use_id, name, state: ToolState::Started, .. }
             if tool_use_id == "tc1" && name == "read_file"
         ));
+
+        let update = handle_notification(
+            &state,
+            "item/delta",
+            &json!({
+                "turnId": "t1", "itemId": "tc1", "field": "visibleOutput", "delta": "reading"
+            }),
+        );
+        assert!(
+            matches!(update.as_slice(), [Event::Tool { state: ToolState::Started, output: Some(out), .. }]
+            if out == "reading")
+        );
 
         let tool_end = handle_notification(
             &state,

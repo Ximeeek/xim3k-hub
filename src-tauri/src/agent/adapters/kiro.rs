@@ -194,6 +194,11 @@ pub(crate) fn parse_kiro_models(value: &Value) -> Vec<ModelInfo> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn streams_acp_thinking() {
+        super::super::acp::assert_thinking_chunk(&super::acp_config());
+    }
+
     use super::*;
     use serde_json::json;
 

@@ -442,9 +442,17 @@ export default function App() {
     setQuery("");
     sidebar.closeOnMobile();
   };
+  // The desktop app opens the agent in its own window; the web preview keeps the in-page view.
+  const openAgent = () => {
+    if (!native) {
+      navigate("agent");
+      return;
+    }
+    invoke("open_agent_window").catch((error) => notify(errorText(error), true));
+  };
   const openNewChat = () => {
     setNewChatSignal((n) => n + 1);
-    navigate("agent");
+    openAgent();
   };
   const operate = async (action: McpAction, id: string) => {
     if (!native) {
@@ -707,7 +715,7 @@ export default function App() {
                 label="Agent"
                 active={false}
                 showLabels={sidebar.showLabels}
-                onClick={() => navigate("agent")}
+                onClick={openAgent}
               />
             </nav>
             <div className="lc-library-section">

@@ -33,7 +33,8 @@ fn state_persists_and_corruption_is_quarantined() {
         .unwrap();
     let reloaded = Agent::new(dir.path()).view();
     assert_eq!(reloaded.projects[0].project.name, "p");
-    assert_eq!(reloaded.projects[0].sessions[0].title, "hello");
+    assert_eq!(reloaded.projects[0].sessions[0].title, "Orchestrator");
+    assert_eq!(reloaded.projects[0].sessions[1].title, "hello");
     assert_eq!(reloaded.providers[0].id, provider);
 
     fs::write(dir.path().join("agent/state.json"), b"{ not json").unwrap();
@@ -212,6 +213,12 @@ fn finished_runs_feed_totals_and_limit_events_feed_windows() {
         let found = all.iter().rfind(|(n, _)| n == name).cloned();
         found.map(|(_, payload)| payload).unwrap()
     };
+    let start = |sid: &str| {
+        agent.with(|state| {
+            lock(&agent.0.usage).start(state.session(sid).unwrap(), "claude", None, "test");
+        })
+    };
+    start(&sid);
     event(
         &agent,
         &sid,
@@ -236,11 +243,33 @@ fn finished_runs_feed_totals_and_limit_events_feed_windows() {
     assert!(lock(&seen)
         .iter()
         .all(|(n, p)| n != "agent-event" || p["event"]["kind"] != "usage"));
-    // A run without token details (Gemini) still counts.
-    event(&agent, &sid, json!({"kind": "done"}));
+    let child = agent
+        .with(|state| state.create_child(&sid, &provider, "Child"))
+        .unwrap();
+    start(&child.id);
+    event(
+        &agent,
+        &child.id,
+        json!({"kind":"text","messageId":"m","delta":"12345678"}),
+    );
+    let meter = |agent: &Agent| {
+        serde_json::to_value(
+            lock(&agent.0.usage).meter(&sid, [sid.as_str(), child.id.as_str()].into_iter()),
+        )
+        .unwrap()
+    };
+    let live = meter(&agent);
+    assert_eq!(live["chat"].as_array().unwrap().len(), 1);
+    assert_eq!(live["project"][1]["totals"]["outputTokens"], 2);
+    assert_eq!(live["project"][1]["totals"]["estimatedTokens"], true);
+    assert_eq!(live["active"], true);
+    event(&agent, &child.id, json!({"kind": "done"}));
+    event(&agent, &child.id, json!({"kind": "done"}));
+    assert_eq!(meter(&agent)["project"][1]["totals"]["runs"], 1);
     assert_eq!(usage("agent-usage")["totals"]["runs"], 2);
     // Totals survive a restart.
     let restarted = Agent::new(dir.path());
+    assert_eq!(meter(&restarted)["project"], meter(&agent)["project"]);
     let rows = restarted.usage(Some(&provider));
     let totals = rows.map(|r| serde_json::to_value(&r[0]).unwrap()["totals"].clone());
     assert_eq!(totals.as_ref().map(|t| t["runs"].clone()), Ok(json!(2)));
@@ -717,7 +746,9 @@ fn delegate_resolution_and_parent_delete() {
     let transcript = dir.path().join(format!("agent/sessions/{}.json", child.id));
     assert!(transcript.is_file());
     agent.delete_session(&parent).unwrap();
-    assert!(agent.view().projects[0].sessions.is_empty());
+    let view = agent.view();
+    assert_eq!(view.projects[0].sessions.len(), 1);
+    assert!(view.projects[0].sessions[0].orchestrator);
     assert!(!transcript.exists());
 }
 
@@ -1101,4 +1132,40 @@ fn provider_switch_hands_off_history_once_and_keeps_chat_across_restart() {
     assert!(!history
         .iter()
         .any(|m| m.text.contains("Earlier conversation")));
+}
+
+#[test]
+fn cumulative_token_events_are_replaced_within_a_turn_and_counted_once() {
+    let (dir, agent) = agent();
+    let sid = session_in(&dir, &agent);
+    agent.with(|state| {
+        lock(&agent.0.usage).start(state.session(&sid).unwrap(), "claude", None, "test");
+    });
+    for (input, output) in [(100, 10), (250, 30)] {
+        event(
+            &agent,
+            &sid,
+            json!({"kind": "tokens", "usage": {"inputTokens": input, "outputTokens": output}}),
+        );
+    }
+    let totals = |agent: &Agent| {
+        let meter = lock(&agent.0.usage).meter(&sid, [sid.as_str()].into_iter());
+        serde_json::to_value(meter).unwrap()["chat"][0]["totals"].clone()
+    };
+    let live = totals(&agent);
+    assert_eq!(
+        (live["inputTokens"].as_u64(), live["outputTokens"].as_u64()),
+        (Some(250), Some(30))
+    );
+    event(
+        &agent,
+        &sid,
+        json!({"kind": "done", "durationMs": 1, "usage": {"inputTokens": 250, "outputTokens": 30}}),
+    );
+    let done = totals(&agent);
+    assert_eq!(
+        (done["inputTokens"].as_u64(), done["outputTokens"].as_u64()),
+        (Some(250), Some(30))
+    );
+    assert_eq!(done["runs"], 1);
 }

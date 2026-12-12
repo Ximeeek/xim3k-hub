@@ -794,8 +794,14 @@ fn execute_turn(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if config.last_requested_model.as_deref() != Some(wanted_model)
-            && config.model.as_deref() != Some(wanted_model)
+        let variants = if config.thought_config_id.is_none() {
+            level_variant_ids(wanted_model, turn.effort)
+        } else {
+            Vec::new()
+        };
+        let target = variants.first().map_or(wanted_model, String::as_str);
+        if config.last_requested_model.as_deref() != Some(target)
+            && config.model.as_deref() != Some(target)
         {
             let reported = if let Some(model_cfg_id) = config.model_config_id.clone() {
                 let res = rpc_call_unlocked(
@@ -813,23 +819,35 @@ fn execute_turn(
                 apply_config_refresh(config, updated);
                 next_model.unwrap_or_else(|| wanted_model.to_owned())
             } else {
-                rpc_call_unlocked(
-                    rpc,
-                    "session/set_model",
-                    json!({
-                        "sessionId": session_id,
-                        "modelId": wanted_model,
-                    }),
-                    STARTUP_TIMEOUT,
-                )?;
-                wanted_model.to_owned()
+                let mut result = Err(String::new());
+                for id in variants.iter().map(String::as_str).chain([wanted_model]) {
+                    result = rpc_call_unlocked(
+                        rpc,
+                        "session/set_model",
+                        json!({
+                            "sessionId": session_id,
+                            "modelId": id,
+                        }),
+                        STARTUP_TIMEOUT,
+                    )
+                    .map(|_| id.to_owned());
+                    if result.is_ok() {
+                        break;
+                    }
+                }
+                result?
             };
-            config.last_requested_model = Some(wanted_model.to_owned());
+            config.last_requested_model = Some(target.to_owned());
             if config.model.as_deref() != Some(reported.as_str()) {
                 config.model = Some(reported.clone());
                 lock(state).emit(Event::Session {
                     provider_session_id: session_id.to_owned(),
-                    model: Some(reported),
+                    // Report the collapsed id the user picked, not the per-level variant.
+                    model: Some(if variants.is_empty() {
+                        reported
+                    } else {
+                        wanted_model.to_owned()
+                    }),
                 });
             }
         }
@@ -1111,6 +1129,21 @@ fn handle_session_update(state: &Mutex<SharedState>, params: &Value) {
     };
     let mut st = lock(state);
     match kind {
+        "agent_thought_chunk" => {
+            if upd["content"]["type"].as_str() == Some("text") {
+                if let Some(delta) = upd["content"]["text"].as_str().filter(|s| !s.is_empty()) {
+                    let message_id = upd["messageId"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("a-thinking-{}", st.turn_seq));
+                    st.emit(Event::Thinking {
+                        message_id,
+                        delta: delta.to_owned(),
+                    });
+                }
+            }
+        }
         "agent_message_chunk" => {
             if upd["content"]["type"].as_str() == Some("text") {
                 if let Some(text) = upd["content"]["text"].as_str() {
@@ -1167,7 +1200,12 @@ fn handle_session_update(state: &Mutex<SharedState>, params: &Value) {
                         name: entry.name.clone(),
                         input: entry.input.clone(),
                         state: ToolState::Started,
-                        output: None,
+                        output: if matches!(status_str, Some("completed" | "failed" | "cancelled"))
+                        {
+                            None
+                        } else {
+                            output.clone()
+                        },
                     });
                 }
                 match status_str {
@@ -1191,6 +1229,15 @@ fn handle_session_update(state: &Mutex<SharedState>, params: &Value) {
                             output: Some(output.unwrap_or_else(|| "Tool failed".into())),
                         });
                     }
+                    _ if to_emit.is_empty() && !entry.finished && output.is_some() => {
+                        to_emit.push(Event::Tool {
+                            tool_use_id: tool_id.to_owned(),
+                            name: entry.name.clone(),
+                            input: entry.input.clone(),
+                            state: ToolState::Started,
+                            output,
+                        });
+                    }
                     _ => {}
                 }
             }
@@ -1199,8 +1246,18 @@ fn handle_session_update(state: &Mutex<SharedState>, params: &Value) {
             }
         }
         "usage_update" => {
-            if let Some(amount) = upd["cost"]["amount"].as_f64().filter(|c| *c >= 0.0) {
-                st.last_cost_usd = Some(amount);
+            let cost = (upd["cost"]["currency"].as_str() == Some("USD"))
+                .then(|| upd["cost"]["amount"].as_f64())
+                .flatten()
+                .filter(|c| *c >= 0.0);
+            let mut usage =
+                parse_turn_token_usage(upd.get("usage").unwrap_or(upd)).unwrap_or_default();
+            usage.cost_usd = usage.cost_usd.or(cost);
+            if usage.cost_usd.is_some() {
+                st.last_cost_usd = usage.cost_usd;
+            }
+            if usage.has_tokens() || usage.cost_usd.is_some() {
+                st.emit(Event::Tokens { usage });
             }
         }
         "config_option_update" => {
@@ -1305,8 +1362,8 @@ fn extract_tool_output(upd: &Value) -> Option<String> {
                     }
                 }
                 Some("diff") => {
-                    if let Some(path) = entry["path"].as_str() {
-                        parts.push(format!("diff {path}"));
+                    if let Some(diff) = super::acp_diff_text(entry) {
+                        parts.push(diff);
                     }
                 }
                 _ => {}
@@ -1439,11 +1496,11 @@ fn models(probe: &Probe) -> Result<Vec<ModelInfo>, String> {
     let env = build_env(&probe.env);
     if let Ok(list) = probe_models_via_acp(&probe.cli, &env) {
         if !list.is_empty() {
-            return Ok(list);
+            return Ok(collapse_level_variants(list));
         }
     }
     let (stdout, stderr) = run_oneshot(&probe.cli, &["models"], &env, PROBE_TIMEOUT)?;
-    let list = parse_models_tsv(&stdout);
+    let list = collapse_level_variants(parse_models_tsv(&stdout));
     if list.is_empty() {
         let msg = stderr.trim();
         return Err(if msg.is_empty() {
@@ -1572,6 +1629,100 @@ fn parse_models_from_session_setup(setup: &Value) -> Vec<ModelInfo> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// Thinking levels of each collapsed model, filled by `collapse_level_variants`.
+static LEVEL_VARIANTS: Mutex<Vec<(String, Vec<String>)>> = Mutex::new(Vec::new());
+
+fn split_level(id: &str) -> Option<(&str, &'static str)> {
+    LEVELS.iter().find_map(|level| {
+        let base = id.strip_suffix(level)?.strip_suffix('-')?;
+        Some((base, *level))
+    })
+}
+
+/// `agy` lists one model per thinking level (`gemini-4-hydrogen-high`, `-low`, ...).
+/// Show them as a single model with selectable thinking levels instead.
+fn collapse_level_variants(list: Vec<ModelInfo>) -> Vec<ModelInfo> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for model in list.iter().filter(|m| !m.supports_effort) {
+        if let Some((base, _)) = split_level(&model.id) {
+            *counts.entry(base).or_default() += 1;
+        }
+    }
+    let grouped: HashSet<String> = counts
+        .into_iter()
+        .filter(|(_, n)| *n > 1)
+        .map(|(base, _)| base.to_owned())
+        .collect();
+    if grouped.is_empty() {
+        return list;
+    }
+    let mut out: Vec<ModelInfo> = Vec::with_capacity(list.len());
+    let mut found: Vec<(String, Vec<String>)> = Vec::new();
+    for model in list {
+        let Some((base, level)) = split_level(&model.id)
+            .filter(|(base, _)| !model.supports_effort && grouped.contains(*base))
+        else {
+            out.push(model);
+            continue;
+        };
+        if let Some((_, levels)) = found.iter_mut().find(|(b, _)| b == base) {
+            levels.push(level.to_owned());
+            continue;
+        }
+        let name = model
+            .name
+            .strip_suffix(')')
+            .and_then(|n| n.rsplit_once(" ("))
+            .map_or(model.name.as_str(), |(n, _)| n)
+            .to_owned();
+        found.push((base.to_owned(), vec![level.to_owned()]));
+        out.push(ModelInfo {
+            id: base.to_owned(),
+            name,
+            description: model.description,
+            supports_effort: true,
+            effort_levels: Vec::new(),
+        });
+    }
+    for (base, levels) in &mut found {
+        levels.sort_by_key(|l| LEVELS.iter().position(|x| x == l));
+        if let Some(model) = out.iter_mut().find(|m| m.id == *base) {
+            model.effort_levels = levels.clone();
+        }
+    }
+    *LEVEL_VARIANTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = found;
+    out
+}
+
+/// Concrete model ids to try for a collapsed model, best match first.
+fn level_variant_ids(base: &str, effort: Option<Effort>) -> Vec<String> {
+    if split_level(base).is_some() {
+        return Vec::new();
+    }
+    let wish: &[&str] = match effort {
+        Some(Effort::Low) => &["low"],
+        Some(Effort::Medium) => &["medium", "low"],
+        Some(Effort::High) | None => &["high", "medium", "low"],
+        Some(Effort::Xhigh) => &["xhigh", "high", "medium", "low"],
+        Some(Effort::Max) => &["max", "xhigh", "high", "medium", "low"],
+    };
+    let variants = LEVEL_VARIANTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let known = variants
+        .iter()
+        .find(|(b, _)| b == base)
+        .map(|(_, levels)| levels);
+    wish.iter()
+        .filter(|level| known.is_none_or(|k| k.iter().any(|l| l == *level)))
+        .map(|level| format!("{base}-{level}"))
+        .collect()
 }
 
 fn parse_models_tsv(stdout: &str) -> Vec<ModelInfo> {
@@ -1962,6 +2113,31 @@ mod tests {
     }
 
     #[test]
+    fn collapses_thinking_level_variants_into_one_model() {
+        let out = "gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\ngemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\nsolo-high\tSolo\n";
+        let models = collapse_level_variants(parse_models_tsv(out));
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "gemini-4-hydrogen");
+        assert_eq!(models[0].name, "Gemini 4 Hydrogen");
+        assert!(models[0].supports_effort);
+        assert_eq!(
+            models[0].effort_levels,
+            ["low", "medium", "high", "xhigh"].map(String::from)
+        );
+        assert_eq!(models[1].id, "solo-high");
+        assert_eq!(
+            level_variant_ids("gemini-4-hydrogen", Some(Effort::Max)),
+            [
+                "gemini-4-hydrogen-xhigh",
+                "gemini-4-hydrogen-high",
+                "gemini-4-hydrogen-medium",
+                "gemini-4-hydrogen-low"
+            ]
+        );
+        assert!(level_variant_ids("solo-high", None).is_empty());
+    }
+
+    #[test]
     fn parses_models_tsv_fallback() {
         let out = "Fetching available models...\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n";
         let models = parse_models_tsv(out);
@@ -1987,7 +2163,6 @@ mod tests {
             tools: HashMap::new(),
         }));
 
-        // Thought chunk should not become Event::Text.
         handle_session_update(
             &state,
             &json!({ "update": { "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "thinking..." } } }),
@@ -2016,7 +2191,10 @@ mod tests {
                     "sessionUpdate": "tool_call_update",
                     "toolCallId": "tc-1",
                     "status": "completed",
-                    "content": [{ "type": "content", "content": { "type": "text", "text": "ok" } }]
+                    "content": [
+                        { "type": "content", "content": { "type": "text", "text": "ok" } },
+                        { "type": "diff", "path": "src/main.rs", "oldText": "old", "newText": "new" }
+                    ]
                 }
             }),
         );
@@ -2026,7 +2204,10 @@ mod tests {
         );
 
         let events = log.lock().unwrap();
-        assert_eq!(events.len(), 3);
+        assert_eq!(events.len(), 5);
+        assert!(matches!(&events[0], Event::Thinking { message_id, delta }
+            if message_id == "a-thinking-1" && delta == "thinking..."));
+        let events = &events[1..];
         match &events[0] {
             Event::Text { message_id, delta } => {
                 assert_eq!(message_id, "a1-0");
@@ -2056,10 +2237,12 @@ mod tests {
             } => {
                 assert_eq!(tool_use_id, "tc-1");
                 assert_eq!(*state, ToolState::Done);
-                assert_eq!(output.as_deref(), Some("ok"));
+                assert_eq!(output.as_deref(), Some("ok\ndiff src/main.rs\n-old\n+new"));
             }
             _ => panic!("expected tool done event"),
         }
+        assert!(matches!(&events[3], Event::Tokens { usage }
+            if !usage.has_tokens() && usage.cost_usd == Some(0.02)));
         assert_eq!(lock(&state).last_cost_usd, Some(0.02));
     }
 

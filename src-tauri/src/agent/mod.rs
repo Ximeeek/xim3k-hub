@@ -5,9 +5,13 @@ pub(crate) mod checkpoints;
 mod delegations;
 pub mod jsonrpc;
 pub mod mcp;
+pub(crate) mod orchestrator;
+pub(crate) mod pricing;
 pub mod process;
 mod providers;
+pub(crate) mod skill_suggest;
 mod turns;
+mod vaults;
 
 use crate::{
     git, io,
@@ -78,6 +82,8 @@ pub struct Project {
     name: String,
     path: String,
     created_at: u64,
+    #[serde(default)]
+    settings: orchestrator::ProjectSettings,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -106,6 +112,8 @@ pub enum Mode {
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     id: String,
+    #[serde(default)]
+    orchestrator: bool,
     project_id: String,
     provider_instance_id: String,
     title: String,
@@ -129,6 +137,17 @@ pub struct Session {
     parent_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pending: VecDeque<PendingTurn>,
+}
+impl Session {
+    pub(crate) fn id(&self) -> &str {
+        &self.id
+    }
+    pub(crate) fn title(&self) -> &str {
+        &self.title
+    }
+    pub(crate) fn provider_id(&self) -> &str {
+        &self.provider_instance_id
+    }
 }
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -209,6 +228,7 @@ pub struct StateView {
 #[derive(Serialize)]
 pub struct SessionView {
     session: Session,
+    orchestrator: bool,
     messages: Vec<Message>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -230,6 +250,10 @@ pub struct ProviderStatus {
     installed: bool,
     version: Option<String>,
     error: Option<String>,
+    /// Newest published CLI version, when the provider has a public feed and it was reachable.
+    latest: Option<String>,
+    /// The installed CLI is older than `latest`.
+    outdated: bool,
 }
 
 fn now_ms() -> u64 {
@@ -443,6 +467,7 @@ impl State {
             state.dirty_data = true;
         }
         state.recover();
+        state.ensure_orchestrators();
         state
     }
     fn recover(&mut self) {
@@ -508,6 +533,7 @@ impl State {
                 changed = true;
             }
         }
+        changed |= self.ensure_orchestrators();
         self.dirty_data |= changed;
         changed
     }
@@ -538,7 +564,7 @@ impl State {
                 .filter(|s| s.project_id == project.id)
                 .cloned()
                 .collect();
-            sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+            sessions.sort_by_key(|s| (!s.orchestrator, std::cmp::Reverse(s.updated_at)));
             ProjectView {
                 project: project.clone(),
                 sessions,
@@ -598,8 +624,10 @@ impl State {
             name: clean(name.unwrap_or(&folder), "Project name")?,
             path: text,
             created_at: now_ms(),
+            settings: orchestrator::ProjectSettings::default(),
         };
         self.data.projects.push(project.clone());
+        self.ensure_orchestrator(self.data.projects.len() - 1);
         self.dirty_data = true;
         Ok(project)
     }
@@ -642,6 +670,7 @@ impl State {
         let now = now_ms();
         let session = Session {
             id: Uuid::new_v4().to_string(),
+            orchestrator: false,
             project_id: project_id.into(),
             provider_instance_id: provider_id.into(),
             title: title.map_or(Ok(DEFAULT_TITLE.into()), |t| clean(t, "Title"))?,
@@ -663,13 +692,18 @@ impl State {
     }
     fn rename_session(&mut self, id: &str, title: &str) -> Result<(), String> {
         let i = find(&self.data.sessions, id, |s| &s.id, "session")?;
+        if self.data.sessions[i].orchestrator {
+            return Err("The orchestrator cannot be renamed.".into());
+        }
         self.data.sessions[i].title = clean(title, "Title")?;
         self.dirty_data = true;
         Ok(())
     }
     /// Removes the session and its sub-agent sessions; returns everything removed.
     fn delete_session(&mut self, id: &str) -> Result<Vec<Session>, String> {
-        find(&self.data.sessions, id, |s| &s.id, "session")?;
+        if self.session(id)?.orchestrator {
+            return Err("The orchestrator cannot be deleted.".into());
+        }
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.data.sessions)
             .into_iter()
             .partition(|s| s.id == id || s.parent_session_id.as_deref() == Some(id));
@@ -748,6 +782,7 @@ impl State {
             created_at: now_ms(),
         };
         self.data.providers.push(provider.clone());
+        self.ensure_orchestrators();
         self.dirty_data = true;
         Ok(provider)
     }
@@ -763,6 +798,14 @@ impl State {
             .any(|s| s.provider_instance_id == id)
         {
             return Err("This instance is used by existing chats.".into());
+        }
+        if self
+            .data
+            .projects
+            .iter()
+            .any(|project| project.settings.uses_provider(id))
+        {
+            return Err("This instance is configured in project settings.".into());
         }
         let provider = self.data.providers.remove(i);
         if let Some(dir) = provider.profile_dir {
@@ -873,6 +916,7 @@ type TestOpen =
 
 struct Inner {
     state: Mutex<State>,
+    skill_jobs: Mutex<skill_suggest::Jobs>,
     checkpoint_io: Mutex<()>,
     deleg: Mutex<Delegations>,
     task_changed: Condvar,
@@ -897,6 +941,7 @@ impl Agent {
         let usage = usage::Usage::load(&state.dir());
         Agent(Arc::new(Inner {
             state: Mutex::new(state),
+            skill_jobs: Mutex::default(),
             checkpoint_io: Mutex::new(()),
             deleg: Mutex::new(Delegations::default()),
             task_changed: Condvar::new(),
@@ -915,6 +960,10 @@ impl Agent {
     pub fn configure(&self, emitter: impl Fn(&str, Value) + Send + Sync + 'static) {
         let _ = self.0.emitter.set(Box::new(emitter));
         self.start_mcp();
+        if !cfg!(test) {
+            let agent = self.clone();
+            std::thread::spawn(move || pricing::refresh_rate(&agent.0.usage));
+        }
     }
     fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         f(&mut lock(&self.0.state))
@@ -1005,6 +1054,7 @@ impl Agent {
         self.with(|s| {
             let session = s.session(id)?.clone();
             Ok(SessionView {
+                orchestrator: session.orchestrator,
                 session,
                 messages: s.transcript(id).clone(),
             })
@@ -1201,6 +1251,26 @@ pub async fn agent_usage(
     let agent = agent.inner().clone();
     run(move || agent.usage(provider_id.as_deref())).await
 }
+#[tauri::command(rename_all = "camelCase")]
+pub async fn agent_meter(
+    session_id: String,
+    agent: tauri::State<'_, Agent>,
+) -> Result<usage::Meter, String> {
+    let agent = agent.inner().clone();
+    run(move || {
+        agent.with(|state| {
+            let session = state.session(&session_id)?;
+            let sessions = state
+                .data
+                .sessions
+                .iter()
+                .filter(|item| item.project_id == session.project_id);
+            Ok(lock(&agent.0.usage).meter(&session_id, sessions.map(|item| item.id.as_str())))
+        })
+    })
+    .await
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn agent_git_status(
     project_id: String,

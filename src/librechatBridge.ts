@@ -1,3 +1,4 @@
+import { createXim3kApi, type Xim3kActions } from "./librechatXim3kApi";
 import type {
   AgentMessage,
   AgentProject,
@@ -26,7 +27,7 @@ import {
 import type { AgentStore } from "./agentStore";
 
 export interface LibreChatBridge {
-  request(request: Request): Promise<Response>;
+  request(request: Request, actions?: Xim3kActions): Promise<Response>;
   forgetGeneration(sessionId: string): void;
   dispose(): void;
 }
@@ -108,7 +109,7 @@ type ActiveStream = {
   parentMessageId: string;
   startIndex: number;
   endpoint: string;
-  model: string | null;
+  model: string;
   active: boolean;
   aborted: boolean;
   terminalStatus?: "complete" | "error" | "aborted";
@@ -194,6 +195,12 @@ function sanitizeFileName(raw: string): string {
   return clean || "file";
 }
 
+const declaresEfforts = (kind: ProviderKind | undefined) => kind !== "claude" && kind !== "codex";
+
+/** LibreChat's OpenAI settings carry the thinking-level slider the per-model `modelReasoningEfforts`
+ *  below fill in; the icon still follows `providerId`, which keeps the provider's own kind. */
+const endpointTypeOf = (kind: ProviderKind | undefined) => declaresEfforts(kind) ? "openAI" : kindToEndpoint(kind);
+
 function kindToEndpoint(kind: ProviderKind | undefined): "anthropic" | "openAI" | "google" {
   if (kind === "codex") return "openAI";
   if (kind === "gemini") return "google";
@@ -227,6 +234,60 @@ function resolveProvider(
     providers.find((p) => p.id === hint) ??
     providers.find((p) => kindToEndpoint(p.kind) === hint || p.kind === hint)
   );
+}
+
+type ModelMapping = {
+  displayModels: string[];
+  defaultDisplay: string;
+  effortsByDisplay: Record<string, string[]>;
+  toDisplay: (backendModel: string | null | undefined) => string;
+  fromDisplay: (displayModel: string) => string | null;
+};
+
+function buildModelMapping(modelsState: ModelsState | undefined): ModelMapping {
+  const choices = modelChoices(modelsState?.models ?? []);
+  const counts = new Map<string, number>();
+  for (const choice of choices) {
+    const base = choice.name.trim() || choice.id || "Default model";
+    counts.set(base, (counts.get(base) ?? 0) + 1);
+  }
+  const used = new Set<string>();
+  const displayModels: string[] = [];
+  const idToDisplay = new Map<string, string>();
+  const displayToId = new Map<string, string | null>();
+  const effortsByDisplay: Record<string, string[]> = {};
+
+  for (const choice of choices) {
+    const base = choice.name.trim() || choice.id || "Default model";
+    let display = (counts.get(base) ?? 0) > 1 ? `${base} (${choice.id ?? "default"})` : base;
+    if (used.has(display)) {
+      let n = 2;
+      while (used.has(`${display} #${n}`)) n += 1;
+      display = `${display} #${n}`;
+    }
+    used.add(display);
+    displayModels.push(display);
+    if (choice.id) idToDisplay.set(choice.id, display);
+    displayToId.set(display, choice.id);
+    effortsByDisplay[display] = choice.efforts;
+  }
+
+  const defaultDisplay = displayModels[0] ?? "Default model";
+  return {
+    displayModels,
+    defaultDisplay,
+    effortsByDisplay,
+    toDisplay: (backendModel) => {
+      if (!backendModel || backendModel === "default") return defaultDisplay;
+      return idToDisplay.get(backendModel) ?? backendModel;
+    },
+    fromDisplay: (displayModel) => {
+      if (!displayModel || displayModel === "default") return null;
+      if (displayToId.has(displayModel)) return displayToId.get(displayModel) ?? null;
+      if (displayModel === "Default model") return null;
+      return displayModel;
+    },
+  };
 }
 
 function serializeInput(input: unknown): string {
@@ -344,19 +405,25 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     };
   };
 
-  const toConversation = (session: AgentSession, project: AgentProject, providers: readonly AgentProvider[]) => {
+  const toConversation = (
+    session: AgentSession,
+    project: AgentProject,
+    providers: readonly AgentProvider[],
+    modelsByProvider: Readonly<Record<string, ModelsState | undefined>>,
+  ) => {
     const { idToEndpoint } = buildProviderEndpointMap(providers);
     const provider = providers.find((p) => p.id === session.providerInstanceId);
-    const endpointType = kindToEndpoint(provider?.kind);
+    const endpointType = endpointTypeOf(provider?.kind);
+    const modelMap = buildModelMapping(modelsByProvider[session.providerInstanceId]);
     return {
       conversationId: session.id,
       title: session.title || "New Chat",
       titleSetByUser: true,
       endpoint: idToEndpoint.get(session.providerInstanceId) ?? endpointType,
       endpointType,
-      model: session.model ?? "default",
-      ...(session.effort && endpointType === "anthropic" ? { effort: session.effort } : {}),
-      ...(session.effort && endpointType === "openAI" ? { reasoning_effort: session.effort } : {}),
+      model: modelMap.toDisplay(session.model),
+      ...(session.effort && !declaresEfforts(provider?.kind) && endpointType === "anthropic" ? { effort: session.effort } : {}),
+      ...(session.effort && (endpointType === "openAI" || declaresEfforts(provider?.kind)) ? { reasoning_effort: session.effort } : {}),
       chatProjectId: ensureProjectHex(project.id),
       user: LOCAL_USER_ID,
       isArchived: false,
@@ -366,8 +433,13 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     };
   };
 
-  const toMinimalConversation = (session: AgentSession, project: AgentProject, providers: readonly AgentProvider[]) => ({
-    ...toConversation(session, project, providers),
+  const toMinimalConversation = (
+    session: AgentSession,
+    project: AgentProject,
+    providers: readonly AgentProvider[],
+    modelsByProvider: Readonly<Record<string, ModelsState | undefined>>,
+  ) => ({
+    ...toConversation(session, project, providers, modelsByProvider),
   });
 
   const buildEndpointsPayload = () => {
@@ -377,25 +449,23 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     snap.state.providers.forEach((provider, order) => {
       const key = idToEndpoint.get(provider.id);
       if (!key) return;
-      const modelLabels: Record<string, string> = {};
-      for (const choice of modelChoices(snap.models[provider.id]?.models ?? [])) {
-        modelLabels[choice.id ?? "default"] = choice.name;
-      }
+      const modelReasoningEfforts = declaresEfforts(provider.kind)
+        ? Object.fromEntries(
+            Object.entries(buildModelMapping(snap.models[provider.id]).effortsByDisplay).filter(([, levels]) => levels.length),
+          )
+        : {};
       result[key] = {
         order,
-        type: kindToEndpoint(provider.kind),
+        ...(Object.keys(modelReasoningEfforts).length ? { modelReasoningEfforts } : {}),
+        type: endpointTypeOf(provider.kind),
         providerId: kindToEndpoint(provider.kind),
         modelDisplayLabel: provider.label,
-        modelLabels,
         userProvide: false,
         userProvideURL: false,
       };
     });
     return result;
   };
-
-  const getModelsForProvider = (modelsState: ModelsState | undefined): string[] =>
-    modelChoices(modelsState?.models ?? []).map((c) => c.id ?? "default");
 
   const convertTranscriptMessages = (sessionId: string, rawMessages: readonly AgentMessage[]) => {
     const snap = store.getSnapshot();
@@ -404,6 +474,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     const provider = providers.find((p) => p.id === session?.providerInstanceId);
     const { idToEndpoint } = buildProviderEndpointMap(providers);
     const endpoint = (session && idToEndpoint.get(session.providerInstanceId)) ?? kindToEndpoint(provider?.kind);
+    const modelMap = buildModelMapping(session ? snap.models[session.providerInstanceId] : undefined);
+    const displayModel = modelMap.toDisplay(session?.model);
     const allSessions = snap.state.projects.flatMap((p) => p.sessions);
     const byId = new Map(allSessions.map((s) => [s.id, s]));
 
@@ -426,7 +498,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         isCreatedByUser: false,
         sender: provider?.label || providerName(provider?.kind ?? "claude"),
         endpoint: pendingHasSubagent ? "agents" : endpoint,
-        model: session?.model ?? "default",
+        model: displayModel,
         text: pendingTexts.join("\n\n"),
         content: pendingAssistantParts,
         unfinished: false,
@@ -454,7 +526,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           isCreatedByUser: true,
           sender: "User",
           endpoint,
-          model: session?.model ?? "default",
+          model: displayModel,
           text: m.text,
           content: [{ type: "text", text: m.text }],
           ...(m.attachments?.length && {
@@ -969,7 +1041,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         isCreatedByUser: false,
         sender: "Assistant",
         endpoint: stream.endpoint,
-        model: stream.model ?? "default",
+        model: stream.model,
         text: fatalErrorText ?? "",
         content: fatalErrorText ? [{ type: "error", error: fatalErrorText }] : [{ type: "text", text: "" }],
         error: terminalStatus === "error",
@@ -979,12 +1051,12 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     const project = projectOf(snap.state, stream.sessionId);
     const conversation =
       session && project
-        ? toConversation(session, project, snap.state.providers)
+        ? toConversation(session, project, snap.state.providers, snap.models)
         : {
             conversationId: stream.conversationId,
             title: session?.title || "New Chat",
             endpoint: stream.endpoint,
-            model: stream.model ?? "default",
+            model: stream.model,
             createdAt: BOOT_ISO,
             updatedAt: new Date().toISOString(),
           };
@@ -1062,6 +1134,11 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       return apiError("No matching AI provider account is configured.", 400);
     }
 
+    if (!snapBefore.models[provider.id] || snapBefore.models[provider.id]?.error) {
+      await store.loadModels(provider.id);
+    }
+
+    const existedBefore = Boolean(session);
     if (!session) {
       const project =
         resolveProject(typeof body.chatProjectId === "string" ? body.chatProjectId : null) ??
@@ -1095,9 +1172,25 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
 
     const { idToEndpoint } = buildProviderEndpointMap(currentSnap.state.providers);
     const resolvedEndpoint = idToEndpoint.get(provider.id) ?? kindToEndpoint(provider.kind);
+    const modelMap = buildModelMapping(currentSnap.models[provider.id]);
     const rawModel = typeof body.model === "string" ? body.model : undefined;
-    const switchingProvider = provider.id !== session.providerInstanceId;
-    const modelToSend = rawModel === undefined ? (switchingProvider ? null : undefined) : rawModel === "default" ? null : rawModel;
+    const switchingProvider = existedBefore && provider.id !== session.providerInstanceId;
+    const sessionHasDefaultModel = session.model == null || session.model === "default";
+    let modelToSend: string | null | undefined;
+    if (rawModel === undefined) {
+      modelToSend = switchingProvider ? null : undefined;
+    } else if (
+      existedBefore &&
+      !switchingProvider &&
+      sessionHasDefaultModel &&
+      rawModel === modelMap.defaultDisplay
+    ) {
+      modelToSend = undefined;
+    } else {
+      modelToSend = modelMap.fromDisplay(rawModel);
+    }
+    const resolvedBackendModel = modelToSend === undefined ? (session.model ?? null) : modelToSend;
+    const displayModel = modelMap.toDisplay(resolvedBackendModel);
     const rawEffort =
       (typeof body.effort === "string" && body.effort) ||
       (typeof body.reasoning_effort === "string" && body.reasoning_effort) ||
@@ -1123,7 +1216,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       parentMessageId,
       startIndex,
       endpoint: resolvedEndpoint,
-      model: modelToSend === undefined ? (session.model ?? null) : modelToSend,
+      model: displayModel,
       active: true,
       aborted: false,
       frames: [],
@@ -1145,7 +1238,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       isCreatedByUser: true,
       sender: "User",
       endpoint: resolvedEndpoint,
-      model: stream.model ?? "default",
+      model: displayModel,
       text: rawText,
       content: [{ type: "text", text: rawText }],
       createdAt: new Date(generationCreatedAt).toISOString(),
@@ -1360,7 +1453,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     return null;
   };
 
-  return {
+  const bridge: LibreChatBridge = {
     forgetGeneration(sessionId: string) {
       const stream = latestStreamByConvo.get(sessionId);
       if (stream) {
@@ -1369,12 +1462,13 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       }
       latestStreamByConvo.delete(sessionId);
     },
-    async request(request: Request): Promise<Response> {
+    async request(request: Request, actions?: Xim3kActions): Promise<Response> {
       if (disposed) return apiError("LibreChat bridge has been disposed.", 503);
       const method = request.method.toUpperCase();
       const parsed = normalizeApiPath(request.url);
       if (!parsed) return apiError("Not found.", 404);
       const { path, url } = parsed;
+      if (path.startsWith("/api/xim3k/")) return xim3k(path.slice("/api/xim3k/".length), request, actions);
 
       if (path === "/health") {
         return method === "GET"
@@ -1417,8 +1511,14 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       }
       if (path === "/api/config") {
         if (method !== "GET") return apiError("Method not allowed.", 405);
+        const snap = store.getSnapshot();
         const endpoints = buildEndpointsPayload();
         const defaultEndpoint = Object.keys(endpoints)[0];
+        const defaultProvider = defaultEndpoint ? resolveProvider(snap.state.providers, defaultEndpoint) : undefined;
+        const defaultModel =
+          defaultProvider && snap.models[defaultProvider.id]
+            ? buildModelMapping(snap.models[defaultProvider.id]).defaultDisplay
+            : undefined;
         return json({
           appTitle: "xim3k_hub",
           serverDomain: "",
@@ -1449,6 +1549,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           balance: { enabled: false },
           transactions: { enabled: false },
           interface: {
+            landingFooter: false,
             modelSelect: true,
             endpointsMenu: true,
             parameters: true,
@@ -1458,7 +1559,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
             multiConvo: false,
             temporaryChat: false,
             bookmarks: false,
-            ...(defaultEndpoint && { defaultEndpoint, defaultModel: "default" }),
+            ...(defaultEndpoint && { defaultEndpoint, ...(defaultModel && { defaultModel }) }),
           },
           conversationTitleOwnershipVersion: 1,
         });
@@ -1493,6 +1594,9 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       // ---- Endpoints, models, agents ----
       if (path === "/api/endpoints") {
         if (method !== "GET") return apiError("Method not allowed.", 405);
+        await Promise.allSettled(
+          store.getSnapshot().state.providers.filter((p) => declaresEfforts(p.kind)).map((p) => store.loadModels(p.id)),
+        );
         return json(buildEndpointsPayload());
       }
       if (path === "/api/models") {
@@ -1504,14 +1608,12 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           ? ([endpointToProvider.get(requestedEndpoint)].filter(Boolean) as AgentProvider[])
           : snap.state.providers;
 
-        await Promise.allSettled(
-          targets.map((p) => (snap.models[p.id] ? Promise.resolve() : store.loadModels(p.id))),
-        );
+        await Promise.allSettled(targets.map((p) => store.loadModels(p.id)));
         const after = store.getSnapshot();
         const out: Record<string, string[]> = {};
         for (const p of targets) {
           const ep = idToEndpoint.get(p.id);
-          if (ep) out[ep] = getModelsForProvider(after.models[p.id]);
+          if (ep) out[ep] = buildModelMapping(after.models[p.id]).displayModels;
         }
         return json(out);
       }
@@ -1520,12 +1622,16 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         const ep = url.searchParams.get("endpoint");
         const provider = resolveProvider(store.getSnapshot().state.providers, ep);
         if (!provider) return apiError("Unknown endpoint.", 404);
-        const models = store.getSnapshot().models[provider.id]?.models ?? [];
+        await store.loadModels(provider.id);
+        const { effortsByDisplay } = buildModelMapping(store.getSnapshot().models[provider.id]);
         return json({
           endpoint: ep,
           expiresInMs: 60_000,
           models: Object.fromEntries(
-            models.map((m) => [m.id, { supported_efforts: m.supportsEffort ? m.effortLevels : [] }]),
+            Object.entries(effortsByDisplay).map(([modelName, supported_efforts]) => [
+              modelName,
+              { supported_efforts },
+            ]),
           ),
         });
       }
@@ -1772,7 +1878,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           const sortedSessions = sortSessions(rows.map((r) => r.session));
           const projectBySession = new Map(rows.map((r) => [r.session.id, r.project]));
           let mapped = sortedSessions.map((s) =>
-            toMinimalConversation(s, projectBySession.get(s.id)!, snap.state.providers),
+            toMinimalConversation(s, projectBySession.get(s.id)!, snap.state.providers, snap.models),
           );
           if (endpointsFilter.length > 0) {
             const set = new Set(endpointsFilter);
@@ -1820,7 +1926,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         const session = findSession(snap.state, convoId);
         const project = projectOf(snap.state, convoId);
         return session && project
-          ? json(toConversation(session, project, snap.state.providers))
+          ? json(toConversation(session, project, snap.state.providers, snap.models))
           : apiError("Conversation not found.", 404);
       }
 
@@ -1837,7 +1943,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       if (convoByIdMatch) {
         if (method !== "GET") return apiError("Method not allowed.", 405);
         const convoId = decodeURIComponent(convoByIdMatch[1]);
-        const snap = store.getSnapshot();
+        let snap = store.getSnapshot();
         const session = findSession(snap.state, convoId);
         const project = projectOf(snap.state, convoId);
         if (!session || !project) {
@@ -1845,7 +1951,11 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
             ? new Response(null, { status: 204 })
             : apiError("Conversation not found.", 404);
         }
-        return json(toConversation(session, project, snap.state.providers));
+        if (!snap.models[session.providerInstanceId] || snap.models[session.providerInstanceId]?.error) {
+          await store.loadModels(session.providerInstanceId);
+          snap = store.getSnapshot();
+        }
+        return json(toConversation(session, project, snap.state.providers, snap.models));
       }
 
       // ---- Messages ----
@@ -1854,11 +1964,16 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         if (method !== "GET") return apiError("Method not allowed.", 405);
         const convoId = decodeURIComponent(messagesConvoMatch[1]);
         if (convoId === "new" || convoId === "pending") return json([]);
-        if (!findSession(store.getSnapshot().state, convoId)) {
+        const initialSession = findSession(store.getSnapshot().state, convoId);
+        if (!initialSession) {
           return apiError("Conversation not found.", 404);
         }
         if (!store.getSnapshot().transcripts[convoId]) {
           await store.open(convoId);
+        }
+        const currentModels = store.getSnapshot().models[initialSession.providerInstanceId];
+        if (!currentModels || currentModels.error) {
+          await store.loadModels(initialSession.providerInstanceId);
         }
         const rawMessages = store.getSnapshot().transcripts[convoId]?.messages ?? [];
         return json(convertTranscriptMessages(convoId, rawMessages));
@@ -1916,4 +2031,6 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       hexToProject.clear();
     },
   };
+  const xim3k = createXim3kApi(store, bridge.forgetGeneration);
+  return bridge;
 }

@@ -1,8 +1,15 @@
 //! Agent usage per provider instance: token/cost totals (persisted in `agent/usage.json`)
 //! and the last plan-limit windows the host reported (memory only, refreshed when stale).
-use crate::{agent, io};
+use crate::{
+    agent::{
+        self,
+        adapter::TokenUsage,
+        pricing::{Prices, Rate},
+    },
+    io,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{borrow::Cow, collections::HashMap, path::PathBuf};
 
 /// Limits older than this (or last tried this long ago) are re-read on demand.
@@ -39,12 +46,18 @@ pub struct UsageTotals {
     /// `None` until a run reported a cost; later runs without one add nothing.
     pub cost_usd: Option<f64>,
     pub runs: u64,
+    pub estimated_tokens: bool,
+    pub estimated_cost: bool,
+    pub unpriced: bool,
 }
 impl UsageTotals {
     /// One finished run; `usage` is the host's per-run token object (absent for providers without one).
     fn add_run(&mut self, usage: &Value) {
         let n = |key: &str| usage[key].as_u64().unwrap_or(0);
         self.runs += 1;
+        self.estimated_tokens |= usage["estimatedTokens"] == true;
+        self.estimated_cost |= usage["estimatedCost"] == true;
+        self.unpriced |= usage["unpriced"] == true;
         self.input_tokens += n("inputTokens");
         self.output_tokens += n("outputTokens");
         self.cache_read_tokens += n("cacheReadTokens");
@@ -76,6 +89,8 @@ pub struct ProviderUsage {
     windows: Vec<UsageWindow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     unavailable: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rate: Option<Rate>,
     totals: UsageTotals,
 }
 
@@ -92,39 +107,236 @@ struct Cached {
 struct File<'a> {
     schema_version: u32,
     totals: Cow<'a, HashMap<String, UsageTotals>>,
+    sessions: Cow<'a, HashMap<String, Vec<MeterRow>>>,
+    rate: Option<Rate>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeterRow {
+    session_id: String,
+    title: String,
+    provider_id: String,
+    provider_kind: String,
+    model: String,
+    totals: UsageTotals,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Meter {
+    chat: Vec<MeterRow>,
+    project: Vec<MeterRow>,
+    active: bool,
+    pricing_path: PathBuf,
+    rate: Option<Rate>,
+}
+
+struct Live {
+    input: u64,
+    output_chars: u64,
+    measured: Option<TokenUsage>,
+    reported_cost: Option<f64>,
+    last_emit: Option<std::time::Instant>,
+    row: MeterRow,
+}
+
+impl Live {
+    fn reading(&self) -> TokenUsage {
+        let mut tokens = self.measured.unwrap_or(TokenUsage {
+            input_tokens: self.input,
+            output_tokens: self.output_chars.div_ceil(4),
+            ..TokenUsage::default()
+        });
+        tokens.cost_usd = self.reported_cost.or(tokens.cost_usd);
+        tokens
+    }
 }
 
 pub struct Usage {
     path: PathBuf,
     totals: HashMap<String, UsageTotals>,
     cached: HashMap<String, Cached>,
+    sessions: HashMap<String, Vec<MeterRow>>,
+    live: HashMap<String, Live>,
+    prices: Prices,
+    pricing_path: PathBuf,
+    rate: Option<Rate>,
 }
 
 impl Usage {
     /// `dir` is the agent state directory; an unreadable file is quarantined and totals restart.
     pub fn load(dir: &std::path::Path) -> Self {
         let path = dir.join("usage.json");
-        let totals = agent::read_json::<File>(&path)
-            .map(|f| f.totals.into_owned())
-            .unwrap_or_default();
+        let saved = agent::read_json::<File>(&path).unwrap_or_default();
+        let pricing_path = dir.join("pricing.json");
         Usage {
             path,
-            totals,
+            totals: saved.totals.into_owned(),
+            sessions: saved.sessions.into_owned(),
+            rate: saved.rate,
+            prices: Prices::load(&pricing_path),
+            pricing_path,
+            live: HashMap::new(),
             cached: HashMap::new(),
         }
     }
+
     fn save(&self) -> Result<(), String> {
         let file = File {
             schema_version: 1,
             totals: Cow::Borrowed(&self.totals),
+            sessions: Cow::Borrowed(&self.sessions),
+            rate: self.rate.clone(),
         };
         io::atomic_json(&self.path, &file)
     }
-    /// Adds one finished run and persists the totals.
-    pub fn add_run(&mut self, id: &str, usage: &Value) -> Result<(), String> {
+
+    pub fn set_rate(&mut self, rate: Rate) {
+        self.rate = Some(rate);
+        let _ = self.save();
+    }
+
+    pub fn start(
+        &mut self,
+        session: &agent::Session,
+        provider_kind: &str,
+        model: Option<&str>,
+        prompt: &str,
+    ) {
+        self.live.insert(
+            session.id().to_owned(),
+            Live {
+                input: (prompt.chars().count() as u64).div_ceil(4),
+                output_chars: 0,
+                measured: None,
+                reported_cost: None,
+                last_emit: None,
+                row: MeterRow {
+                    session_id: session.id().to_owned(),
+                    title: session.title().to_owned(),
+                    provider_id: session.provider_id().to_owned(),
+                    provider_kind: provider_kind.to_owned(),
+                    model: model.unwrap_or("").to_owned(),
+                    totals: UsageTotals::default(),
+                },
+            },
+        );
+    }
+
+    pub fn discard(&mut self, sid: &str) {
+        self.live.remove(sid);
+    }
+
+    pub fn progress(&mut self, sid: &str, event: &Value) -> Option<Value> {
+        let run = self.live.get_mut(sid)?;
+        match event["kind"].as_str()? {
+            "tokens" => {
+                let usage: TokenUsage = serde_json::from_value(event["usage"].clone()).ok()?;
+                if usage.has_tokens() {
+                    run.measured = Some(usage);
+                }
+                if usage.cost_usd.is_some() {
+                    run.reported_cost = usage.cost_usd;
+                }
+            }
+            "text" | "thinking" if run.measured.is_none() => {
+                run.output_chars += event["delta"].as_str()?.chars().count() as u64;
+            }
+            "session" => {
+                run.row.model = event["model"].as_str()?.to_owned();
+                return None;
+            }
+            _ => return None,
+        }
+        let now = std::time::Instant::now();
+        if run
+            .last_emit
+            .is_some_and(|last| now.duration_since(last).as_millis() < 250)
+        {
+            return None;
+        }
+        run.last_emit = Some(now);
+        Some(
+            json!({"kind":"tokens", "usage": priced(&self.prices, &run.row.model, run.reading(), run.measured.is_none())}),
+        )
+    }
+
+    pub fn finish(&mut self, sid: &str, provider: &str, event: &Value) {
+        let final_usage = serde_json::from_value::<TokenUsage>(event["usage"].clone()).ok();
+        let reported_cost = event["costUsd"].as_f64();
+        let usage = if let Some(run) = self.live.remove(sid) {
+            let measured = final_usage.filter(|u| u.has_tokens()).or(run.measured);
+            let mut tokens = measured.unwrap_or_else(|| run.reading());
+            tokens.cost_usd = reported_cost
+                .or_else(|| final_usage.and_then(|u| u.cost_usd))
+                .or(run.reported_cost)
+                .or(tokens.cost_usd);
+            let detail = priced(&self.prices, &run.row.model, tokens, measured.is_none());
+            let rows = self.sessions.entry(sid.to_owned()).or_default();
+            if let Some(row) = rows
+                .iter_mut()
+                .find(|r| r.provider_id == run.row.provider_id && r.model == run.row.model)
+            {
+                row.totals.add_run(&detail);
+            } else {
+                let mut row = run.row;
+                row.totals.add_run(&detail);
+                rows.push(row);
+            }
+            detail
+        } else {
+            // Terminal events without an active turn may be duplicates.
+            return;
+        };
+        let _ = self.add_run(provider, &usage);
+    }
+
+    pub fn meter<'a>(&self, sid: &str, sessions: impl Iterator<Item = &'a str>) -> Meter {
+        let mut project = Vec::new();
+        let mut active = false;
+        for id in sessions {
+            let mut rows = self.sessions.get(id).cloned().unwrap_or_default();
+            if let Some(run) = self.live.get(id) {
+                active = true;
+                let mut live = run.row.clone();
+                let row = rows
+                    .iter_mut()
+                    .find(|r| r.provider_id == live.provider_id && r.model == live.model);
+                let detail = priced(
+                    &self.prices,
+                    &live.model,
+                    run.reading(),
+                    run.measured.is_none(),
+                );
+                if let Some(row) = row {
+                    row.totals.add_run(&detail);
+                } else {
+                    live.totals.add_run(&detail);
+                    rows.push(live);
+                }
+            }
+            project.extend(rows);
+        }
+        let chat = project
+            .iter()
+            .filter(|row| row.session_id == sid)
+            .cloned()
+            .collect();
+        Meter {
+            chat,
+            project,
+            active,
+            pricing_path: self.pricing_path.clone(),
+            rate: self.rate.clone(),
+        }
+    }
+
+    fn add_run(&mut self, id: &str, usage: &Value) -> Result<(), String> {
         self.totals.entry(id.into()).or_default().add_run(usage);
         self.save()
     }
+
     pub fn set_limits(&mut self, id: &str, limits: Limits, now: u64) {
         let cached = Cached {
             limits,
@@ -163,9 +375,25 @@ impl Usage {
             plan: limits.plan,
             windows: limits.windows,
             unavailable: limits.unavailable,
+            rate: self.rate.clone(),
             totals: self.totals.get(id).cloned().unwrap_or_default(),
         }
     }
+}
+
+fn priced(prices: &Prices, model: &str, mut tokens: TokenUsage, estimated: bool) -> Value {
+    tokens.cost_usd = tokens
+        .cost_usd
+        .filter(|cost| cost.is_finite() && *cost >= 0.0);
+    let reported = tokens.cost_usd.is_some();
+    if !reported && tokens.has_tokens() {
+        tokens.cost_usd = prices.cost(model, tokens);
+    }
+    let mut detail = json!(tokens);
+    detail["estimatedTokens"] = json!(estimated);
+    detail["estimatedCost"] = json!(!reported && tokens.cost_usd.is_some());
+    detail["unpriced"] = json!(tokens.cost_usd.is_none());
+    detail
 }
 
 /// `YYYY-MM-DDTHH:MM:SS.mmmZ` (days-to-civil algorithm, proleptic Gregorian).

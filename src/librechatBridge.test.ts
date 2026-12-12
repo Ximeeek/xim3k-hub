@@ -262,13 +262,14 @@ function createTestFixture(seed?: Partial<AgentState>) {
       if (args?.providerInstanceId === "prov-codex") {
         return {
           models: [{ id: "gpt-5", name: "GPT-5", description: "Reasoning", supportsEffort: true, effortLevels: ["low", "high"] }],
-          error: null,
+          error: null as string | null,
         };
       }
       return {
         models: [
-          { id: "default", name: "CLI Default", description: "", supportsEffort: true, effortLevels: ["medium", "high"] },
-          { id: "sonnet", name: "Sonnet", description: "Fast", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
+          { id: "default", name: "Default (recommended)", description: "", supportsEffort: true, effortLevels: ["medium", "high"] },
+          { id: "opus", name: "Opus 5.5", description: "Flagship", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
+          { id: "sonnet", name: "Sonnet 5.5", description: "Fast", supportsEffort: true, effortLevels: ["low", "medium", "high"] },
         ],
         error: null,
       };
@@ -366,27 +367,29 @@ describe("librechatBridge", () => {
       emailLoginEnabled: false,
       registrationEnabled: false,
       sharedLinksEnabled: false,
-      interface: { defaultEndpoint: "Work", defaultModel: "default" },
+      interface: { defaultEndpoint: "Work" },
     });
+    expect(config.data.interface.defaultModel).toBeUndefined();
 
     const endpoints = await f.reqJson("/api/endpoints");
     expect(endpoints.status).toBe(200);
     expect(Object.keys(endpoints.data)).toEqual(["Work", "Work (2)"]);
     expect(endpoints.data.Work).toMatchObject({ type: "anthropic", modelDisplayLabel: "Work", userProvide: false });
+    expect(endpoints.data.Work).not.toHaveProperty("modelLabels");
     expect(endpoints.data["Work (2)"]).toMatchObject({ type: "openAI", modelDisplayLabel: "Work", userProvide: false });
 
     const models = await f.reqJson("/api/models");
     expect(models.status).toBe(200);
     expect(models.data).toEqual({
-      Work: ["default", "sonnet"],
-      "Work (2)": ["default", "gpt-5"],
+      Work: ["Opus 5.5", "Sonnet 5.5"],
+      "Work (2)": ["GPT-5"],
     });
     expect(f.call).toHaveBeenCalledWith("agent_models", { providerInstanceId: "prov-claude" });
     expect(f.call).toHaveBeenCalledWith("agent_models", { providerInstanceId: "prov-codex" });
 
     const capabilities = await f.reqJson("/api/endpoints/reasoning-capabilities?endpoint=Work%20(2)");
     expect(capabilities.status).toBe(200);
-    expect(capabilities.data.models["gpt-5"].supported_efforts).toEqual(["low", "high"]);
+    expect(capabilities.data.models["GPT-5"].supported_efforts).toEqual(["low", "high"]);
 
     const agents = await f.reqJson("/api/agents");
     expect(agents.data).toEqual({ object: "list", data: [], first_id: "", last_id: "", has_more: false });
@@ -466,6 +469,17 @@ describe("librechatBridge", () => {
       "sess-older",
     ]);
 
+    // Messages return TMessage[] directly, map backend ids to display names, and lazily open session
+    const msgs = await f.reqJson("/api/messages/sess-newer");
+    expect(msgs.status).toBe(200);
+    expect(Array.isArray(msgs.data)).toBe(true);
+    expect(msgs.data).toHaveLength(2);
+    expect(msgs.data[0]).toMatchObject({ isCreatedByUser: true, text: "Investigate bug", model: "GPT-5" });
+
+    const olderConvo = await f.reqJson("/api/convos/sess-older");
+    expect(olderConvo.status).toBe(200);
+    expect(olderConvo.data.model).toBe("Sonnet 5.5");
+
     // Rename & delete
     const renamed = await f.reqJson("/api/convos/update", {
       method: "POST",
@@ -473,14 +487,7 @@ describe("librechatBridge", () => {
       body: JSON.stringify({ arg: { conversationId: "sess-older", title: "Renamed Chat" } }),
     });
     expect(renamed.status).toBe(200);
-    expect(renamed.data.title).toBe("Renamed Chat");
-
-    // Messages return TMessage[] directly and lazily open session
-    const msgs = await f.reqJson("/api/messages/sess-newer");
-    expect(msgs.status).toBe(200);
-    expect(Array.isArray(msgs.data)).toBe(true);
-    expect(msgs.data).toHaveLength(2);
-    expect(msgs.data[0]).toMatchObject({ isCreatedByUser: true, text: "Investigate bug" });
+    expect(renamed.data).toMatchObject({ title: "Renamed Chat", model: "Sonnet 5.5" });
     const assistantMsg = msgs.data[1];
     expect(assistantMsg.isCreatedByUser).toBe(false);
     expect(assistantMsg.content[0]).toMatchObject({
@@ -510,7 +517,7 @@ describe("librechatBridge", () => {
     await f.store.load();
     const res = await f.reqJson("/api/agents/chat/Work%20(2)", {
       method: "POST",
-      body: JSON.stringify({ conversationId: "sess-older", endpoint: "Work (2)", model: "gpt-5", text: "Continue" }),
+      body: JSON.stringify({ conversationId: "sess-older", endpoint: "Work (2)", model: "GPT-5", text: "Continue" }),
     });
     expect(res.status).toBe(200);
     expect(res.data.conversationId).toBe("sess-older");
@@ -524,14 +531,14 @@ describe("librechatBridge", () => {
     const f = createTestFixture();
     await f.store.load();
 
-    // Start new conversation with endpoint "Work"
+    // Start new conversation with endpoint "Work" using the display name of the first concrete model
     const start = await f.reqJson("/api/agents/chat/Work", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         conversationId: "new",
         text: "Run audit with helper",
-        model: "default",
+        model: "Opus 5.5",
         effort: "high",
         mode: "plan",
       }),
@@ -543,7 +550,7 @@ describe("librechatBridge", () => {
       expect.objectContaining({
         sessionId: conversationId,
         prompt: "Run audit with helper",
-        model: "",
+        model: "opus",
         effort: "high",
         mode: "plan",
       }),
@@ -634,11 +641,15 @@ describe("librechatBridge", () => {
           ((fr.data as { delta?: { content?: { text?: string } } }).delta?.content?.text ?? "") === "All clear.",
       ),
     ).toBe(true);
+    expect(frames.find((fr) => fr.created === true)).toMatchObject({
+      message: { model: "Opus 5.5" },
+    });
     const finalFrame = frames.at(-1)!;
     expect(finalFrame).toMatchObject({
       final: true,
       terminalStatus: "complete",
-      responseMessage: { text: "All clear." },
+      responseMessage: { text: "All clear.", model: "Opus 5.5" },
+      conversation: { model: "Opus 5.5" },
     });
 
     // Abort mid-stream emits aborted final frame and calls agent_interrupt
@@ -805,5 +816,168 @@ describe("librechatBridge", () => {
       terminalStatus: "error",
       error: { message: "CLI crashed" },
     });
+  });
+
+  it("displays existing model=null sessions as first model while sending backend default", async () => {
+    const f = createTestFixture({
+      projects: [
+        {
+          id: "proj-alpha",
+          name: "Alpha Workspace",
+          path: "/workspace/alpha",
+          createdAt: 1_700_000_100,
+          sessions: [
+            {
+              id: "sess-default",
+              projectId: "proj-alpha",
+              providerInstanceId: "prov-claude",
+              title: "Default session",
+              providerSessionId: "ps-def",
+              createdAt: 1_700_000_200,
+              updatedAt: 1_700_000_300,
+              status: "idle",
+              model: null,
+            },
+          ],
+        },
+      ],
+    });
+    await f.store.load();
+
+    const convo = await f.reqJson("/api/convos/sess-default");
+    expect(convo.status).toBe(200);
+    expect(convo.data.model).toBe("Opus 5.5");
+
+    const sendDefault = await f.reqJson("/api/agents/chat/Work", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId: "sess-default", text: "Follow up", model: "Opus 5.5" }),
+    });
+    expect(sendDefault.status).toBe(200);
+    expect(f.call).toHaveBeenCalledWith(
+      "agent_send",
+      expect.objectContaining({ sessionId: "sess-default", model: undefined }),
+    );
+    f.emit({ sessionId: "sess-default", event: { kind: "done", durationMs: 10, costUsd: null } });
+
+    const sendExplicit = await f.reqJson("/api/agents/chat/Work", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId: "sess-default", text: "Switch model", model: "Sonnet 5.5" }),
+    });
+    expect(sendExplicit.status).toBe(200);
+    expect(f.call).toHaveBeenCalledWith(
+      "agent_send",
+      expect.objectContaining({ sessionId: "sess-default", model: "sonnet" }),
+    );
+  });
+
+  it("declares per-model thinking levels for providers LibreChat cannot infer them for", async () => {
+    const f = createTestFixture({
+      providers: [
+        { id: "prov-gem", kind: "gemini", label: "Gemini", profileDir: null, allowSubAgent: false, createdAt: 1 },
+        { id: "prov-cl", kind: "claude", label: "Claude", profileDir: null, allowSubAgent: false, createdAt: 2 },
+      ],
+      projects: [{ id: "proj-alpha", name: "Alpha", path: "/workspace/alpha", createdAt: 1, sessions: [] }],
+    });
+    const baseImpl = f.call.getMockImplementation()!;
+    f.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "agent_models" && args?.providerInstanceId === "prov-gem") {
+        return {
+          models: [{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", description: "", supportsEffort: true, effortLevels: ["low", "medium", "high", "xhigh"] }],
+          error: null,
+        };
+      }
+      return baseImpl(command, args);
+    });
+    await f.store.load();
+
+    const endpoints = await f.reqJson("/api/endpoints");
+    expect(endpoints.data.Gemini.modelReasoningEfforts).toEqual({
+      "Gemini 4 Hydrogen": ["low", "medium", "high", "xhigh"],
+    });
+    expect(endpoints.data.Claude).not.toHaveProperty("modelReasoningEfforts");
+  });
+
+  it("disambiguates colliding display names, keeps sole default alias, and falls back when empty", async () => {
+    const f = createTestFixture({
+      providers: [
+        { id: "prov-dup", kind: "claude", label: "Dup", profileDir: null, allowSubAgent: false, createdAt: 1 },
+        { id: "prov-sole", kind: "kiro", label: "Sole", profileDir: null, allowSubAgent: false, createdAt: 2 },
+        { id: "prov-empty", kind: "gemini", label: "Empty", profileDir: null, allowSubAgent: false, createdAt: 3 },
+      ],
+      projects: [
+        { id: "proj-alpha", name: "Alpha", path: "/workspace/alpha", createdAt: 1, sessions: [] },
+      ],
+    });
+    const baseImpl = f.call.getMockImplementation()!;
+    f.call.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "agent_models") {
+        if (args?.providerInstanceId === "prov-dup") {
+          return {
+            models: [
+              { id: "sonnet", name: "Sonnet", description: "", supportsEffort: true, effortLevels: ["low"] },
+              { id: "claude-sonnet-4-6", name: "Sonnet", description: "", supportsEffort: true, effortLevels: ["high"] },
+            ],
+            error: null,
+          };
+        }
+        if (args?.providerInstanceId === "prov-sole") {
+          return {
+            models: [{ id: "default", name: "Kiro default", description: "", supportsEffort: true, effortLevels: ["medium"] }],
+            error: null,
+          };
+        }
+        return { models: [], error: "failed" };
+      }
+      return baseImpl(command, args);
+    });
+    await f.store.load();
+
+    const models = await f.reqJson("/api/models");
+    expect(models.data).toEqual({
+      Dup: ["Sonnet (sonnet)", "Sonnet (claude-sonnet-4-6)"],
+      Sole: ["Kiro default"],
+      Empty: ["Default model"],
+    });
+
+    const dupCaps = await f.reqJson("/api/endpoints/reasoning-capabilities?endpoint=Dup");
+    expect(dupCaps.data.models).toEqual({
+      "Sonnet (sonnet)": { supported_efforts: ["low"] },
+      "Sonnet (claude-sonnet-4-6)": { supported_efforts: ["high"] },
+    });
+
+    const sendDup = await f.reqJson("/api/agents/chat/Dup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId: "new", text: "Hi dup", model: "Sonnet (claude-sonnet-4-6)" }),
+    });
+    expect(sendDup.status).toBe(200);
+    expect(f.call).toHaveBeenCalledWith(
+      "agent_send",
+      expect.objectContaining({ model: "claude-sonnet-4-6" }),
+    );
+
+    const sendSole = await f.reqJson("/api/agents/chat/Sole", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId: "new", text: "Hi sole", model: "Kiro default" }),
+    });
+    expect(sendSole.status).toBe(200);
+    expect(f.call).toHaveBeenCalledWith(
+      "agent_send",
+      expect.objectContaining({ model: "" }),
+    );
+
+    const sendEmpty = await f.reqJson("/api/agents/chat/Empty", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId: "new", text: "Hi empty", model: "Default model" }),
+    });
+    expect(sendEmpty.status).toBe(200);
+    expect(f.call).toHaveBeenCalledWith(
+      "agent_send",
+      expect.objectContaining({ model: "" }),
+    );
   });
 });

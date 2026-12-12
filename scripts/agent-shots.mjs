@@ -83,7 +83,7 @@ function installMock({ appearance, ui }) {
     claude: [model("default", "Default (recommended)", "Opus 4.7 with 1M context for complex work"), model("opus", "Opus", "Most capable for complex work"),
       model("sonnet", "Sonnet", "Best for everyday tasks"), model("haiku", "Haiku", "Fastest for quick answers", false)],
     codex: [model("gpt-5.5", "GPT-5.5", "Frontier model for coding and agentic tasks"), model("gpt-5.5-mini", "GPT-5.5 mini", "Faster, lower cost")],
-    gemini: [model("gemini-3-pro", "Gemini 3 Pro", "Best for hard problems", false), model("gemini-3-flash", "Gemini 3 Flash", "Fast and cheap", false)],
+    gemini: [{ ...model("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Thinking levels", true), effortLevels: ["low", "medium", "high", "xhigh"] }, model("gemini-3-flash", "Gemini 3 Flash", "Fast and cheap", false)],
   };
   const totals = (input, output, cacheRead, cacheWrite, costUsd, runs) => ({ inputTokens: input, outputTokens: output, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, costUsd, runs });
   const win = (id, kind, label, usedPercent, minutes) => ({ id, kind, label, usedPercent, resetsAt: ahead(minutes) });
@@ -108,16 +108,89 @@ function installMock({ appearance, ui }) {
     "@@ -210,6 +210,7 @@ .agent-row-actions {", "   display: flex;", "   gap: 2px;", "+  position: absolute;", "   opacity: 0;", "   transition: opacity 120ms;" ].join("\n");
 
   let sequence = 0;
+  const restored = new Set();
   const callbacks = new Map();
+  const listeners = new Map();
+  window.mockVaultDrop = (x, y, paths) => {
+    const id = listeners.get("tauri://drag-drop");
+    if (!id) throw new Error("Missing native drop listener");
+    callbacks.get(id)?.({ payload: { paths, position: { x, y } } });
+  };
   const dashboard = { catalog: [], preferences: { autoUpdate: false }, runtime: { ready: true, nodeVersion: "v22" }, activity: [], busy: [] };
+  const skillJobs = new Map();
+  window.finishMockSkillPick = () => {
+    for (const [jobId, progress] of skillJobs) {
+      if (progress.status !== "running") continue;
+      const result = { ...progress, status: "done", done: 2, selected: [...progress.selected, "notes/architecture.md"] };
+      skillJobs.set(jobId, result);
+      callbacks.get(listeners.get("agent-skill-suggest"))?.({ payload: result });
+    }
+  };
+  let projectSettings = {
+    orchestrator: { prompt: "Follow existing codebase conventions and keep changes minimal.", providerId: "claude-1", model: "default", effort: "high" },
+    vaults: [{ path: "C:/Users/example/Vaults/engineering", label: "engineering", selected: ["skills/"] }],
+  };
   const handlers = {
     get_dashboard: () => dashboard, get_mcp_usage: () => [], agent_state: () => ({ projects, providers }),
-    agent_get_session: ({ id }) => ({ session: sessions.find((s) => s.id === id), messages: transcripts[id] ?? [] }),
+    agent_get_session: ({ id }) => ({ session: sessions.find((s) => s.id === id), messages: restored.has(id) ? [] : transcripts[id] ?? [] }),
     agent_models: ({ providerInstanceId }) => ({ models: models[providers.find((p) => p.id === providerInstanceId)?.kind] ?? [], error: "" }),
+    agent_meter: ({ sessionId }) => {
+      const row = (id, providerId, providerKind, model, totals) =>
+        ({ sessionId: id, title: sessions.find((session) => session.id === id).title, providerId, providerKind, model, totals });
+      const project = [
+        row("s-main", "claude-1", "claude", "claude-sonnet-4-6", totals(7000, 3400, 1500, 500, 0.08, 1)),
+        row("s-child", "codex-1", "codex", "gpt-5.3-codex", { ...totals(2400, 200, 200, 0, 0.007, 1), estimatedCost: true }),
+      ];
+      return { chat: project.filter((row) => row.sessionId === sessionId), project,
+        active: sessionId === "s-main", rate: { mid: 3.8, effectiveDate: "2026-12-11" },
+        pricingPath: "C:/Users/example/AppData/Roaming/xim3k-hub/agent/pricing.json" };
+    },
     agent_usage: ({ providerId }) => Object.values(usage).filter((u) => !providerId || u.providerId === providerId),
     agent_git_status: () => git, agent_git_diff: ({ path }) => ({ diff: path && !path.includes("AgentUsage") ? "" : diff, truncated: false, error: "" }),
-    agent_provider_status: () => ({ installed: true, version: "2.1.0", error: null }),
-    restore_app_update: () => null, "plugin:event|unlisten": () => null, "plugin:window|is_focused": () => true, "plugin:window|is_maximized": () => false, "plugin:event|listen": () => ++sequence,
+    agent_provider_kinds: () => [
+      { kind: "claude", label: "Claude", installed: true },
+      { kind: "codex", label: "ChatGPT", installed: true },
+      { kind: "gemini", label: "Antigravity", installed: true },
+      { kind: "cursor", label: "Cursor", installed: false },
+    ],
+    agent_provider_status: ({ id }) => id === "codex-1"
+      ? { installed: true, version: "codex-cli 0.167.0", error: null, latest: "0.177.3", outdated: true }
+      : { installed: true, version: "2.1.0", error: null, latest: "2.1.0", outdated: false },
+    agent_project_settings: () => projectSettings,
+    agent_set_project_settings: ({ settings }) => (projectSettings = settings),
+    agent_default_orchestrator_rules: () => "Keep edits scoped and run tests before reporting.",
+    agent_pick_folder: () => "C:/Users/example/Vaults/reference",
+    agent_register_skill_vault: () => null,
+    agent_suggest_skills: () => {
+      const jobId = crypto.randomUUID();
+      skillJobs.set(jobId, { jobId, status: "running", phase: "ai", done: 1, total: 2, selected: ["skills/review.md"] });
+      return { jobId };
+    },
+    agent_skill_suggest_status: ({ jobId }) => skillJobs.get(jobId),
+    agent_cancel_skill_suggest: ({ jobId }) => {
+      const progress = skillJobs.get(jobId);
+      if (progress?.status === "running") skillJobs.set(jobId, { ...progress, status: "cancelled" });
+    },
+    agent_scan_vault: ({ path }) => path.endsWith("readme.md") ? Promise.reject(new Error("Choose a folder.")) : ({
+      notes: [
+        { path: "skills/review.md", title: "Code Review", description: "Check diffs carefully" },
+        { path: "notes/architecture.md", title: "Architecture", description: "System overview" },
+      ],
+      truncated: false,
+    }),
+    "plugin:agent-checkpoints|revert": ({ sessionId }) => { restored.add(sessionId); },
+    "plugin:agent-checkpoints|list": ({ sessionId }) => restored.has(sessionId) ? [] : [
+      { messageId: "m1", prompt: "Add usage limits to agent settings", hasDiff: true },
+      { messageId: "m4", prompt: "Warn when a window passes 80%", hasDiff: true },
+    ],
+    "plugin:agent-checkpoints|diff": () => ({
+      files: "M src/AgentSettings.tsx\nM src/AgentUsage.tsx",
+      patch: "@@ -1,2 +1,3 @@\n-export type SettingsSectionId = OldSettings;\n+export type SettingsSectionId = ...\n",
+    }),
+    open_agent_window: () => { setTimeout(() => { location.search = "?window=agent"; }, 0); return null; },
+    back_to_hub: () => { setTimeout(() => { location.search = ""; }, 0); return null; },
+    "plugin:window|show": () => null,
+    restore_app_update: () => null, "plugin:event|unlisten": () => null, "plugin:window|is_focused": () => true, "plugin:window|is_maximized": () => false, "plugin:event|listen": ({ event, handler }) => { listeners.set(event, handler); return ++sequence; },
   };
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {}, registerListener() {} };
   window.__TAURI_INTERNALS__ = {
@@ -144,18 +217,214 @@ async function openSession(client, title) {
   await client.getByRole("heading", { name: title, exact: true }).waitFor();
 }
 
+async function openSettings(client, tab) {
+  await client.getByTestId("nav-user").click();
+  await client.getByTestId("nav-settings").click();
+  const dialog = client.getByRole("dialog", { name: /^Settings/ });
+  await dialog.getByRole("tab", { name: tab, exact: true }).click();
+  return dialog;
+}
+
+const overflow = (client) => client.locator('#export-menu-button:visible, #header-menu-button:visible');
+
+async function chooseProjectAction(client, name) {
+  await overflow(client).click();
+  await client.getByRole("menuitem", { name, exact: true }).click();
+}
+
+async function openProjectDialog(client, name) {
+  if (name === "Project settings") await client.getByRole("button", { name, exact: true }).click();
+  else await chooseProjectAction(client, name);
+  return client.getByRole("dialog", { name, exact: true });
+}
+
 const existing = (client) => openSession(client, "Add usage limits to agent settings");
 const shots = [
-  ["chat-empty-dark", {}],
+  ["chat-empty-dark", {}, async (client, page) => {
+    await page.waitForTimeout(2500);
+    if (await client.getByText("Every AI for Everyone").count()) throw new Error("The LibreChat footer text is still shown.");
+  }],
   ["chat-dark", {}, existing],
   ["chat-light", light, existing],
   ["chat-dark-1100", {}, existing, narrow],
+  ["hydrogen-thinking", {}, async (client) => {
+    await openSession(client, "Investigate flaky webview smoke");
+    const control = client.getByRole("button", { name: /thinking|reasoning|effort/i }).first();
+    await control.waitFor({ timeout: 8000 });
+    await control.click();
+    await client.getByRole("dialog").first().waitFor({ timeout: 5000 });
+    const levels = client.getByRole("radio");
+    const names = await levels.evaluateAll((items) => items.map((item) => item.getAttribute("aria-label")));
+    if (names.join() !== "Low,Medium,High,Extra High" || names[0] !== "Low") throw new Error("Unexpected thinking levels: " + names.join(", "));
+    await levels.last().click();
+  }],
+  ["header-session-buttons", {}, async (client, page) => {
+    await openSession(client, "Fix sidebar hover jitter");
+    await page.waitForTimeout(3000);
+    const count = await client.locator('[data-testid="header-background-tasks-button"]').count();
+    if (count !== 1) throw new Error("Expected one session toggle in the header, found " + count + ".");
+  }],
   ["model-picker-open", {}, async (client) => {
     await client.getByRole("button", { name: "Select a model", exact: true }).click();
   }],
-  ["provider-accounts", {}, async (_client, page) => {
-    await page.getByRole("button", { name: "Provider accounts", exact: true }).click();
-    await page.getByRole("dialog", { name: "Providers", exact: true }).waitFor();
+  ["provider-accounts", {}, async (client) => {
+    const dialog = await openSettings(client, "Providers");
+    await dialog.getByRole("button", { name: "Add account", exact: true }).click();
+    await dialog.getByRole("button", { name: "Claude", exact: true }).waitFor();
+    for (const name of ["Project", "Checkpoints", "Activity"]) {
+      if (await dialog.getByRole("tab", { name, exact: true }).count()) {
+        throw new Error(`The ${name} tab still appears in Settings.`);
+      }
+    }
+  }],
+  ...[["dark", {}], ["light", light]].flatMap(([theme, patch]) => [
+    [`project-menu-${theme}`, patch, async (client) => {
+      await existing(client);
+      await client.getByRole("button", { name: "Project settings", exact: true }).waitFor();
+      await overflow(client).click();
+      if (await client.getByRole("menuitem", { name: "Project settings", exact: true }).count()) {
+        throw new Error("Project settings still appears in the overflow menu.");
+      }
+      for (const name of ["Checkpoints", "Project activity"]) {
+        await client.getByRole("menuitem", { name, exact: true }).waitFor();
+      }
+    }],
+    [`project-usage-${theme}`, patch, async (client) => {
+      await existing(client);
+      await client.getByRole("button", { name: "Project settings", exact: true }).waitFor();
+      await client.getByRole("button", { name: "Token and cost usage", exact: true }).click();
+      const meter = client.getByRole("dialog", { name: "Token and cost usage" });
+      await meter.getByRole("button", { name: "Whole project" }).click();
+      await meter.getByText("Write usage model unit tests").waitFor();
+    }],
+    [`project-settings-${theme}`, patch, async (client, page) => {
+      await existing(client);
+      const dialog = await openProjectDialog(client, "Project settings");
+      const prompt = dialog.getByLabel("Project prompt");
+      await prompt.waitFor();
+      await prompt.fill("An unsaved draft");
+      page.once("dialog", async (confirmation) => {
+        if (confirmation.type() === "confirm") await confirmation.dismiss();
+      });
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      if (await prompt.inputValue() !== "An unsaved draft") throw new Error("The project draft was lost.");
+      await prompt.fill("Follow existing codebase conventions and keep changes minimal.");
+      await dialog.getByRole("group", { name: "Add vault" }).waitFor();
+      await dialog.getByRole("region", { name: "Orchestrator skills" }).getByText("skills", { exact: true }).waitFor();
+    }],
+    [`project-model-${theme}`, patch, async (client) => {
+      await existing(client);
+      const dialog = await openProjectDialog(client, "Project settings");
+      await dialog.getByRole("button", { name: "Select a model" }).press("Enter");
+      const option = client.getByRole("menuitemradio", { name: "Haiku", exact: true }).first();
+      await option.waitFor();
+      await option.click();
+      await dialog.getByRole("button", { name: "Select a model" }).click();
+      await option.waitFor();
+    }],
+    ...["running", "result"].map((state) => [`skill-picking-${state}-${theme}`, patch, async (client, page) => {
+      await existing(client);
+      const dialog = await openProjectDialog(client, "Project settings");
+      await dialog.getByRole("button", { name: "Browse" }).click();
+      const vault = dialog.getByRole("region", { name: "reference" });
+      const skills = vault.getByRole("region", { name: "Orchestrator skills" });
+      await vault.getByText("Picking skills · 1/2").waitFor();
+      await skills.getByText("Code Review").waitFor();
+      if (state === "result") {
+        await page.evaluate(() => window.finishMockSkillPick());
+        await skills.getByText("Architecture").waitFor();
+        await vault.getByRole("button", { name: "Undo last auto-pick" }).waitFor();
+      }
+      await vault.scrollIntoViewIfNeeded();
+    }]),
+    [`project-skills-${theme}`, patch, async (client, page) => {
+      await existing(client);
+      const dialog = await openProjectDialog(client, "Project settings");
+      const notes = dialog.getByRole("region", { name: "Vault notes" }).first();
+      const skills = dialog.getByRole("region", { name: "Orchestrator skills" }).first();
+      await notes.getByText("notes", { exact: true }).click();
+      await notes.getByRole("button", { name: "Add Architecture" }).press("Enter");
+      await skills.getByText("Architecture").waitFor();
+      await skills.getByRole("button", { name: "Remove skill Architecture" }).click();
+      await notes.getByText("Architecture").dragTo(skills);
+      await skills.getByText("Architecture").waitFor();
+      await skills.getByText("Architecture").dragTo(notes);
+      await skills.getByText("Architecture").waitFor({ state: "hidden" });
+      await notes.getByText("notes", { exact: true }).dragTo(skills);
+      await skills.getByText("notes", { exact: true }).waitFor();
+      const zone = dialog.getByRole("group", { name: "Add vault" });
+      await zone.scrollIntoViewIfNeeded();
+      const box = await zone.boundingBox();
+      await page.evaluate(({ x, y }) => {
+        window.mockVaultDrop(x, y, ["C:/Users/example/Vaults/research", "C:/Users/example/readme.md"]);
+      }, { x: box.x + 10, y: box.y + 10 });
+      await dialog.getByRole("region", { name: "research" }).waitFor();
+      if (await dialog.getByRole("region", { name: "readme.md" }).count()) throw new Error("Dropped file was accepted");
+      const browse = zone.getByRole("button", { name: "Browse" });
+      await browse.click();
+      const reference = dialog.getByRole("region", { name: "reference" });
+      const referenceSkills = reference.getByRole("region", { name: "Orchestrator skills" });
+      await referenceSkills.getByText("Code Review").waitFor();
+      await reference.getByText("notes", { exact: true }).click();
+      await reference.getByRole("button", { name: "Add Architecture" }).click();
+      await reference.getByRole("button", { name: "Cancel skill picking" }).click();
+      await reference.getByRole("button", { name: "Undo last auto-pick" }).click();
+      await referenceSkills.getByText("Code Review").waitFor({ state: "hidden" });
+      await referenceSkills.getByText("Architecture").waitFor();
+      await dialog.getByRole("button", { name: "Save", exact: true }).click();
+      await dialog.getByText("Settings saved", { exact: true }).waitFor();
+      await dialog.getByText("Choose a folder.", { exact: true }).waitFor({ state: "hidden" });
+      await zone.scrollIntoViewIfNeeded();
+    }],
+    [`settings-usage-${theme}`, patch, async (client) => {
+      const dialog = await openSettings(client, "Usage");
+      await dialog.getByText("Total tokens").first().waitFor();
+    }],
+    [`project-activity-${theme}`, patch, async (client, page) => {
+      await existing(client);
+      await chooseProjectAction(client, "Project activity");
+      const graph = page.getByRole("dialog", { name: "Project activity" });
+      await graph.getByRole("region", { name: "Agent graph" }).waitFor();
+    }],
+    [`provider-cards-${theme}`, patch, async (client) => {
+      const dialog = await openSettings(client, "Providers");
+      await dialog.getByText("Update available: 0.177.3", { exact: false }).waitFor();
+      const warnings = await dialog.getByText("Update available", { exact: false }).count();
+      if (warnings !== 1) throw new Error("Expected exactly one outdated-CLI warning, found " + warnings + ".");
+      await dialog.getByRole("button", { name: "Add account", exact: true }).click();
+      await dialog.getByRole("button", { name: "Claude", exact: true }).click();
+      await dialog.getByLabel("Account label").waitFor();
+    }],
+    [`project-checkpoints-${theme}`, patch, async (client) => {
+      await existing(client);
+      const dialog = await openProjectDialog(client, "Checkpoints");
+      await dialog.getByText("Add usage limits to agent settings", { exact: true }).waitFor();
+      await dialog.getByRole("button", { name: "View diff" }).first().click();
+      await dialog.getByRole("heading", { name: "Changed files" }).waitFor();
+    }],
+  ]),
+  ["project-new-mobile", {}, async (client, page) => {
+    await client.getByRole("button", { name: "xim3k_hub", exact: true }).click();
+    await client.getByRole("link", { name: /New chat in xim3k_hub/i }).click();
+    await page.setViewportSize({ width: 680, height: 900 });
+    await client.getByTestId("header-overflow-menu").waitFor();
+    const dialog = await openProjectDialog(client, "Checkpoints");
+    await dialog.getByText("Open a chat.").waitFor();
+  }],
+  ["project-revert", {}, async (client) => {
+    await existing(client);
+    const dialog = await openProjectDialog(client, "Checkpoints");
+    await dialog.getByRole("button", { name: "Revert to before" }).first().click();
+    await dialog.getByRole("button", { name: "Revert", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await client.getByRole("textbox", { name: "Message input" }).waitFor();
+    const reopened = await openProjectDialog(client, "Checkpoints");
+    await reopened.getByText("No checkpoints yet.").waitFor();
+  }],
+  ["back-to-hub", {}, async (client, page) => {
+    await client.getByTestId("nav-user").click();
+    await client.getByRole("menuitem", { name: "Back to hub" }).click();
+    await page.locator('iframe[title="LibreChat"]').waitFor({ state: "detached" });
   }],
 ];
 
@@ -184,8 +453,15 @@ try {
     await page.getByRole("button", { name: "Agent" }).first().click();
     const client = page.frameLocator('iframe[title="LibreChat"]');
     await client.getByRole("textbox", { name: "Message input" }).waitFor();
-    await steps?.(client, page);
-    await page.screenshot({ path: path.join(outDir, `${name}.png`) });
+    await page.locator(".agent-window-in").waitFor();
+    await page.waitForTimeout(450);
+    try { await steps?.(client, page); }
+    catch (error) {
+      console.error(await client.locator("body").ariaSnapshot());
+      if (problems.size) console.error([...problems].join("\n"));
+      throw error;
+    }
+    await page.screenshot({ animations: "disabled", path: path.join(outDir, `${name}.png`) });
     console.log(path.join(outDir, `${name}.png`));
     await context.close();
   }

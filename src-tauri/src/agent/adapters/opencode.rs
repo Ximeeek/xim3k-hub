@@ -458,6 +458,16 @@ impl TurnState {
         self.tools.clear();
     }
 
+    fn token_usage(&self) -> Option<TokenUsage> {
+        self.has_usage.then_some(TokenUsage {
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_write_tokens: self.cache_write_tokens,
+            cost_usd: self.cost_usd,
+        })
+    }
+
     fn take_done(&mut self) -> Option<Event> {
         if !self.active {
             return None;
@@ -467,13 +477,7 @@ impl TurnState {
             .started_at
             .take()
             .map_or(0, |t| t.elapsed().as_millis() as u64);
-        let usage = self.has_usage.then_some(TokenUsage {
-            input_tokens: self.input_tokens,
-            output_tokens: self.output_tokens,
-            cache_read_tokens: self.cache_read_tokens,
-            cache_write_tokens: self.cache_write_tokens,
-            cost_usd: self.cost_usd,
-        });
+        let usage = self.token_usage();
         Some(Event::Done {
             duration_ms,
             cost_usd: self.cost_usd,
@@ -618,6 +622,15 @@ fn reject_question(ctx: &StreamContext, request_id: &str) {
     );
 }
 
+fn emit_part_text(ctx: &StreamContext, part_id: &str, delta: String, reasoning: bool) {
+    let message_id = part_id.into();
+    (ctx.emit)(if reasoning {
+        Event::Thinking { message_id, delta }
+    } else {
+        Event::Text { message_id, delta }
+    });
+}
+
 fn handle_sse_payload(ctx: &StreamContext, raw: &str) {
     let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
         return;
@@ -700,17 +713,24 @@ fn handle_sse_payload(ctx: &StreamContext, raw: &str) {
             };
             match part_type {
                 "step-finish" => {
-                    let mut st = lock(&ctx.state);
-                    if st.active {
+                    let usage = {
+                        let mut st = lock(&ctx.state);
+                        if !st.active {
+                            return;
+                        }
                         accumulate_tokens(
                             &mut st,
                             Some(part_id),
                             &part["tokens"],
                             part["cost"].as_f64(),
                         );
+                        st.token_usage()
+                    };
+                    if let Some(usage) = usage {
+                        (ctx.emit)(Event::Tokens { usage });
                     }
                 }
-                "text" => {
+                "text" | "reasoning" => {
                     if part["ignored"].as_bool() == Some(true)
                         || part["synthetic"].as_bool() == Some(true)
                     {
@@ -725,7 +745,12 @@ fn handle_sse_payload(ctx: &StreamContext, raw: &str) {
                             st.part_kinds.insert(part_id.into(), PartKind::Other);
                             return;
                         }
-                        st.part_kinds.insert(part_id.into(), PartKind::Text);
+                        let kind = if part_type == "reasoning" {
+                            PartKind::Reasoning
+                        } else {
+                            PartKind::Text
+                        };
+                        st.part_kinds.insert(part_id.into(), kind);
                         if !text.is_empty() {
                             let prev = st.part_texts.get(part_id).map(String::as_str).unwrap_or("");
                             let delta = text.strip_prefix(prev).unwrap_or(text);
@@ -738,16 +763,8 @@ fn handle_sse_payload(ctx: &StreamContext, raw: &str) {
                         }
                     }
                     if let Some(delta) = emit_delta {
-                        (ctx.emit)(Event::Text {
-                            message_id: part_id.into(),
-                            delta,
-                        });
+                        emit_part_text(ctx, part_id, delta, part_type == "reasoning");
                     }
-                }
-                "reasoning" => {
-                    lock(&ctx.state)
-                        .part_kinds
-                        .insert(part_id.into(), PartKind::Reasoning);
                 }
                 "tool" => {
                     let tool_use_id = part["callID"]
@@ -778,14 +795,17 @@ fn handle_sse_payload(ctx: &StreamContext, raw: &str) {
                                 }
                             }
                             "running" => {
-                                if !entry.started {
+                                let output = state["metadata"]["output"]
+                                    .as_str()
+                                    .map(|s| super::tool_output_tail(s).to_owned());
+                                if !entry.finished && (!entry.started || output.is_some()) {
                                     entry.started = true;
                                     out.push(Event::Tool {
                                         tool_use_id: tool_use_id.into(),
                                         name: name.into(),
                                         input,
                                         state: ToolState::Started,
-                                        output: None,
+                                        output,
                                     });
                                 }
                             }
@@ -803,7 +823,18 @@ fn handle_sse_payload(ctx: &StreamContext, raw: &str) {
                                     }
                                     entry.finished = true;
                                     let failed = open_code_command_failed(name, &state["metadata"]);
-                                    let output = state["output"].as_str().map(str::to_string);
+                                    let output = state["metadata"]["diff"]
+                                        .as_str()
+                                        .or_else(|| state["metadata"]["filediff"]["diff"].as_str())
+                                        .or_else(|| state["output"].as_str())
+                                        .map(|s| {
+                                            if name == "bash" {
+                                                super::tool_output_tail(s)
+                                            } else {
+                                                s
+                                            }
+                                            .to_owned()
+                                        });
                                     out.push(Event::Tool {
                                         tool_use_id: tool_use_id.into(),
                                         name: name.into(),
@@ -865,30 +896,32 @@ fn handle_sse_payload(ctx: &StreamContext, raw: &str) {
             if delta.is_empty() {
                 return;
             }
-            let emit = {
+            let part_kind = {
                 let mut st = lock(&ctx.state);
                 let msg_id = props["messageID"].as_str().unwrap_or("");
                 if st.message_roles.get(msg_id).map(String::as_str) == Some("user") {
-                    false
-                } else {
-                    match st.part_kinds.get(part_id).copied() {
-                        Some(PartKind::Reasoning) | Some(PartKind::Other) => false,
-                        Some(PartKind::Text) | None => {
-                            st.part_texts
-                                .entry(part_id.into())
-                                .or_default()
-                                .push_str(delta);
-                            true
-                        }
-                    }
+                    return;
                 }
+                let kind = st
+                    .part_kinds
+                    .get(part_id)
+                    .copied()
+                    .unwrap_or(PartKind::Text);
+                if matches!(kind, PartKind::Other) {
+                    return;
+                }
+                st.part_texts
+                    .entry(part_id.into())
+                    .or_default()
+                    .push_str(delta);
+                kind
             };
-            if emit {
-                (ctx.emit)(Event::Text {
-                    message_id: part_id.into(),
-                    delta: delta.into(),
-                });
-            }
+            emit_part_text(
+                ctx,
+                part_id,
+                delta.into(),
+                matches!(part_kind, PartKind::Reasoning),
+            );
         }
         "session.status" => {
             if props["sessionID"].as_str() != Some(ctx.session_id.as_str()) {
@@ -1690,7 +1723,7 @@ mod tests {
             "data: {\"type\":\"message.part.delta\",\"properties\":{\"sessionID\":\"ses_1\",\"messageID\":\"msg_a\",\"partID\":\"prt_t\",\"field\":\"text\",\"delta\":\" world\"}}\n\n",
             "data: {\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"id\":\"prt_t\",\"sessionID\":\"ses_1\",\"messageID\":\"msg_a\",\"type\":\"text\",\"text\":\"Hello world!\"}}}\n\n",
             "data: {\"type\":\"permission.asked\",\"properties\":{\"id\":\"perm_1\",\"sessionID\":\"ses_1\",\"permission\":\"bash\"}}\n\n",
-            "data: {\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"id\":\"prt_tool\",\"sessionID\":\"ses_1\",\"messageID\":\"msg_a\",\"type\":\"tool\",\"callID\":\"call_1\",\"tool\":\"bash\",\"state\":{\"status\":\"running\",\"input\":{\"command\":\"ls\"}}}}}\n\n",
+            "data: {\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"id\":\"prt_tool\",\"sessionID\":\"ses_1\",\"messageID\":\"msg_a\",\"type\":\"tool\",\"callID\":\"call_1\",\"tool\":\"bash\",\"state\":{\"status\":\"running\",\"input\":{\"command\":\"ls\"},\"metadata\":{\"output\":\"running tests\"}}}}}\n\n",
             "data: {\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"id\":\"prt_tool\",\"sessionID\":\"ses_1\",\"messageID\":\"msg_a\",\"type\":\"tool\",\"callID\":\"call_1\",\"tool\":\"bash\",\"state\":{\"status\":\"completed\",\"input\":{\"command\":\"ls\"},\"output\":\"ok\",\"metadata\":{\"exit\":0}}}}}\n\n",
             "data: {\"type\":\"message.part.updated\",\"properties\":{\"part\":{\"id\":\"prt_step\",\"sessionID\":\"ses_1\",\"messageID\":\"msg_a\",\"type\":\"step-finish\",\"cost\":0.02,\"tokens\":{\"input\":10,\"output\":5,\"reasoning\":2,\"cache\":{\"read\":3,\"write\":1}}}}}\n\n",
             "data: {\"type\":\"session.status\",\"properties\":{\"sessionID\":\"ses_1\",\"status\":{\"type\":\"idle\"}}}\n\n",
@@ -1706,27 +1739,39 @@ mod tests {
         assert!(perm_req.contains(r#""reply":"always""#));
 
         let emitted = lock(&events).clone();
+        assert_eq!(
+            emitted[1],
+            json!({"kind": "thinking", "messageId": "prt_r", "delta": "thinking"})
+        );
+        assert_eq!(
+            emitted[2],
+            json!({"kind": "thinking", "messageId": "prt_r", "delta": " more"})
+        );
+        let mut emitted = emitted;
+        emitted.drain(1..3);
         let kinds: Vec<_> = emitted
             .iter()
             .map(|e| e["kind"].as_str().unwrap())
             .collect();
         assert_eq!(
             kinds,
-            ["session", "text", "text", "text", "tool", "tool", "done", "status"]
+            ["session", "text", "text", "text", "tool", "tool", "tokens", "done", "status"]
         );
         assert_eq!(emitted[0]["model"], "anthropic/claude-sonnet");
         assert_eq!(emitted[1]["delta"], "Hello");
         assert_eq!(emitted[2]["delta"], " world");
         assert_eq!(emitted[3]["delta"], "!");
         assert_eq!(emitted[4]["state"], "started");
+        assert_eq!(emitted[4]["output"], "running tests");
         assert_eq!(emitted[5]["state"], "done");
         assert_eq!(emitted[5]["output"], "ok");
         assert_eq!(emitted[6]["usage"]["inputTokens"], 10);
         assert_eq!(emitted[6]["usage"]["outputTokens"], 7);
         assert_eq!(emitted[6]["usage"]["cacheReadTokens"], 3);
         assert_eq!(emitted[6]["usage"]["cacheWriteTokens"], 1);
-        assert_eq!(emitted[6]["costUsd"], 0.02);
-        assert_eq!(emitted[7]["status"], "idle");
+        assert_eq!(emitted[6]["usage"], emitted[7]["usage"]);
+        assert_eq!(emitted[7]["costUsd"], 0.02);
+        assert_eq!(emitted[8]["status"], "idle");
     }
 
     #[test]
