@@ -232,6 +232,93 @@ fn probe_version(
     Ok(cap(&text, 120))
 }
 
+/// npm package that publishes a provider's CLI. Providers without a public version feed
+/// (Antigravity, Cursor, Kiro, fx, Muse), or an ambiguous one (Grok), return `None` and are never
+/// reported as outdated.
+fn npm_package(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "claude" => "@anthropic-ai/claude-code",
+        "codex" => "@openai/codex",
+        "opencode" => "opencode-ai",
+        "pi" => "@mariozechner/pi-coding-agent",
+        _ => return None,
+    })
+}
+
+/// Leading numeric components of the first version-like token ("codex-cli 0.167.0" -> [0, 167, 0]).
+fn parse_version(text: &str) -> Option<Vec<u64>> {
+    let token = text
+        .split_whitespace()
+        .map(|t| t.trim_start_matches('v'))
+        .find(|t| t.starts_with(|c: char| c.is_ascii_digit()) && t.contains('.'))?;
+    let mut parts = Vec::new();
+    for part in token.split('.') {
+        let digits = part.chars().take_while(char::is_ascii_digit).count();
+        let Ok(number) = part[..digits].parse() else {
+            break;
+        };
+        parts.push(number);
+        // "0-alpha" ends the numeric core: later components belong to the pre-release tag.
+        if digits < part.len() {
+            break;
+        }
+    }
+    (parts.len() >= 2).then_some(parts)
+}
+
+const LATEST_OK_TTL: Duration = Duration::from_secs(6 * 3600);
+const LATEST_FAILED_TTL: Duration = Duration::from_secs(600);
+type LatestEntry = (&'static str, Instant, Option<String>);
+static LATEST_CACHE: Mutex<Vec<LatestEntry>> = Mutex::new(Vec::new());
+
+/// Newest published version of the provider's CLI, cached; `None` when unknown or offline.
+fn latest_cli_version(kind: &str) -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
+    let package = npm_package(kind)?;
+    let cached = lock(&LATEST_CACHE)
+        .iter()
+        .find(|(name, ..)| *name == package)
+        .map(|(_, at, version)| (at.elapsed(), version.clone()));
+    if let Some((age, version)) = cached {
+        let ttl = if version.is_some() {
+            LATEST_OK_TTL
+        } else {
+            LATEST_FAILED_TTL
+        };
+        if age < ttl {
+            return version;
+        }
+    }
+    let version = fetch_latest(package);
+    let mut cache = lock(&LATEST_CACHE);
+    cache.retain(|(name, ..)| *name != package);
+    cache.push((package, Instant::now(), version.clone()));
+    version
+}
+
+fn fetch_latest(package: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Latest {
+        version: String,
+    }
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?
+        .get(format!("https://registry.npmjs.org/{package}/latest"))
+        .send()
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .json::<Latest>()
+        .ok()
+        .map(|latest| latest.version)
+        .filter(|version| parse_version(version).is_some())
+}
+
 impl Agent {
     pub fn provider_kinds(&self) -> Vec<ProviderKindInfo> {
         let dirs = cli_search_dirs();
@@ -298,19 +385,32 @@ impl Agent {
                 installed: false,
                 version: None,
                 error: Some(format!("{} CLI was not found on PATH.", driver.label)),
+                latest: None,
+                outdated: false,
             });
         };
         let env = profile_env(driver, profile.as_deref());
         let status = match probe_version(&cli, &env, PROBE_TIMEOUT) {
-            Ok(version) => ProviderStatus {
-                installed: true,
-                version: (!version.is_empty()).then_some(version),
-                error: None,
-            },
+            Ok(version) => {
+                let latest = latest_cli_version(driver.kind);
+                let outdated = matches!(
+                    (parse_version(&version), latest.as_deref().and_then(parse_version)),
+                    (Some(installed), Some(newest)) if installed < newest
+                );
+                ProviderStatus {
+                    installed: true,
+                    version: (!version.is_empty()).then_some(version),
+                    error: None,
+                    latest,
+                    outdated,
+                }
+            }
             Err(error) => ProviderStatus {
                 installed: false,
                 version: None,
                 error: Some(error),
+                latest: None,
+                outdated: false,
             },
         };
         if status.installed {
@@ -421,4 +521,39 @@ pub(super) fn provider_kinds_in(dirs: &[PathBuf]) -> Vec<ProviderKindInfo> {
             installed: find_cli_in(driver.binaries, dirs).is_some(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::{npm_package, parse_version};
+
+    #[test]
+    fn parses_versions_from_cli_output() {
+        assert_eq!(parse_version("codex-cli 0.167.0"), Some(vec![0, 167, 0]));
+        assert_eq!(
+            parse_version("2.1.337 (Claude Code)"),
+            Some(vec![2, 1, 337])
+        );
+        assert_eq!(parse_version("v1.5.30"), Some(vec![1, 5, 30]));
+        assert_eq!(parse_version("0.178.0-alpha.2"), Some(vec![0, 178, 0]));
+        assert_eq!(parse_version("no version here"), None);
+        assert_eq!(parse_version(""), None);
+    }
+
+    #[test]
+    fn compares_versions_numerically() {
+        let older = |a, b| parse_version(a) < parse_version(b);
+        assert!(older("0.167.0", "0.177.3"));
+        assert!(older("2.1.9", "2.1.10"));
+        assert!(!older("2.1.346", "2.1.337"));
+        assert!(!older("1.0.0", "1.0.0"));
+    }
+
+    #[test]
+    fn only_providers_with_a_public_feed_are_checked() {
+        assert_eq!(npm_package("codex"), Some("@openai/codex"));
+        assert_eq!(npm_package("claude"), Some("@anthropic-ai/claude-code"));
+        assert_eq!(npm_package("gemini"), None);
+        assert_eq!(npm_package("grok"), None);
+    }
 }

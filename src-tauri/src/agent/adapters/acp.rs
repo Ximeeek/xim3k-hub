@@ -1339,8 +1339,14 @@ fn handle_session_update(
                 return;
             }
             "usage_update" => {
-                if let Some(usage) = parse_token_usage(update) {
-                    guard.turn_usage = Some(usage);
+                if let Some(usage) = parse_token_usage(update.get("usage").unwrap_or(update)) {
+                    if !suppress_updates.load(Ordering::Acquire) {
+                        guard.turn_usage = Some(usage);
+                        drop(guard);
+                        if let Some(emit) = emit {
+                            emit(Event::Tokens { usage });
+                        }
+                    }
                 }
                 return;
             }
@@ -1352,6 +1358,18 @@ fn handle_session_update(
         }
 
         match kind {
+            "agent_thought_chunk" => {
+                if let Some(delta) =
+                    extract_content_text(&update["content"]).filter(|s| !s.is_empty())
+                {
+                    let message_id = update["messageId"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("acp-thinking-{}", guard.turn_seq));
+                    events.push(Event::Thinking { message_id, delta });
+                }
+            }
             "agent_message_chunk" => {
                 if let Some(text) = extract_content_text(&update["content"]) {
                     if !text.is_empty() {
@@ -1567,15 +1585,25 @@ fn extract_content_text(block: &Value) -> Option<String> {
 }
 
 fn extract_tool_output(update: &Value) -> Option<String> {
+    let diffs: Vec<_> = update["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["type"] == "diff")
+        .filter_map(super::acp_diff_text)
+        .collect();
+    if !diffs.is_empty() {
+        return Some(diffs.join("\n"));
+    }
     if let Some(raw) = update.get("rawOutput").filter(|v| !v.is_null()) {
         if let Some(s) = raw.as_str() {
             return Some(s.to_owned());
         }
         if let Some(s) = raw.get("output").and_then(Value::as_str) {
-            return Some(s.to_owned());
+            return Some(super::tool_output_tail(s).to_owned());
         }
         if let Some(s) = raw.get("stdout").and_then(Value::as_str) {
-            return Some(s.to_owned());
+            return Some(super::tool_output_tail(s).to_owned());
         }
         if let Some(s) = raw.get("content").and_then(Value::as_str) {
             return Some(s.to_owned());
@@ -1591,14 +1619,6 @@ fn extract_tool_output(update: &Value) -> Option<String> {
                     if !text.is_empty() {
                         parts.push(text);
                     }
-                }
-            }
-            Some("diff") => {
-                if let Some(text) = item["patch"]["text"]
-                    .as_str()
-                    .or_else(|| item["newText"].as_str())
-                {
-                    parts.push(text.to_owned());
                 }
             }
             Some("terminal") => {
@@ -1650,7 +1670,11 @@ fn parse_token_usage(val: &Value) -> Option<TokenUsage> {
     let cost_usd = val["costUsd"]
         .as_f64()
         .or_else(|| val["totalCostUsd"].as_f64())
-        .or_else(|| val["cost"]["amount"].as_f64());
+        .or_else(|| {
+            (val["cost"]["currency"].as_str() == Some("USD"))
+                .then(|| val["cost"]["amount"].as_f64())
+                .flatten()
+        });
 
     if input.is_none()
         && output.is_none()
@@ -1814,6 +1838,28 @@ fn encode_base64(input: &[u8]) -> String {
         });
     }
     out
+}
+
+#[cfg(test)]
+pub(super) fn assert_thinking_chunk(config: &AcpConfig) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = events.clone();
+    let emit: Emit = Arc::new(move |event| captured.lock().unwrap().push(event));
+    handle_session_update(
+        &json!({"update": {
+            "sessionUpdate": "agent_thought_chunk",
+            "messageId": "m1",
+            "content": { "type": "text", "text": "checking" }
+        }}),
+        &Arc::new(Mutex::new(SharedState::new())),
+        &AtomicBool::new(false),
+        config,
+        Some(&emit),
+    );
+    let events = events.lock().unwrap();
+    assert!(
+        matches!(events.as_slice(), [Event::Thinking { message_id, delta }] if message_id == "m1" && delta == "checking")
+    );
 }
 
 #[cfg(test)]
@@ -1988,6 +2034,32 @@ mod tests {
     }
 
     #[test]
+    fn streams_explicit_usage_and_ignores_context_size() {
+        let config = AcpConfig::new(&["acp"]);
+        let state = Arc::new(Mutex::new(SharedState::new()));
+        let suppressed = AtomicBool::new(false);
+        let logged = Arc::new(Mutex::new(Vec::new()));
+        let capture = Arc::clone(&logged);
+        let emit: Emit = Arc::new(move |event| capture.lock().unwrap().push(event));
+        for update in [
+            json!({"sessionUpdate":"usage_update", "used":999, "size":1000}),
+            json!({"sessionUpdate":"usage_update", "usage":{"inputTokens":12,"outputTokens":5}}),
+        ] {
+            handle_session_update(
+                &json!({"update":update}),
+                &state,
+                &suppressed,
+                &config,
+                Some(&emit),
+            );
+        }
+        let events = logged.lock().unwrap();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], Event::Tokens { usage }
+            if usage.input_tokens == 12 && usage.output_tokens == 5));
+    }
+
+    #[test]
     fn session_update_maps_text_tools_and_plan() {
         let shared = Arc::new(Mutex::new(SharedState::new()));
         let suppress = Arc::new(AtomicBool::new(false));
@@ -2031,7 +2103,9 @@ mod tests {
                     "sessionUpdate": "tool_call_update",
                     "toolCallId": "tc-1",
                     "status": "completed",
-                    "rawOutput": { "output": "[package]\nname = \"xim3k\"" }
+                    "content": [
+                        { "type": "diff", "path": "Cargo.toml", "oldText": "name = \"old\"", "newText": "name = \"xim3k\"" }
+                    ]
                 }
             }),
             &shared,
@@ -2064,7 +2138,10 @@ mod tests {
         assert_eq!(events[1]["name"], "Read file");
         assert_eq!(events[2]["kind"], "tool");
         assert_eq!(events[2]["state"], "done");
-        assert!(events[2]["output"].as_str().unwrap().contains("xim3k"));
+        assert_eq!(
+            events[2]["output"],
+            "diff Cargo.toml\n-name = \"old\"\n+name = \"xim3k\""
+        );
         assert_eq!(events[3]["kind"], "tool");
         assert_eq!(events[3]["name"], "plan");
         assert_eq!(events[3]["state"], "started");

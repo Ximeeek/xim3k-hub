@@ -29,7 +29,26 @@ export interface AgentSession {
   mode?: AgentMode;
   /** Set on sub-agent sessions: the session that delegated to this one. */
   parentSessionId?: string | null;
+  orchestrator?: boolean;
 }
+export interface ProjectSettings {
+  orchestrator: { prompt: string; providerId: string | null; model: string | null; effort: string | null };
+  vaults: Vault[];
+}
+export interface Vault { path: string; label: string; selected: string[] }
+export interface VaultNote { path: string; title: string; description: string }
+export interface SkillSuggestProgress {
+  jobId: string;
+  status: "running" | "done" | "error" | "cancelled";
+  phase: "rules" | "ai";
+  done: number;
+  total: number;
+  selected?: string[];
+  error?: string;
+  hint?: string;
+}
+
+export interface VaultScan { notes: VaultNote[]; truncated: boolean }
 export interface AgentProject { id: string; name: string; path: string; createdAt: Stamp; sessions: AgentSession[] }
 export type ProviderKind = string;
 export interface ProviderKindInfo { kind: ProviderKind; label: string; installed: boolean }
@@ -79,7 +98,7 @@ export function resolveProviderKinds(kinds: readonly ProviderKindInfo[], provide
 }
 export interface AgentProvider { id: string; kind: ProviderKind; label: string; profileDir: string | null; allowSubAgent: boolean; createdAt: Stamp }
 export interface AgentState { projects: AgentProject[]; providers: AgentProvider[] }
-export interface ProviderStatus { installed: boolean; version: string | null; error: string | null }
+export interface ProviderStatus { installed: boolean; version: string | null; error: string | null; latest?: string | null; outdated?: boolean }
 export interface AgentTool {
   toolUseId: string;
   name: string;
@@ -104,9 +123,13 @@ export type AgentEvent =
   | { kind: "status"; status: AgentStatus }
   | { kind: "session"; providerSessionId: string; model?: string }
   | { kind: "text"; messageId: string; delta: string }
+  | { kind: "thinking"; messageId: string; delta: string }
   | { kind: "tool"; toolUseId: string; name: string; input: unknown; state: AgentTool["state"]; output: string | null; childSessionId?: string }
   | { kind: "done"; durationMs: number; costUsd: number | null }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string }
+  | { kind: "tokens"; usage: Omit<UsageTotals, "runs"> }
+  | { kind: "usage" }
+  | { kind: "exited" };
 export interface AgentEnvelope { sessionId: string; event: AgentEvent }
 export interface Transcript {
   messages: AgentMessage[];
@@ -142,7 +165,11 @@ export function applyAgentEvent(transcript: Transcript, event: AgentEvent, now =
   const { messages } = transcript;
   switch (event.kind) {
     case "status": return { ...transcript, status: event.status };
-    case "session": return transcript;
+    case "session":
+    case "thinking":
+    case "usage":
+    case "tokens":
+    case "exited": return transcript;
     case "text": {
       const index = lastIndex(messages, (m) => m.id === event.messageId && m.role === "assistant");
       return { ...transcript, messages: index < 0
@@ -353,7 +380,7 @@ export const DEFAULT_SETTINGS: SessionSettings = { model: null, effort: null, mo
 export function sessionSettings(source: Partial<SessionSettings> | null | undefined): SessionSettings {
   if (!source || typeof source !== "object") return DEFAULT_SETTINGS;
   const effort = typeof source.effort === "string" ? source.effort.trim() : "";
-  return { model: typeof source.model === "string" && source.model ? source.model : null,
+  return { model: typeof source.model === "string" && source.model && source.model !== "default" ? source.model : null,
     effort: effort || null, mode: source.mode === "plan" ? "plan" : "chat" };
 }
 export function setSessionSettings(state: AgentState, sessionId: string, patch: Partial<SessionSettings & Pick<AgentSession, "providerInstanceId">>): AgentState {
@@ -390,11 +417,13 @@ export function toModelsState(raw: unknown): ModelsState {
 export interface ModelChoice { id: string | null; name: string; description: string; efforts: Effort[] }
 const effortsOf = (m: AgentModel | undefined): Effort[] =>
   m?.supportsEffort ? [...new Set(m.effortLevels.map((l) => l.trim()).filter(Boolean))] : [];
-/** "Default" is always offered (it is all that remains if the list fails to load) and borrows the capabilities of the CLI's own default entry. */
+/** Lists concrete backend models when present; keeps a sole `default` alias under its display name or a single fallback when empty. */
 export function modelChoices(models: readonly AgentModel[]): ModelChoice[] {
-  const fallback = models.find((m) => m.id === "default");
-  return [{ id: null, name: "Default", description: fallback?.description || "Use the account's default model", efforts: effortsOf(fallback) },
-    ...models.filter((m) => m.id !== "default").map((m) => ({ id: m.id, name: m.name, description: m.description, efforts: effortsOf(m) }))];
+  const concrete = models.filter((m) => m.id !== "default");
+  if (concrete.length) return concrete.map((m) => ({ id: m.id, name: m.name, description: m.description, efforts: effortsOf(m) }));
+  const sole = models.find((m) => m.id === "default");
+  if (sole) return [{ id: null, name: sole.name || "Default model", description: sole.description || "Use the account's default model", efforts: effortsOf(sole) }];
+  return [{ id: null, name: "Default model", description: "Use the account's default model", efforts: [] }];
 }
 export const currentChoice = (choices: readonly ModelChoice[], model: string | null) => choices.find((c) => c.id === model) ?? choices[0];
 export const reconcileEffort = (effort: Effort | null, choice: ModelChoice) => effort && choice.efforts.includes(effort) ? effort : null;
@@ -462,9 +491,10 @@ export function parseDiff(diff: string, max = 4000): { lines: DiffLine[]; clippe
 
 /** Subscription limit window with a reset time. */
 export interface UsageWindow { id: string; kind: "session" | "weekly" | "other"; label: string; usedPercent: number; resetsAt?: string }
-export interface UsageTotals { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number | null; runs: number }
+export interface UsageTotals { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number | null; runs: number; estimatedTokens?: boolean; estimatedCost?: boolean; unpriced?: boolean }
 /** Per provider instance. `windows` is empty when the provider exposes no limits (see `unavailable`). */
 export interface ProviderUsage {
+  rate?: { mid: number; effectiveDate: string };
   providerId: string;
   checkedAt: string;
   plan?: string;

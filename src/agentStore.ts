@@ -1,9 +1,12 @@
 import { listen } from "@tauri-apps/api/event";
 import { errorText } from "./model";
+import { ProjectActivityStore } from "./projectActivity";
 import { EMPTY_MODELS, EMPTY_STATE, addUserMessage, applyAgentEvent, attachmentKind, descendantIds, emptyTranscript, findSession, newIds, projectOf, sessionSettings, setProviderSubAgent,
   setSessionSettings, setSessionStatus, toAgentState, toGitDiff, toGitStatus, toModelsState, toProviderKinds } from "./agentModel";
 import type { AgentEnvelope, AgentMessage, AgentMode, AgentProvider, AgentSession, AgentState, AttachmentPayload, Effort, GitDiff, GitState,
   ModelsState, ProviderKind, ProviderKindInfo, ProviderStatus, ProviderUsage, Transcript } from "./agentModel";
+
+import type { ProjectSettings, VaultScan } from "./agentModel";
 
 type Transport = {
   call: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -32,6 +35,7 @@ export interface SendOptions { providerId?: string; model?: string | null; effor
  * Checkpoint commands propagate errors to their dialog.
  */
 export class AgentStore {
+  readonly projectActivity = new ProjectActivityStore();
   private snapshot: AgentSnapshot = { state: EMPTY_STATE, providerKinds: [], loading: true, error: "", transcripts: {}, providerStatus: {}, models: {}, git: {}, usage: {} };
   private listeners = new Set<() => void>();
   private gitRequest = new Map<string, number>();
@@ -74,6 +78,7 @@ export class AgentStore {
         this.transport.call<AgentState>("agent_state"),
         this.transport.call<unknown>("agent_provider_kinds").catch(() => null),
       ]);
+      this.projectActivity.syncSessions(state.projects.flatMap((project) => project.sessions.map((session) => session.id)));
       this.publish({
         state: toAgentState(state),
         ...(rawKinds != null && { providerKinds: toProviderKinds(rawKinds) }),
@@ -82,13 +87,18 @@ export class AgentStore {
       });
     } catch (failure) { this.fail(failure); }
   };
-  handleEvent = ({ sessionId, event }: AgentEnvelope) => {
+  handleEvent = (envelope: AgentEnvelope) => {
+    this.projectActivity.receive(envelope);
+    const { sessionId, event } = envelope;
     const status = event.kind === "status" ? event.status : event.kind === "done" ? "idle" : event.kind === "error" ? "error" : null;
     let state = status ? setSessionStatus(this.snapshot.state, sessionId, status) : this.snapshot.state;
     if (event.kind === "session" && event.model) state = setSessionSettings(state, sessionId, { model: event.model });
     // A session that was never opened has no transcript; get_session supplies it later.
     const open = this.snapshot.transcripts[sessionId];
-    this.publish({ state, ...(open && { transcripts: { ...this.snapshot.transcripts, [sessionId]: applyAgentEvent(open, event) } }) });
+    const updated = open && applyAgentEvent(open, event);
+    if (state !== this.snapshot.state || updated !== open) {
+      this.publish({ state, ...(updated !== open && updated && { transcripts: { ...this.snapshot.transcripts, [sessionId]: updated } }) });
+    }
     // A finished turn probably changed files; only projects whose git state was already requested are refreshed.
     const projectId = event.kind === "done" ? projectOf(state, sessionId)?.id : undefined;
     if (projectId && this.snapshot.git[projectId]) void this.loadGit(projectId);
@@ -166,6 +176,21 @@ export class AgentStore {
       this.handleEvent({ sessionId, event: { kind: "error", message: errorText(failure) } });
     }
   };
+  projectSettings = (projectId: string) => this.transport.call<ProjectSettings>("agent_project_settings", { projectId });
+  setProjectSettings = (projectId: string, settings: ProjectSettings) =>
+    this.transport.call<ProjectSettings>("agent_set_project_settings", { projectId, settings });
+  pickVaultFolder = () => this.transport.call<string | null>("agent_pick_folder");
+  registerSkillVault = (projectId: string, vaultPath: string) =>
+    this.transport.call<void>("agent_register_skill_vault", { projectId, vaultPath });
+  suggestSkills = (projectId: string, vaultPath: string) =>
+    this.transport.call<{ jobId: string }>("agent_suggest_skills", { projectId, vaultPath });
+  skillSuggestStatus = (projectId: string, jobId: string) =>
+    this.transport.call<import("./agentModel").SkillSuggestProgress>("agent_skill_suggest_status", { projectId, jobId });
+  cancelSkillSuggest = (jobId: string) =>
+    this.transport.call<void>("agent_cancel_skill_suggest", { jobId });
+  scanVault = (path: string) => this.transport.call<VaultScan>("agent_scan_vault", { path });
+  defaultOrchestratorRules = () => this.transport.call<string>("agent_default_orchestrator_rules");
+
   checkpoints = (sessionId: string) => this.transport.call<{ messageId: string; prompt: string; hasDiff: boolean }[]>("plugin:agent-checkpoints|list", { sessionId });
   checkpointDiff = (sessionId: string, messageId: string) => this.transport.call<{ files: string; patch: string }>("plugin:agent-checkpoints|diff", { sessionId, messageId });
   revertCheckpoint = async (sessionId: string, messageId: string) => {
@@ -230,9 +255,15 @@ export class AgentStore {
     for (const item of items) if (!(Date.parse(usage[item.providerId]?.checkedAt ?? "") > Date.parse(item.checkedAt))) usage[item.providerId] = item;
     this.publish({ usage });
   }
-  refreshUsage = async (providerId?: string) => {
+  meter(sessionId: string) {
+    return this.transport.call<import("./agentMeterModel").AgentMeter>("agent_meter", { sessionId });
+  }
+  refreshUsage = async (providerId?: string, propagateError = false) => {
     try { this.putUsage(await this.transport.usage(providerId ?? null)); }
-    catch (failure) { this.fail(failure); }
+    catch (failure) {
+      this.fail(failure);
+      if (propagateError) throw failure;
+    }
   };
   gitDiff = async (projectId: string, path?: string): Promise<GitDiff> => {
     try { return toGitDiff(await this.transport.call("agent_git_diff", { projectId, path })); }

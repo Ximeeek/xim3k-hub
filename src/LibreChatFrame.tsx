@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { ArrowLeft, KeyRound } from "lucide-react";
+import { listen } from "@tauri-apps/api/event";
+import type { SkillSuggestProgress } from "./agentModel";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentStore } from "./agentStore";
-import { ProvidersDialog } from "./Agent";
 import type { LibreChatBridge } from "./librechatBridge";
-import { LibreChatCheckpoints } from "./LibreChatCheckpoints";
+import { ProjectGraph } from "./ProjectGraph";
+import { chatSessionId, settingsProjectId } from "./librechatSettingsContext";
 import "./librechat-frame.css";
 
 declare global {
@@ -12,59 +14,100 @@ declare global {
   }
 }
 
-export function LibreChatFrame({ store, bridge, onBack }: {
-  store: AgentStore; bridge: LibreChatBridge | null; onBack: () => void;
+export function LibreChatFrame({ store, bridge, onBack, onLoaded }: {
+  store: AgentStore;
+  bridge: LibreChatBridge | null;
+  onBack: () => void;
+  onLoaded?: () => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const [checkpointSession, setCheckpointSession] = useState<string | null>(null);
-  const [ready, setReady] = useState(false);
-  const [accountsOpen, setAccountsOpen] = useState(false);
-  const { state, providerStatus, error } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const back = useRef(onBack);
+  back.current = onBack;
+  const [graphProject, setGraphProject] = useState<string | null>(null);
+  const closeGraph = useCallback(() => setGraphProject(null), []);
+  const [readyBridge, setReadyBridge] = useState<LibreChatBridge | null>(null);
+
   useEffect(() => {
     if (!bridge) return;
+    let closed = false;
+    let unlisten: (() => void) | undefined;
+    let highlighted: HTMLElement | undefined;
+    const highlight = (zone?: HTMLElement) => {
+      if (zone === highlighted) return;
+      highlighted?.removeAttribute("data-drag-over");
+      highlighted = zone;
+      highlighted?.setAttribute("data-drag-over", "true");
+    };
+    const suggestions = listen<SkillSuggestProgress>("agent-skill-suggest", ({ payload }) => {
+      if (!closed) frame.current?.contentWindow?.postMessage(
+        { type: "xim3k-skill-suggest", progress: payload }, window.location.origin,
+      );
+    }).catch(() => undefined);
+    let drop: { token: string; projectId: string; paths: string[] } | undefined;
+    void getCurrentWebview().onDragDropEvent(({ payload }) => {
+      if (closed) return;
+      if (payload.type === "leave") {
+        highlight();
+        return;
+      }
+      const iframe = frame.current;
+      if (!iframe) return;
+      const x = payload.position.x / window.devicePixelRatio;
+      const y = payload.position.y / window.devicePixelRatio;
+      const rect = iframe.getBoundingClientRect();
+      const zone = document.elementFromPoint(x, y) === iframe
+        ? iframe.contentDocument?.elementFromPoint(x - rect.left, y - rect.top)
+            ?.closest<HTMLElement>("[data-vault-drop]") ?? undefined
+        : undefined;
+      if (payload.type !== "drop") {
+        highlight(zone);
+        return;
+      }
+      highlight();
+      const projectId = zone?.dataset.vaultDrop;
+      if (!projectId || !payload.paths.length) return;
+      const token = crypto.randomUUID();
+      drop = { token, projectId, paths: payload.paths };
+      iframe.contentWindow?.postMessage({ type: "xim3k-vault-drop", token }, window.location.origin);
+    }).then((stop) => {
+      if (closed) stop();
+      else unlisten = stop;
+    }).catch((error) => console.warn("Folder drop unavailable:", error));
+
     const request = (incoming: Request) => {
       if (new URL(incoming.url).origin !== window.location.origin) {
         return Promise.resolve(new Response(null, { status: 403 }));
       }
-      return bridge.request(incoming);
+      const location = frame.current?.contentWindow?.location;
+      const route = location && { pathname: location.pathname, search: location.search, origin: location.origin };
+      return bridge.request(incoming, {
+        sessionId: chatSessionId(route),
+        projectId: () => settingsProjectId(store, bridge, route),
+        takeVaultDrop: (id, token) => {
+          if (drop?.token !== token || drop.projectId !== id) return [];
+          const { paths } = drop;
+          drop = undefined;
+          return paths;
+        },
+        openGraph: setGraphProject,
+        back: () => back.current(),
+      });
     };
     window.xim3kLibreChatRequest = request;
-    setReady(true);
+    setReadyBridge(bridge);
     return () => {
+      closed = true;
+      highlight();
+      unlisten?.();
+      void suggestions.then((stop) => stop?.());
       if (window.xim3kLibreChatRequest === request) delete window.xim3kLibreChatRequest;
     };
-  }, [bridge]);
+  }, [bridge, store]);
 
   return (
     <section className="librechat-frame" aria-label="Agent workspace">
-      <header className="librechat-frame-bar">
-        <button type="button" onClick={onBack}><ArrowLeft size={16} aria-hidden="true" /> Back to hub</button>
-        <button type="button" disabled={!ready} onClick={() => {
-          const path = frame.current?.contentWindow?.location.pathname ?? "";
-          const id = /^\/librechat\/c\/([^/]+)\/?$/.exec(path)?.[1];
-          setCheckpointSession(id && id !== "new" ? decodeURIComponent(id) : "");
-        }}>Checkpoints</button>
-        <button type="button" onClick={() => setAccountsOpen(true)}><KeyRound size={15} aria-hidden="true" /> Provider accounts</button>
-      </header>
-      {ready && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" />}
-      {checkpointSession !== null && <LibreChatCheckpoints store={store} sessionId={checkpointSession}
-        onClose={() => setCheckpointSession(null)}
-        onReverted={() => {
-          bridge?.forgetGeneration(checkpointSession);
-          setCheckpointSession(null);
-          frame.current?.contentWindow?.location.replace(
-            `/librechat/index.html?conversation=${encodeURIComponent(checkpointSession)}`,
-          );
-        }} />}
-      {accountsOpen && (
-        <ProvidersDialog
-          store={store}
-          providers={state.providers}
-          status={providerStatus}
-          error={error}
-          onClose={() => setAccountsOpen(false)}
-        />
-      )}
+      {bridge && bridge === readyBridge && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" onLoad={onLoaded} />}
+      {graphProject !== null && <ProjectGraph store={store} initialProjectId={graphProject} onClose={closeGraph} />}
     </section>
   );
 }

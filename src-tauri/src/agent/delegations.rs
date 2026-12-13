@@ -316,6 +316,7 @@ impl Agent {
         &self,
         sid: &str,
         is_child: bool,
+        orchestrator: bool,
     ) -> (Option<McpEndpoint>, Option<String>) {
         if is_child {
             return (None, None);
@@ -349,9 +350,12 @@ impl Agent {
         lines.push("Delegated agents work in the same project folder and share your files, but cannot see this conversation, so give each a complete, self-contained task.".into());
         lines.push("They may run in parallel: call `delegate_task` several times in one turn to fan out (use `mode: \"async\"` to launch in parallel, then `task_status` to wait).".into());
         lines.push("Verify each reply and summarize it yourself; do not paste it blindly.".into());
-        lines.push(
-            "Prefer delegating independent, well-scoped subtasks and do the rest yourself.".into(),
-        );
+        if !orchestrator {
+            lines.push(
+                "Prefer delegating independent, well-scoped subtasks and do the rest yourself."
+                    .into(),
+            );
+        }
         (Some(endpoint), Some(lines.join("\n")))
     }
 

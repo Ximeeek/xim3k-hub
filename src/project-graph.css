@@ -1,0 +1,127 @@
+.project-graph-dialog {
+  width: min(950px, 94vw);
+  max-height: 92vh;
+  padding: 0;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+}
+
+.project-graph-dialog > header,
+.project-activity-feed > header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.project-graph-dialog h2,
+.project-graph-dialog h3,
+.project-graph-dialog p { margin: 0; }
+
+.project-graph-dialog > p { padding: 16px; }
+.project-graph-dialog > header > button,
+.project-activity-feed > header > button { margin-left: auto; flex-shrink: 0; }
+
+.project-graph-dialog button:not(.project-graph-node),
+.project-graph-dialog select {
+  min-height: 40px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--paper);
+}
+
+.project-graph-dialog select { min-width: 0; max-width: 65%; }
+.project-graph-dialog button:hover { border-color: var(--orange); }
+.project-graph-content { display: grid; grid-template-rows: minmax(0, auto) auto minmax(120px, 1fr); height: min(690px, 75vh); }
+
+.project-graph-canvas {
+  min-height: 0;
+  max-height: 36vh;
+  overflow: auto;
+  background-image: radial-gradient(circle, var(--line) .75px, transparent .9px);
+  background-size: 19px 19px;
+  border-bottom: 1px solid var(--line);
+}
+
+.project-graph-stage { position: relative; margin-inline: auto; }
+.project-graph-stage > svg { position: absolute; inset: 0; pointer-events: none; }
+.project-graph-stage path { stroke: var(--orange); stroke-opacity: .65; stroke-width: 1.5; fill: none; }
+
+.project-graph-node {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 216px;
+  height: 68px;
+  padding: 8px 12px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  box-shadow: 0 3px 9px #0000000c;
+}
+
+.project-graph-node[aria-pressed="true"] { border-color: var(--orange); outline: 1px solid var(--orange); }
+.project-node-copy { display: grid; gap: 2px; min-width: 0; font-size: 11px; }
+.project-node-copy > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.project-node-copy strong { font-size: 13px; }
+.project-node-status { text-transform: capitalize; }
+.project-graph-node[data-status="working"] .project-node-status,
+.project-graph-node[data-status="done"] .project-node-status,
+.project-activity-result[data-state="done"] { color: var(--success, #388255); }
+.project-graph-node[data-status="error"] .project-node-status,
+.project-activity-result[data-state="error"],
+.project-activity-row[data-kind="error"] strong { color: var(--danger, #c94444); }
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-motion="full"] .project-graph-node[data-status="working"] { animation: project-graph-pulse 1.6s ease-in-out infinite; }
+}
+
+@keyframes project-graph-pulse {
+  50% { box-shadow: 0 0 0 4px color-mix(in srgb, var(--success, #58b77c) 22%, transparent); }
+}
+
+.project-graph-empty,
+.project-activity-scroll > p { padding: 10px 16px; }
+.project-activity-feed { display: flex; flex-direction: column; min-height: 0; grid-row: 3; }
+.project-activity-feed > header p { font-size: 12px; overflow-wrap: anywhere; }
+.project-activity-scroll { min-height: 0; overflow: auto; overflow-anchor: none; }
+.project-activity-scroll ol { padding: 0 16px; margin: 0; list-style: none; }
+.project-activity-row { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.project-activity-row > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.project-activity-row time, .project-activity-result { font-size: 11px; }
+.project-activity-row pre { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 13em; overflow: auto; }
+.project-activity-row[data-kind="thinking"] pre { color: var(--muted, var(--ink)); }
+
+.project-graph-dialog h2,
+.project-activity-feed h3,
+.project-activity-row button,
+.project-graph-hint {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.project-graph-hint {
+  padding: 6px 16px;
+  color: var(--muted, var(--ink));
+  font-size: 12px;
+}
+
+.project-graph-empty {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  color: var(--muted, var(--ink));
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-motion="full"] .project-graph-dialog button { transition: border-color 150ms, background-color 150ms; }
+}

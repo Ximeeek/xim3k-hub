@@ -10,7 +10,7 @@ use crate::{
 };
 use serde_json::{json, Map, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -63,10 +63,13 @@ struct ToolEntry {
 #[derive(Default)]
 struct StreamState {
     message_id: String,
+    streamed_thinking: HashSet<Option<u64>>,
     tools: HashMap<String, ToolEntry>,
     last_cost: f64,
     resumed: bool,
     turn_active: bool,
+    previous_usage: TokenUsage,
+    message_usage: TokenUsage,
 }
 
 struct Shared {
@@ -235,7 +238,12 @@ impl Adapter for ClaudeAdapter {
         }
 
         self.shared.interrupted.store(false, Ordering::Release);
-        lock(&self.shared.stream).turn_active = true;
+        {
+            let mut stream = lock(&self.shared.stream);
+            stream.turn_active = true;
+            stream.previous_usage = TokenUsage::default();
+            stream.message_usage = TokenUsage::default();
+        }
         (self.shared.emit)(Event::Status {
             status: Status::Running,
         });
@@ -555,10 +563,36 @@ fn handle_line(
                 return;
             }
             let ev = &msg["event"];
+            let usage = stream_token_usage(&mut lock(&shared.stream), ev);
+            if let Some(usage) = usage {
+                (shared.emit)(Event::Tokens { usage });
+            }
             match ev["type"].as_str() {
                 Some("message_start") => {
                     if let Some(id) = ev["message"]["id"].as_str() {
-                        lock(&shared.stream).message_id = id.to_owned();
+                        let mut st = lock(&shared.stream);
+                        st.message_id = id.to_owned();
+                        st.streamed_thinking.clear();
+                    }
+                }
+                Some("content_block_delta")
+                    if ev["delta"]["type"].as_str() == Some("thinking_delta") =>
+                {
+                    if let Some(delta) = ev["delta"]["thinking"].as_str().filter(|s| !s.is_empty())
+                    {
+                        let message_id = {
+                            let mut st = lock(&shared.stream);
+                            st.streamed_thinking.insert(ev["index"].as_u64());
+                            if st.message_id.is_empty() {
+                                "msg".to_owned()
+                            } else {
+                                st.message_id.clone()
+                            }
+                        };
+                        (shared.emit)(Event::Thinking {
+                            message_id,
+                            delta: delta.to_owned(),
+                        });
                     }
                 }
                 Some("content_block_delta")
@@ -588,7 +622,30 @@ fn handle_line(
             let Some(blocks) = msg["message"]["content"].as_array() else {
                 return;
             };
-            for b in blocks {
+            for (index, b) in blocks.iter().enumerate() {
+                if b["type"].as_str() == Some("thinking") && msg["parent_tool_use_id"].is_null() {
+                    if let Some(delta) = b["thinking"].as_str().filter(|s| !s.is_empty()) {
+                        let message_id = {
+                            let st = lock(&shared.stream);
+                            let id = msg["message"]["id"].as_str().unwrap_or(&st.message_id);
+                            if id == st.message_id
+                                && (st.streamed_thinking.contains(&Some(index as u64))
+                                    || st.streamed_thinking.contains(&None))
+                            {
+                                continue;
+                            }
+                            if id.is_empty() {
+                                "msg".to_owned()
+                            } else {
+                                id.to_owned()
+                            }
+                        };
+                        (shared.emit)(Event::Thinking {
+                            message_id,
+                            delta: delta.to_owned(),
+                        });
+                    }
+                }
                 if b["type"].as_str() != Some("tool_use") {
                     continue;
                 }
@@ -652,6 +709,24 @@ fn handle_line(
                     || (String::new(), Value::Object(Map::new())),
                     |t| (t.name, t.input),
                 );
+                let output = if matches!(name.as_str(), "Bash" | "BashOutput") {
+                    let stdout = msg["tool_use_result"]["stdout"]
+                        .as_str()
+                        .filter(|s| !s.is_empty());
+                    super::tool_output_tail(if is_error {
+                        &out
+                    } else {
+                        stdout.unwrap_or(&out)
+                    })
+                    .to_owned()
+                } else if blocks.len() == 1
+                    && matches!(name.as_str(), "Edit" | "MultiEdit" | "Write")
+                {
+                    file_edit_patch(&msg["tool_use_result"])
+                        .unwrap_or_else(|| trunc(&out, MAX_TOOL_OUTPUT))
+                } else {
+                    trunc(&out, MAX_TOOL_OUTPUT)
+                };
                 (shared.emit)(Event::Tool {
                     tool_use_id: id.to_owned(),
                     name,
@@ -661,7 +736,7 @@ fn handle_line(
                     } else {
                         ToolState::Done
                     },
-                    output: Some(trunc(&out, MAX_TOOL_OUTPUT)),
+                    output: Some(output),
                 });
             }
         }
@@ -674,6 +749,7 @@ fn handle_line(
                 st.turn_active = false;
                 st.tools.clear();
                 st.message_id.clear();
+                st.streamed_thinking.clear();
                 let turn_cost = total_cost.map(|c| c - st.last_cost);
                 if let Some(c) = total_cost {
                     st.last_cost = c;
@@ -729,11 +805,33 @@ fn build_session_args(launch: &Launch, turn: &Turn) -> Vec<String> {
         "--include-partial-messages".into(),
         "--permission-mode".into(),
         mode_str(turn.mode).into(),
-        "--allow-dangerously-skip-permissions".into(),
         "--permission-prompt-tool=stdio".into(),
         "--setting-sources".into(),
-        "user,project,local".into(),
+        if launch.ephemeral {
+            String::new()
+        } else {
+            "user,project,local".into()
+        },
     ];
+    if !launch.ephemeral {
+        args.push("--allow-dangerously-skip-permissions".into());
+    }
+    if launch.ephemeral {
+        args.extend(
+            [
+                "--no-session-persistence",
+                "--tools=",
+                "--disallowedTools",
+                "*",
+                "--disable-slash-commands",
+                "--safe-mode",
+                "--strict-mcp-config",
+                "--mcp-config",
+                r#"{"mcpServers":{}}"#,
+            ]
+            .map(str::to_owned),
+        );
+    }
     if let Some(resume) = launch.resume.as_deref().filter(|s| !s.is_empty()) {
         push_arg(&mut args, "--resume", resume);
     }
@@ -962,6 +1060,37 @@ fn make_window(
     }
 }
 
+fn stream_token_usage(state: &mut StreamState, event: &Value) -> Option<TokenUsage> {
+    let usage = match event["type"].as_str()? {
+        "message_start" => {
+            state.previous_usage.accumulate(state.message_usage);
+            state.message_usage = TokenUsage::default();
+            &event["message"]["usage"]
+        }
+        "message_delta" => &event["usage"],
+        _ => return None,
+    };
+    if !usage.is_object() {
+        return None;
+    }
+    let current = &mut state.message_usage;
+    current.input_tokens = usage["input_tokens"]
+        .as_u64()
+        .unwrap_or(current.input_tokens);
+    current.output_tokens = usage["output_tokens"]
+        .as_u64()
+        .unwrap_or(current.output_tokens);
+    current.cache_read_tokens = usage["cache_read_input_tokens"]
+        .as_u64()
+        .unwrap_or(current.cache_read_tokens);
+    current.cache_write_tokens = usage["cache_creation_input_tokens"]
+        .as_u64()
+        .unwrap_or(current.cache_write_tokens);
+    let mut total = state.previous_usage;
+    total.accumulate(*current);
+    Some(total)
+}
+
 fn parse_token_usage(u: Option<&Value>, cost_usd: Option<f64>) -> Option<TokenUsage> {
     let u = u.filter(|v| v.is_object())?;
     let count = |key: &str| {
@@ -977,6 +1106,32 @@ fn parse_token_usage(u: Option<&Value>, cost_usd: Option<f64>) -> Option<TokenUs
         cache_write_tokens: count("cache_creation_input_tokens"),
         cost_usd,
     })
+}
+
+fn file_edit_patch(result: &Value) -> Option<String> {
+    use std::fmt::Write as _;
+
+    let path = result["filePath"].as_str()?;
+    let hunks = result["structuredPatch"].as_array()?;
+    if hunks.is_empty() {
+        return None;
+    }
+    let mut patch = format!("--- {path}\n+++ {path}");
+    for hunk in hunks {
+        let old_start = hunk["oldStart"].as_u64()?;
+        let old_lines = hunk["oldLines"].as_u64()?;
+        let new_start = hunk["newStart"].as_u64()?;
+        let new_lines = hunk["newLines"].as_u64()?;
+        let _ = write!(
+            patch,
+            "\n@@ -{old_start},{old_lines} +{new_start},{new_lines} @@"
+        );
+        for line in hunk["lines"].as_array()? {
+            patch.push('\n');
+            patch.push_str(line.as_str()?);
+        }
+    }
+    Some(patch)
 }
 
 fn extract_tool_result_text(content: &Value) -> String {
@@ -1215,6 +1370,7 @@ mod tests {
     #[test]
     fn builds_cli_args_with_mcp_instructions_resume_model_effort_and_mode() {
         let launch = Launch {
+            ephemeral: false,
             cwd: PathBuf::from("/proj"),
             env: vec![],
             cli: PathBuf::from("claude"),
@@ -1267,10 +1423,44 @@ mod tests {
     }
 
     #[test]
+    fn streams_thinking_and_uses_unstreamed_assistant_blocks() {
+        let (shared, events) = test_shared(false);
+        for line in [
+            r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"checking"}}}"#,
+            r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"thinking","thinking":"checking"},{"type":"thinking","thinking":"fallback"}]}}"#,
+        ] {
+            handle_line(line, &|_| Ok(()), &shared);
+        }
+
+        let events = lock(&events);
+        assert!(matches!(events.as_slice(), [
+            Event::Thinking { message_id, delta },
+            Event::Thinking { message_id: fallback_id, delta: fallback },
+        ] if message_id == "m1" && delta == "checking" && fallback_id == "m1" && fallback == "fallback"));
+    }
+
+    #[test]
+    fn streams_structured_edit_patch() {
+        let (shared, events) = test_shared(false);
+        for line in [
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"e1","name":"Edit","input":{"file_path":"main.rs"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"e1","content":"edited"}]},"tool_use_result":{"filePath":"main.rs","structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-old","+new"]}]}}"#,
+        ] {
+            handle_line(line, &|_| Ok(()), &shared);
+        }
+        let events = lock(&events);
+        assert!(
+            matches!(events.as_slice(), [_, Event::Tool { state: ToolState::Done, output: Some(out), .. }]
+            if out == "--- main.rs\n+++ main.rs\n@@ -1,1 +1,1 @@\n-old\n+new")
+        );
+    }
+
+    #[test]
     fn maps_stream_json_turn_events_truncation_plan_and_hidden_tools() {
         let (shared, events) = test_shared(false);
         let long_input = "x".repeat(900);
-        let long_output = "y".repeat(5000);
+        let long_output = format!("{}tail", "y".repeat(5000));
         let long_plan = "step ".repeat(300);
 
         let lines = [
@@ -1311,7 +1501,7 @@ mod tests {
             matches!(&evs[4], Event::Tool { tool_use_id, state: ToolState::Started, .. } if tool_use_id == "p1")
         );
         assert!(
-            matches!(&evs[5], Event::Tool { tool_use_id, name, state: ToolState::Done, output: Some(out), .. } if tool_use_id == "t1" && name == "Bash" && out.chars().count() == 4000)
+            matches!(&evs[5], Event::Tool { tool_use_id, name, state: ToolState::Done, output: Some(out), .. } if tool_use_id == "t1" && name == "Bash" && out.chars().count() == 4000 && out.ends_with("tail"))
         );
         assert!(
             matches!(&evs[6], Event::Tool { tool_use_id, state: ToolState::Error, output: Some(out), .. } if tool_use_id == "p1" && out == "nope")
@@ -1326,6 +1516,31 @@ mod tests {
             }
         ));
         assert_eq!(evs.len(), 9);
+    }
+
+    #[test]
+    fn stream_usage_combines_message_buckets_and_replaces_cumulative_deltas() {
+        let mut state = StreamState::default();
+        for event in [
+            json!({"type":"message_start", "message":{"usage":{"input_tokens":8,"cache_read_input_tokens":16}}}),
+            json!({"type":"message_delta", "usage":{"output_tokens":5}}),
+            json!({"type":"message_delta", "usage":{"output_tokens":7}}),
+        ] {
+            assert!(stream_token_usage(&mut state, &event).is_some());
+        }
+        let total = stream_token_usage(
+            &mut state,
+            &json!({"type":"message_start", "message":{"usage":{"input_tokens":2}}}),
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                total.input_tokens,
+                total.output_tokens,
+                total.cache_read_tokens
+            ),
+            (10, 7, 16)
+        );
     }
 
     #[test]

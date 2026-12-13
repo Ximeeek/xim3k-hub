@@ -1,0 +1,176 @@
+import { createHash } from "node:crypto";
+import { cp, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = (path) => fileURLToPath(new URL(path, import.meta.url));
+const overlay = here("./librechat-overlay/");
+const models = ["agentMeterModel.ts", "agentModel.ts", "agentUsageModel.ts", "projectSettingsModel.ts"];
+const tabs = [
+  ["Providers", "KeyRound", "accounts login install sub-agent"],
+  ["Usage", "ChartNoAxesColumn", "limits tokens cost quota"],
+];
+const key = (tab) => "com_xim3k_" + tab.toLowerCase();
+const labels = Object.fromEntries([
+  ...tabs.map(([tab]) => [key(tab), tab]),
+  ["com_xim3k_agent", "Agent"],
+  ["com_xim3k_project_settings", "Project settings"],
+  ["com_xim3k_checkpoints", "Checkpoints"],
+  ["com_xim3k_project_activity", "Project activity"],
+  ["com_xim3k_back", "Back to hub"],
+]);
+
+export function replaceOnce(source, before, after, file) {
+  const offset = source.indexOf(before);
+  if (offset === -1 || source.indexOf(before, offset + before.length) !== -1) {
+    throw new Error(`LibreChat overlay could not patch ${file}: expected exactly one match for ${JSON.stringify(before)}.`);
+  }
+  return source.slice(0, offset) + after + source.slice(offset + before.length);
+}
+
+export async function overlayHash() {
+  const files = [
+    here("./build-librechat.mjs"), fileURLToPath(import.meta.url),
+    ...(await readdir(overlay)).sort().map((name) => join(overlay, name)),
+    ...models.map((name) => here("../src/" + name)),
+  ];
+  const hash = createHash("sha256");
+  for (const file of files) {
+    const bytes = await readFile(file);
+    hash.update(String(bytes.length) + ":").update(bytes);
+  }
+  return hash.digest("hex");
+}
+
+export async function applyOverlay(source) {
+  const client = join(source, "client", "src");
+  const nav = join(client, "components", "Nav");
+  const destination = join(nav, "SettingsTabs", "Xim3k");
+  await mkdir(destination, { recursive: true });
+  await cp(overlay, destination, { recursive: true });
+  for (const name of models) await cp(here("../src/" + name), join(destination, name));
+
+  const patch = async (file, replacements, root = nav) => {
+    const path = join(root, file);
+    let content = (await readFile(path, "utf8")).replace(/\r\n/g, "\n");
+    for (const [before, after] of replacements) content = replaceOnce(content, before, after, file);
+    await writeFile(path, content);
+  };
+  await patch("Settings/types.ts", [
+    ["import { MessageSquare, Info, Brain }", `import { MessageSquare, Info, Brain, ${tabs.map(([, icon]) => icon).join(", ")} }`],
+    ["export type SettingsTab =", "export const AGENT_TABS = [" + tabs.map(([tab]) => `'${tab.toLowerCase()}'`).join(", ") + "] as const;\nexport type SettingsTab =\n  | (typeof AGENT_TABS)[number]"],
+    ["export type SectionId =", "export type SectionId =\n  | (typeof AGENT_TABS)[number]"],
+    ["    show: (ctx) => ctx.aboutEnabled,\n  },\n];", "    show: (ctx) => ctx.aboutEnabled,\n  },\n" + tabs.map(([tab, icon]) =>
+      `  { id: '${tab.toLowerCase()}', labelKey: '${key(tab)}', icon: createElement(${icon}, { className: 'icon-sm', 'aria-hidden': true }), sections: [{ id: '${tab.toLowerCase()}', labelKey: '${key(tab)}' }] },`).join("\n") + "\n];"],
+  ]);
+  await patch("Settings/registry.tsx", [
+    ["export const registry: SettingEntry[] = [",
+      tabs.map(([tab]) => `import ${tab} from '../SettingsTabs/Xim3k/${tab}';`).join("\n") +
+      "\n\nexport const registry: SettingEntry[] = [\n" + tabs.map(([tab, , words]) =>
+        `  { id: 'xim3k-${tab.toLowerCase()}', tab: '${tab.toLowerCase()}', section: '${tab.toLowerCase()}', labelKey: '${key(tab)}', keywords: ${JSON.stringify(words.split(" "))}, Component: ${tab} },`).join("\n")],
+  ]);
+  await patch("Settings/Sidebar.tsx", [
+    ["import * as Tabs", "import { Fragment } from 'react';\nimport * as Tabs"],
+    ["import { TABS }", "import { AGENT_TABS, TABS }"],
+    ["          {tabs.map((tab) => (\n            <Tabs.Trigger",
+      `          {tabs.map((tab) => (
+            <Fragment key={tab.id}>
+              {tab.id === AGENT_TABS[0] && (
+                <div className="text-text-secondary mt-2 px-3 text-xs font-medium tracking-wide uppercase">
+                  {localize('com_xim3k_agent')}
+                </div>
+              )}
+            <Tabs.Trigger`],
+    ["              key={tab.id}\n", ""],
+    ["            </Tabs.Trigger>\n", "            </Tabs.Trigger>\n            </Fragment>\n"],
+  ]);
+  const chat = join(client, "components", "Chat");
+  await patch("Menus/Endpoints/CustomMenu.tsx", [
+    ["  popoverClassName?: string;", "  popoverClassName?: string;\n  dropdown?: boolean;"],
+    ["    popoverClassName,\n", "    popoverClassName,\n    dropdown = false,\n"],
+    ["    placement: inlineSide(direction, parent ? 'end' : 'start'),",
+      "    placement: dropdown ? (direction === 'rtl' ? 'bottom-end' : 'bottom-start') : inlineSide(direction, parent ? 'end' : 'start'),"],
+    ["        overlap\n", "        overlap={!dropdown}\n"],
+  ], chat);
+  await patch("Header.tsx", [
+    ["import { useParams }", "import SessionSlot from '../Nav/SettingsTabs/Xim3k/SessionSlot';\nimport '../Nav/SettingsTabs/Xim3k/UsageMeter';\nimport useProjectMenu from '../Nav/SettingsTabs/Xim3k/ProjectMenu';\nimport { projectMenuScope } from '../Nav/SettingsTabs/Xim3k/projectMenuScope';\nimport { useLocation, useParams }"],
+    ["  const { user } = useAuthContext();", `  const { search } = useLocation();
+  const projectMenu = useProjectMenu(projectMenuScope(
+    isNewChat ? undefined : routeConversationId,
+    new URLSearchParams(search).get('projectId'),
+    conversation,
+  ));
+
+  const { user } = useAuthContext();`],
+    ["          <Session\n", "          <SessionSlot key={sessionConversationId}><Session\n"],
+    ["            files={!readOnly}\n          />\n", "            files={!readOnly}\n          /></SessionSlot>\n"],
+    ["            startupConfig={startupConfig}", "            projectItems={projectMenu.items}\n            startupConfig={startupConfig}"],
+    ["            isSharedButtonEnabled={startupConfig", "            projectItems={projectMenu.items}\n            isSharedButtonEnabled={startupConfig"],
+    ["        {/* Avoid mounting a second action tree", `        {projectMenu.button}
+        {/* Avoid mounting a second action tree`],
+    ["      {handoff?.dialog}", "      {handoff?.dialog}\n      {projectMenu.dialog}"],
+  ], chat);
+  // The usage meter renders next to the assistant's name; the chat package reaches the client
+  // component through this global, which UsageMeter.tsx sets when it loads.
+  await patch("MessageRow.tsx", [
+    ["import type { ReactNode, ReactElement } from 'react';", "import type { ReactNode, ReactElement, ComponentType } from 'react';"],
+    ["  timestamp,\n  align,\n}: Pick<MessageRowProps, 'icon' | 'label' | 'hoverLabel' | 'headerPrefix' | 'timestamp'> & {\n  align: 'start' | 'end';\n}) {",
+      "  timestamp,\n  align,\n  meterMessageId,\n}: Pick<MessageRowProps, 'icon' | 'label' | 'hoverLabel' | 'headerPrefix' | 'timestamp'> & {\n  align: 'start' | 'end';\n  meterMessageId?: string;\n}) {\n  const AuthorMeter = (globalThis as { __xim3kAuthorMeter?: ComponentType<{ messageId: string }> }).__xim3kAuthorMeter;"],
+    ["      <HeaderLabel label={label} hoverLabel={hoverLabel} />\n      {align === 'start' && (", "      <HeaderLabel label={label} hoverLabel={hoverLabel} />\n      {align === 'start' && meterMessageId != null && AuthorMeter != null && <AuthorMeter messageId={meterMessageId} />}\n      {align === 'start' && ("],
+    ["              align: isCreatedByUser ? 'end' : 'start',\n", "              align: isCreatedByUser ? 'end' : 'start',\n              meterMessageId: isCreatedByUser ? undefined : message?.messageId,\n"],
+  ], join(source, "packages", "chat", "src", "components", "messages"));
+  await patch("ExportAndShareMenu.tsx", [
+    ["  handoffItem,\n", "  handoffItem,\n  projectItems = [],\n"],
+    ["  handoffItem?: MenuItemProps;", "  handoffItem?: MenuItemProps;\n  projectItems?: MenuItemProps[];"],
+    ["  if (!show && !handoffItem) {", `  const menuItems = show ? [...items] : [];
+  if (handoffItem) menuItems.push(handoffItem);
+  if (projectItems.length) {
+    if (menuItems.length) menuItems.push({ separate: true });
+    menuItems.push(...projectItems);
+  }
+
+  if (!menuItems.length) {`],
+    ["items={handoffItem ? [...(show ? items : []), handoffItem] : items}", "items={menuItems}"],
+  ], chat);
+  await patch("Menus/HeaderMenu.tsx", [
+    ["  handoffItem,\n", "  handoffItem,\n  projectItems = [],\n"],
+    ["  handoffItem?: t.MenuItemProps;", "  handoffItem?: t.MenuItemProps;\n  projectItems?: t.MenuItemProps[];"],
+    ["  if (items.length === 0) {", "  if (projectItems.length) pushGroup(...projectItems);\n\n  if (items.length === 0) {"],
+  ], chat);
+  await patch("AccountSettings.tsx", [
+    ["  LogOut,", "  LogOut,\n  ArrowLeft,"],
+    ["import { settingsOpenAtom }", "import { api } from './SettingsTabs/Xim3k/shared';\nimport { useToastContext } from '@librechat/client';\nimport { settingsOpenAtom }"],
+    ["  const { user, logout }", "  const { showToast } = useToastContext();\n  const { user, logout }"],
+    ["        <Menu.MenuItem onClick={() => logout()}", `        <Menu.MenuItem onClick={() => {
+          void api('back', {}).catch((error) => showToast({ message: String(error), status: 'error' }));
+        }} className="select-item text-sm">
+          <ArrowLeft className="icon-md rtl:-scale-x-100" aria-hidden="true" />
+          {localize('com_xim3k_back')}
+        </Menu.MenuItem>
+        <Menu.MenuItem onClick={() => logout()}`],
+  ]);
+  // The pinned npm lock uses Rolldown 1.1, which removed tsdown's experimental CSS loader.
+  // The SPA already imports style.css, so let its Vite pipeline resolve these same styles.
+  await patch("tsdown.config.mjs", [
+    ["  css: { inject: false },", "  loader: { '.css': 'empty' },"],
+  ], join(source, "packages", "client"));
+  const en = join(client, "locales", "en", "translation.json");
+  const translations = JSON.parse(await readFile(en, "utf8"));
+  for (const key of Object.keys(labels)) {
+    if (Object.hasOwn(translations, key)) throw new Error(`LibreChat translation already exists: ${key}`);
+  }
+  await writeFile(en, JSON.stringify({ ...translations, ...labels }, null, 2) + "\n");
+}
+
+
+export async function writeClientStyles(source) {
+  const sheets = [
+    "components/AnimatedTabs.css", "components/ChoiceCards.css", "components/AnimatePopover.css",
+    "components/Dropdown.css", "components/Field.css", "components/InputNumber.css",
+    "components/Tooltip.css", "svgs/Spinner.css", "theme/highContrast.css",
+    "theme/preflight.css", "theme/parts.css", "theme/prose.css", "theme/syntax.css",
+  ];
+  const client = join(source, "packages", "client");
+  await Promise.all(sheets.map((sheet) => readFile(join(client, "src", sheet))));
+  await writeFile(join(client, "dist", "style.css"), sheets.map((sheet) => `@import '../src/${sheet}';`).join("\n") + "\n");
+}

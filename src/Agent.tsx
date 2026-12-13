@@ -372,6 +372,9 @@ function providerSummary(status: ProviderStatus | undefined) {
   if (status.error) return status.error;
   return status.installed ? `Installed${status.version ? ` · ${status.version}` : ""}` : "Not installed";
 }
+function providerUpdate(status: ProviderStatus | undefined) {
+  return status?.installed && status.outdated && status.latest ? `Update available: ${status.latest}` : "";
+}
 const LOGIN_HINT: Partial<Record<ProviderKind, ReactNode>> = {
   claude: <>Run <code>/login</code> in the console window.</>,
   codex: <>Complete <code>codex login</code> in the console window.</>,
@@ -397,7 +400,7 @@ export function ProvidersDialog({ onClose, ...panel }: PanelProps & { onClose: (
 }
 
 /** Account list and add form, shared by the dialog and Settings > Providers. */
-function ProvidersPanel({ error, providers, status, store }: PanelProps) {
+export function ProvidersPanel({ error, providers, status, store }: PanelProps) {
   const [label, setLabel] = useState("");
   const [kind, setKind] = useState<ProviderKind>("claude");
   const [hint, setHint] = useState<string | null>(null);
@@ -419,7 +422,7 @@ function ProvidersPanel({ error, providers, status, store }: PanelProps) {
             <ul className="agent-providers">{group.items.map((p) => (
               <li key={p.id}>
                 <div className="agent-provider-main">
-                  <div><strong>{p.label}</strong><small className={status[p.id]?.error ? "bad" : undefined}>{providerSummary(status[p.id])}</small></div>
+                  <div><strong>{p.label}</strong><small className={status[p.id]?.error ? "bad" : undefined}>{providerSummary(status[p.id])}</small>{providerUpdate(status[p.id]) && <small className="warn" role="status">⚠ {providerUpdate(status[p.id])}. Update the CLI to get the latest models and fixes.</small>}</div>
                   <button type="button" className="button light" onClick={() => void login(p)}>Log in</button>
                   {p.profileDir != null && <button type="button" className="icon-btn" aria-label={`Remove ${p.label}`} title="Remove" onClick={() => void store.removeProvider(p.id)}><Trash2 size={14} /></button>}
                 </div>

@@ -7,7 +7,7 @@ import "./titlebar.css";
 const native = isTauri();
 
 /** Window controls use Tauri's close request, including existing close guards. */
-export function Titlebar() {
+export function Titlebar({ caption = "Your research workspace" }: { caption?: string } = {}) {
   const [maximized, setMaximized] = useState(false);
   const [focused, setFocused] = useState(true);
   const [error, setError] = useState("");
@@ -122,7 +122,7 @@ export function Titlebar() {
           xim3k <span>hub</span>
         </span>
         <span className="window-titlebar-divider" />
-        <span className="window-titlebar-caption">Your research workspace</span>
+        <span className="window-titlebar-caption">{caption}</span>
       </div>
       {native ? (
         <div

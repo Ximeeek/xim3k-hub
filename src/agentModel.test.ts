@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { ATTACH_LIMITS, addUserMessage, applyAgentEvent, checkAttachments, currentChoice, delegateTask, descendantIds, emptyTranscript, filterProjects, groupProviders, lastTextLine,
   loadAgentUi, loadLastSettings, modelChoices, parseAgentUi, parseBlocks, parseDiff, parseInline, parseMarkdown, projectStatus, reconcileEffort, relativeTime, runningChildren,
-  saveAgentUi, saveLastSettings, sessionTree, setProviderSubAgent, setSessionSettings, setSessionStatus, sortProjects, sortSessions, toAgentState, toGitStatus, toModelsState,
+  saveAgentUi, saveLastSettings, sessionSettings, sessionTree, setProviderSubAgent, setSessionSettings, setSessionStatus, sortProjects, sortSessions, toAgentState, toGitStatus, toModelsState,
   toolKind, toolSummary } from "./agentModel";
 import type { AgentEvent, AgentProject, AgentProvider, AgentSession, AgentState } from "./agentModel";
 
@@ -101,15 +101,28 @@ describe("agent session settings and models", () => {
     expect(loadLastSettings({ getItem: () => '{"effort":7,"mode":1}' })).toEqual({ model: null, effort: null, mode: "chat" });
     expect(loadLastSettings({ getItem: () => { throw new Error("denied"); } }).mode).toBe("chat");
   });
-  it("always offers Default and only the effort levels the model supports", () => {
-    expect(modelChoices([]).map((c) => c.name)).toEqual(["Default"]);
-    const models = toModelsState({ error: "partial", models: [{ id: "default", name: "d", description: "auto", supportsEffort: true, effortLevels: ["low", "high", "bogus"] },
-      { id: "haiku", name: "Haiku", description: "", supportsEffort: false, effortLevels: ["low"] }, { name: "no id" }] });
+  it("lists concrete models without Default, keeps a sole default alias, and resolves efforts", () => {
+    expect(modelChoices([]).map((c) => [c.id, c.name])).toEqual([[null, "Default model"]]);
+    const models = toModelsState({ error: "partial", models: [
+      { id: "default", name: "Default (recommended)", description: "auto", supportsEffort: true, effortLevels: ["medium"] },
+      { id: "opus", name: "Opus 5.5", description: "flagship", supportsEffort: true, effortLevels: ["low", "high", "bogus"] },
+      { id: "haiku", name: "Haiku 5.5", description: "", supportsEffort: false, effortLevels: ["low"] },
+      { name: "no id" },
+    ] });
     expect(models.error).toBe("partial");
     const choices = modelChoices(models.models);
-    expect(choices.map((c) => [c.id, c.efforts])).toEqual([[null, ["low", "high", "bogus"]], ["haiku", []]]);
+    expect(choices.map((c) => [c.id, c.name, c.efforts])).toEqual([
+      ["opus", "Opus 5.5", ["low", "high", "bogus"]],
+      ["haiku", "Haiku 5.5", []],
+    ]);
+    expect(currentChoice(choices, null).id).toBe("opus");
     expect(reconcileEffort("high", currentChoice(choices, "haiku"))).toBeNull();
     expect(reconcileEffort("high", currentChoice(choices, null))).toBe("high");
+    const soleDefault = modelChoices(toModelsState({
+      models: [{ id: "default", name: "Kiro default", description: "Auto", supportsEffort: true, effortLevels: ["medium"] }],
+    }).models);
+    expect(soleDefault).toEqual([{ id: null, name: "Kiro default", description: "Auto", efforts: ["medium"] }]);
+    expect(sessionSettings({ model: "default" }).model).toBeNull();
     expect(toModelsState(undefined)).toEqual({ models: [], loading: false, error: "" });
   });
 });

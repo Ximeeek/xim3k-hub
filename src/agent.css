@@ -1,5 +1,5 @@
 /* The agent is a full-window app below the titlebar. Light is the default; html[data-theme="dark"] overrides tokens. */
-.agent-app {
+:is(.agent-app, .ag-dialog) {
   --ag-side: #eeede5;
   --ag-panel: var(--surface, #fbfbf6);
   --ag-card: #fff;
@@ -14,10 +14,13 @@
   --pk-codex: #1d7a4d;
   --pk-gemini: #3a62c9;
   --ag-mono: ui-monospace, "Cascadia Code", Consolas, monospace;
-  position: relative; height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
-  background: var(--paper); color: var(--ink); font-size: 12px;
+  font-size: 12px;
 }
-html[data-theme="dark"] .agent-app {
+.agent-app {
+  position: relative; height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--paper); color: var(--ink);
+}
+html[data-theme="dark"] :is(.agent-app, .ag-dialog) {
   --ag-side: var(--sidebar);
   --ag-card: var(--surface-raised, #1b1d20);
   --ag-ok: #8fd19e;
@@ -275,6 +278,8 @@ html[data-theme="dark"] .agent-status.s-R { color: #b5b0f0; }
 .agent-providers strong { font-size: 12px; font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-providers small { font-size: 10px; color: var(--muted, #78826c); overflow-wrap: anywhere; }
 .agent-providers small.bad { color: #a84e37; }
+.agent-providers small.warn { display: block; color: #9a6a00; }
+html[data-theme="dark"] .agent-providers small.warn { color: #e3b341; }
 html[data-theme="dark"] .agent-providers small.bad, html[data-theme="dark"] .agent-dialog-error { color: #f0ac93; }
 .agent-providers .button { height: 30px; margin: 0; }
 .agent-add-provider { display: flex; gap: 8px; }

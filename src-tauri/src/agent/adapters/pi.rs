@@ -604,11 +604,25 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
     let closing = Arc::new(AtomicBool::new(false));
 
     let spawn_conn = |session_resume: Option<&str>| {
-        let args = build_pi_args(
+        let mut args = build_pi_args(
             session_resume,
             launch.instructions.as_deref(),
             extension_path.as_deref(),
         );
+        if launch.ephemeral {
+            args.extend(
+                [
+                    "--no-session",
+                    "--no-tools",
+                    "--no-mcp",
+                    "--no-extensions",
+                    "--no-skills",
+                    "--no-prompt-templates",
+                    "--no-context-files",
+                ]
+                .map(str::to_owned),
+            );
+        }
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let state = Arc::clone(&state);
         let emit = Arc::clone(&launch.emit);
@@ -1007,6 +1021,15 @@ fn handle_event(state: &Mutex<SessionState>, event: &Value, writer: &Writer) -> 
                         delta: text.to_owned(),
                     }]
                 }
+                "thinking_delta" => delta["delta"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|text| Event::Thinking {
+                        message_id: msg_id,
+                        delta: text.to_owned(),
+                    })
+                    .into_iter()
+                    .collect(),
                 "text_end" => {
                     let streamed = turn
                         .streamed_blocks
@@ -1033,7 +1056,7 @@ fn handle_event(state: &Mutex<SessionState>, event: &Value, writer: &Writer) -> 
             if msg["role"].as_str() != Some("assistant") {
                 return Vec::new();
             }
-            accumulate_usage(turn, &msg["usage"]);
+            let usage = accumulate_usage(turn, &msg["usage"]);
             if msg["stopReason"].as_str() == Some("error") && turn.failure.is_none() {
                 turn.failure = Some(
                     msg["errorMessage"]
@@ -1044,7 +1067,10 @@ fn handle_event(state: &Mutex<SessionState>, event: &Value, writer: &Writer) -> 
                         .to_owned(),
                 );
             }
-            Vec::new()
+            usage
+                .map(|usage| Event::Tokens { usage })
+                .into_iter()
+                .collect()
         }
         "tool_execution_start" => {
             let Some(id) = event["toolCallId"]
@@ -1076,6 +1102,24 @@ fn handle_event(state: &Mutex<SessionState>, event: &Value, writer: &Writer) -> 
                 output: None,
             }]
         }
+        "tool_execution_update" => {
+            let Some(id) = event["toolCallId"].as_str() else {
+                return Vec::new();
+            };
+            let Some(tool) = turn.tools.get(id) else {
+                return Vec::new();
+            };
+            tool_result_output(&tool.name, &event["partialResult"])
+                .map(|output| Event::Tool {
+                    tool_use_id: id.to_owned(),
+                    name: tool.name.clone(),
+                    input: tool.input.clone(),
+                    state: ToolState::Started,
+                    output: Some(output),
+                })
+                .into_iter()
+                .collect()
+        }
         "tool_execution_end" => {
             let Some(id) = event["toolCallId"]
                 .as_str()
@@ -1099,7 +1143,7 @@ fn handle_event(state: &Mutex<SessionState>, event: &Value, writer: &Writer) -> 
                 .or_else(|| tracked.map(|t| t.input))
                 .unwrap_or_else(|| json!({}));
             let is_error = event["isError"].as_bool() == Some(true);
-            let output = extract_tool_output(&event["result"]);
+            let output = tool_result_output(&name, &event["result"]);
             vec![Event::Tool {
                 tool_use_id: id.to_owned(),
                 name,
@@ -1177,32 +1221,33 @@ fn respond_extension_ui(event: &Value, writer: &Writer) {
     let _ = writer.json(&reply);
 }
 
-fn accumulate_usage(turn: &mut ActiveTurn, u: &Value) {
-    if !u.is_object() {
-        return;
-    }
-    let uncached = u["input"].as_u64().unwrap_or(0);
-    let cache_read = u["cacheRead"].as_u64().unwrap_or(0);
-    let cache_write = u["cacheWrite"].as_u64().unwrap_or(0);
-    let output = u["output"].as_u64().unwrap_or(0);
-    let input_total = uncached
-        .saturating_add(cache_read)
-        .saturating_add(cache_write);
-    let cost_usd = u["cost"]["total"]
-        .as_f64()
-        .filter(|c| c.is_finite() && *c >= 0.0);
-    if input_total == 0 && output == 0 && cache_read == 0 && cache_write == 0 && cost_usd.is_none()
-    {
-        return;
+fn accumulate_usage(turn: &mut ActiveTurn, u: &Value) -> Option<TokenUsage> {
+    let usage = TokenUsage {
+        input_tokens: u["input"].as_u64().unwrap_or_default(),
+        output_tokens: u["output"].as_u64().unwrap_or_default(),
+        cache_read_tokens: u["cacheRead"].as_u64().unwrap_or_default(),
+        cache_write_tokens: u["cacheWrite"].as_u64().unwrap_or_default(),
+        cost_usd: u["cost"]["total"]
+            .as_f64()
+            .filter(|c| c.is_finite() && *c > 0.0),
+    };
+    if !usage.has_tokens() && usage.cost_usd.is_none() {
+        return None;
     }
     turn.has_usage = true;
-    turn.usage = TokenUsage {
-        input_tokens: input_total,
-        output_tokens: output,
-        cache_read_tokens: cache_read,
-        cache_write_tokens: cache_write,
-        cost_usd,
-    };
+    turn.usage.accumulate(usage);
+    Some(turn.usage)
+}
+
+fn tool_result_output(name: &str, result: &Value) -> Option<String> {
+    if let Some(diff) = result["details"]["diff"].as_str().filter(|s| !s.is_empty()) {
+        return Some(diff.to_owned());
+    }
+    let output = extract_tool_output(result)?;
+    if name == "bash" {
+        return Some(super::tool_output_tail(&output).to_owned());
+    }
+    Some(output)
 }
 
 fn extract_tool_output(result: &Value) -> Option<String> {
@@ -1333,6 +1378,29 @@ mod tests {
     }
 
     #[test]
+    fn sums_token_usage_across_messages() {
+        let mut usage = TokenUsage::default();
+        usage.accumulate(TokenUsage {
+            input_tokens: 100,
+            cache_read_tokens: 50,
+            ..Default::default()
+        });
+        usage.accumulate(TokenUsage {
+            input_tokens: 10,
+            output_tokens: 20,
+            ..Default::default()
+        });
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.cache_read_tokens,
+                usage.output_tokens
+            ),
+            (110, 50, 20)
+        );
+    }
+
+    #[test]
     fn streams_text_deltas_tools_usage_and_settle() {
         let state = Mutex::new(SessionState {
             turn_seq: 1,
@@ -1358,6 +1426,17 @@ mod tests {
             &w
         )
         .is_empty());
+        let thinking = handle_event(
+            &state,
+            &json!({ "type": "message_update",
+                "assistantMessageEvent": { "type": "thinking_delta", "contentIndex": 1, "delta": "checking" }
+            }),
+            &w,
+        );
+        assert!(
+            matches!(thinking.as_slice(), [Event::Thinking { message_id, delta }]
+            if message_id == "pi-1-1-1" && delta == "checking")
+        );
         let ev1 = handle_event(
             &state,
             &json!({
@@ -1398,6 +1477,19 @@ mod tests {
             if tool_use_id == "tc-1" && name == "bash"
         ));
 
+        let update = handle_event(
+            &state,
+            &json!({
+                "type": "tool_execution_update", "toolCallId": "tc-1",
+                "partialResult": { "content": [{ "type": "text", "text": "running tests" }] }
+            }),
+            &w,
+        );
+        assert!(
+            matches!(update.as_slice(), [Event::Tool { state: ToolState::Started, output: Some(out), .. }]
+            if out == "running tests")
+        );
+
         let tool_end = handle_event(
             &state,
             &json!({
@@ -1418,7 +1510,7 @@ mod tests {
         assert!(matches!(
             &settled[0],
             Event::Done { cost_usd: Some(c), usage: Some(u), .. }
-            if (*c - 0.012).abs() < 1e-9 && u.input_tokens == 160 && u.cache_read_tokens == 50 && u.output_tokens == 20
+            if (*c - 0.012).abs() < 1e-9 && u.input_tokens == 100 && u.cache_read_tokens == 50 && u.output_tokens == 20
         ));
         assert!(matches!(
             &settled[1],
