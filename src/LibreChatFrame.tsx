@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SkillSuggestProgress } from "./agentModel";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -10,8 +11,41 @@ import "./librechat-frame.css";
 
 declare global {
   interface Window {
+    xim3kDrafts?: Awaited<ReturnType<typeof openDrafts>>;
     xim3kLibreChatRequest?: (request: Request) => Promise<Response>;
   }
+}
+
+const isDraft = (key: string) => /^(textDraft_|filesDraft_)/.test(key);
+let draftWrites = Promise.resolve();
+
+async function openDrafts() {
+  await draftWrites;
+  const drafts = new Map(Object.entries(await invoke<Record<string, string>>("agent_drafts")));
+  const legacy = Object.keys(localStorage).filter(isDraft);
+  const save = () => invoke<void>("agent_save_drafts", { drafts: Object.fromEntries(drafts) });
+  if (legacy.length) {
+    for (const key of legacy) drafts.set(key, localStorage.getItem(key) ?? "");
+    await save();
+    for (const key of legacy) localStorage.removeItem(key);
+  }
+  let pending = false;
+  return {
+    isDraft,
+    get: (key: string) => drafts.get(key) ?? null,
+    keys: () => [...drafts.keys()],
+    update(key: string, value: string | null) {
+      if (!isDraft(key) || (drafts.get(key) ?? null) === value) return;
+      if (value === null) drafts.delete(key);
+      else drafts.set(key, value);
+      if (pending) return;
+      pending = true;
+      draftWrites = draftWrites.then(() => {
+        pending = false;
+        return save();
+      }).catch(() => console.error("Could not save encrypted drafts."));
+    },
+  };
 }
 
 export function LibreChatFrame({ store, bridge, onBack }: {
@@ -21,6 +55,7 @@ export function LibreChatFrame({ store, bridge, onBack }: {
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [readyBridge, setReadyBridge] = useState<LibreChatBridge | null>(null);
+  const [draftError, setDraftError] = useState(false);
   const [ready, setReady] = useState(false);
   useEffect(() => {
     if (!readyBridge) return;
@@ -119,9 +154,14 @@ export function LibreChatFrame({ store, bridge, onBack }: {
       });
     };
     window.xim3kLibreChatRequest = request;
-    setReadyBridge(bridge);
+    void openDrafts().then((drafts) => {
+      if (closed) return;
+      window.xim3kDrafts = drafts;
+      setReadyBridge(bridge);
+    }).catch(() => { if (!closed) setDraftError(true); });
     return () => {
       closed = true;
+      delete window.xim3kDrafts;
       highlight();
       unlisten?.();
       void suggestions.then((stop) => stop?.());
@@ -132,7 +172,8 @@ export function LibreChatFrame({ store, bridge, onBack }: {
   return (
     <section className="librechat-frame" aria-label="Agent workspace">
       {bridge && bridge === readyBridge && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" data-ready={ready} />}
-      {!ready && <div role="status" className="agent-loading">Opening Agents…</div>}
+      {draftError && <p role="alert">Windows could not open your encrypted drafts. Return to the hub and retry. <button onClick={onBack}>Back to hub</button></p>}
+      {!ready && !draftError && <div role="status" className="agent-loading">Opening Agents…</div>}
       {graphProject !== null && <ProjectGraph store={store} initialProjectId={graphProject} onClose={closeGraph} />}
     </section>
   );

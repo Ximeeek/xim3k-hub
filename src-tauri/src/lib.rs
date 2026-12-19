@@ -334,6 +334,8 @@ pub fn run() {
             open_external,
             probe_mcp,
             agent::agent_state,
+            agent::storage::agent_drafts,
+            agent::storage::agent_save_drafts,
             agent::agent_pick_folder,
             agent::agent_create_project,
             agent::orchestrator::agent_project_settings,

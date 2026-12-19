@@ -85,3 +85,26 @@ pub(super) fn migrate(dir: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[tauri::command]
+pub async fn agent_drafts(
+    agent: tauri::State<'_, super::Agent>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let path = agent.with(|s| s.dir().join("drafts.bin"));
+    super::run(move || {
+        if !path.try_exists().map_err(|e| e.to_string())? {
+            return Ok(Default::default());
+        }
+        serde_json::from_slice(&read(&path)?).map_err(|e| e.to_string())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn agent_save_drafts(
+    agent: tauri::State<'_, super::Agent>,
+    drafts: std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    let path = agent.with(|s| s.dir().join("drafts.bin"));
+    super::run(move || write_json(&path, &drafts)).await
+}
