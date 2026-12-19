@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { QueryKeys } from 'librechat-data-provider';
 import { Bot, LogIn, Plus, Trash2, X } from 'lucide-react';
 import { Button, Switch, useToastContext } from '@librechat/client';
 import type { AgentProvider, ProviderKindInfo, ProviderStatus } from './agentModel';
@@ -17,6 +19,11 @@ const loginHint: Record<string, string> = {
 
 export default function Providers() {
   const { data, setData, error, reload } = useData<ProviderData>('providers');
+  const client = useQueryClient();
+  const refreshModels = () => {
+    void client.invalidateQueries([QueryKeys.endpoints]);
+    void client.invalidateQueries([QueryKeys.models]);
+  };
   const { busy, run } = useOperation();
   const [label, setLabel] = useState('');
   const [kind, setKind] = useState('');
@@ -32,8 +39,11 @@ export default function Providers() {
   const { showToast } = useToastContext();
   if (error) return <p role="alert">{error} <Button onClick={reload}>Retry</Button></p>;
   if (!data) return <p role="status">Loading providers…</p>;
-  const update = (operation: string, body: object) =>
-    run(async () => setData(await api<ProviderData>('providers/' + operation, body)));
+  const changeAccount = (operation: string, body: object) =>
+    run(async () => {
+      setData(await api<ProviderData>('providers/' + operation, body));
+      if (operation === 'remove') refreshModels();
+    });
   const kinds = new Map(data.kinds.map((entry) => [entry.kind, entry]));
 
   const signIn = (name: string) => void run(async () => {
@@ -50,7 +60,7 @@ export default function Providers() {
   const popular = ['codex', 'claude'];
   return <div className="space-y-3">
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {data.providers.map((provider) => {
+      {data.providers.filter((p) => p.profileDir != null || kinds.get(p.kind)?.installed).map((provider) => {
         const { id } = provider;
         const entry = kinds.get(provider.kind);
         const status = data.status[id];
@@ -73,14 +83,14 @@ export default function Providers() {
             <div className="flex min-h-10 items-center gap-1 rounded-lg" title="Allow as sub-agent">
               <Bot size={17} aria-hidden="true" />
               <Switch aria-label={`Allow ${provider.label} as sub-agent`} checked={provider.allowSubAgent} disabled={busy}
-                onCheckedChange={(allow) => void update('sub-agent', { id, allow })} />
+                onCheckedChange={(allow) => void changeAccount('sub-agent', { id, allow })} />
             </div>
             {provider.kind !== 'api' && <Action icon={LogIn} label="Log in" disabled={busy} onClick={() => void run(async () => {
               await api('providers/login', { id });
               showToast({ message: loginHint[provider.kind] || 'Sign in in the console window.', status: 'success' });
             })} />}
             {provider.profileDir != null && <Action icon={Trash2} label="Remove account" disabled={busy}
-              onClick={() => void update('remove', { id })} />}
+              onClick={() => void changeAccount('remove', { id })} />}
           </div>
           {status?.error && <p role="alert" className={note + ' break-words'}>{status.error}</p>}
           {update && <p role="status" className={note + ' break-words text-yellow-600 dark:text-yellow-400'}>
@@ -101,6 +111,7 @@ export default function Providers() {
         void run(async () => {
           const route = account ? 'rename' : apiForm ? 'api' : 'add';
           setData(await api<ProviderData>('providers/' + route, apiForm ? { base, key, models, label } : { kind, label, id: account }));
+          refreshModels();
           reset(); setAdding(false);
           showToast({ message: 'Account saved. Start a new chat to choose a model.', status: 'success' });
         });
