@@ -396,6 +396,8 @@ pub fn run() {
             agent::agent_get_session,
             agent::agent_send,
             agent::agent_interrupt,
+            agent::api::agent_api_models,
+            agent::api::agent_api_add,
             agent::agent_add_provider,
             agent::agent_remove_provider,
             agent::agent_set_provider_sub_agent,

@@ -202,6 +202,8 @@ export class AgentStore {
     catch (failure) { this.fail(failure); }
   };
 
+  discoverModels = (config: object) => this.transport.call<string[]>("agent_api_models", { config });
+  addApi = (config: object, label: string) => this.run("agent_api_add", { config, label });
   addProvider = (kind: ProviderKind, label: string) => this.run("agent_add_provider", { kind, label });
   /** Optimistic: the toggle flips at once and snaps back if the command is rejected. */
   setProviderSubAgent = async (id: string, allow: boolean) => {

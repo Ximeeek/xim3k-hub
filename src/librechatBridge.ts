@@ -202,7 +202,7 @@ const declaresEfforts = (kind: ProviderKind | undefined) => kind !== "claude" &&
 const endpointTypeOf = (kind: ProviderKind | undefined) => declaresEfforts(kind) ? "openAI" : kindToEndpoint(kind);
 
 function kindToEndpoint(kind: ProviderKind | undefined): "anthropic" | "openAI" | "google" {
-  if (kind === "codex") return "openAI";
+  if (kind === "codex" || kind === "api") return "openAI";
   if (kind === "gemini") return "google";
   return "anthropic";
 }

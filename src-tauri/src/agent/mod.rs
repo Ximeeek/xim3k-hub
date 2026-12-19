@@ -1,6 +1,7 @@
 //! Native agent orchestration, informed by T3 Code (MIT, see LICENSE-T3CODE.txt).
 pub mod adapter;
 pub mod adapters;
+pub mod api;
 pub(crate) mod checkpoints;
 mod delegations;
 pub mod jsonrpc;
@@ -766,7 +767,7 @@ impl State {
         )
     }
     fn add_provider(&mut self, kind: &str, label: &str) -> Result<Provider, String> {
-        if adapters::driver(kind).is_none() {
+        if kind != "api" && adapters::driver(kind).is_none() {
             return Err(format!("Unknown provider kind '{}'.", cap(kind, 40)));
         }
         let label = clean(label, "Label")?;
@@ -1222,6 +1223,9 @@ pub async fn agent_add_provider(
     agent: tauri::State<'_, Agent>,
 ) -> Result<Provider, String> {
     let agent = agent.inner().clone();
+    if kind == "api" {
+        return Err("API credentials required".into());
+    }
     run(move || agent.add_provider(&kind, &label)).await
 }
 #[tauri::command]
