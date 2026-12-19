@@ -147,6 +147,8 @@ function installMock({ appearance, ui }) {
     },
     agent_usage: ({ providerId }) => Object.values(usage).filter((u) => !providerId || u.providerId === providerId),
     agent_git_status: () => git, agent_git_diff: ({ path }) => ({ diff: path && !path.includes("AgentUsage") ? "" : diff, truncated: false, error: "" }),
+    agent_sign_in: () => "claude-2",
+    agent_api_models: () => ["alpha-chat", "beta-reasoning"],
     agent_provider_kinds: () => [
       { kind: "claude", label: "Claude", installed: true },
       { kind: "codex", label: "ChatGPT", installed: true },
@@ -391,9 +393,22 @@ const shots = [
       await dialog.getByText("Update available: 0.177.3", { exact: false }).waitFor();
       const warnings = await dialog.getByText("Update available", { exact: false }).count();
       if (warnings !== 1) throw new Error("Expected exactly one outdated-CLI warning, found " + warnings + ".");
-      await dialog.getByRole("button", { name: "Add account", exact: true }).click();
-      await dialog.getByRole("button", { name: "Claude", exact: true }).click();
-      await dialog.getByLabel("Account label").waitFor();
+      await dialog.getByRole("button", { name: "Custom endpoint" }).waitFor();
+    }],
+    [`provider-login-${theme}`, patch, async (client) => {
+      const dialog = await openSettings(client, "Providers");
+      await dialog.getByRole("button", { name: /Claude Sign in with browser/ }).click();
+      await dialog.getByLabel("Account name").waitFor();
+    }],
+    [`provider-api-${theme}`, patch, async (client) => {
+      const dialog = await openSettings(client, "Providers");
+      await dialog.getByRole("button", { name: "Custom endpoint" }).click();
+      await dialog.getByLabel("Account name").fill("Example");
+      await dialog.getByLabel("Base URL").fill("https://example.com/v1");
+      await dialog.getByLabel("API key", { exact: true }).fill("test-only");
+      await dialog.getByRole("button", { name: "Detect models" }).click();
+      await dialog.getByRole("button", { name: "Save account" }).waitFor();
+      if (!(await dialog.getByLabel("Model IDs").inputValue()).includes("beta-reasoning")) throw new Error("Missing model");
     }],
     [`project-checkpoints-${theme}`, patch, async (client) => {
       await existing(client);

@@ -1,4 +1,3 @@
-const STANDALONE_PROJECT_ID = "00000000-0000-4000-8000-000000000001";
 import { createXim3kApi, type Xim3kActions } from "./librechatXim3kApi";
 import type {
   AgentMessage,
@@ -33,6 +32,7 @@ export interface LibreChatBridge {
   dispose(): void;
 }
 
+export const STANDALONE_PROJECT_ID = "00000000-0000-4000-8000-000000000001";
 const NO_PARENT = "00000000-0000-0000-0000-000000000000";
 const LOCAL_USER_ID = "local-user";
 const LOCAL_SESSION_TOKEN = "local-workspace-session";
@@ -385,7 +385,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     syncProjectsMap(projects);
     const normalized = idOrHex.toLowerCase();
     const mappedId = hexToProject.get(normalized);
-    return projects.find((p) => p.id === idOrHex || p.id === mappedId);
+    return projects.find((p) => p.id !== STANDALONE_PROJECT_ID && (p.id === idOrHex || p.id === mappedId));
   };
 
   const toChatProject = (project: AgentProject) => {
@@ -1195,7 +1195,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       (typeof body.thinkingLevel === "string" && body.thinkingLevel) ||
       null;
     const effortToSend: Effort | null | undefined =
-      rawEffort || undefined;
+      rawEffort && rawEffort.toLowerCase() !== "none" ? rawEffort : undefined;
     const modeToSend = body.mode === "plan" ? ("plan" as const) : undefined;
 
     const prior = latestStreamByConvo.get(session.id);

@@ -1,8 +1,7 @@
-const STANDALONE_PROJECT_ID = "00000000-0000-4000-8000-000000000001";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEnvelope, AgentMessage, AgentSession, AgentState, ProviderUsage } from "./agentModel";
 import { AgentStore } from "./agentStore";
-import { createLibreChatBridge } from "./librechatBridge";
+import { createLibreChatBridge, STANDALONE_PROJECT_ID } from "./librechatBridge";
 
 function parseSseFrames(raw: string): Record<string, unknown>[] {
   return raw
@@ -529,6 +528,19 @@ describe("librechatBridge", () => {
       sessionId: "sess-older", providerId: "prov-codex", model: "gpt-5", prompt: "Continue",
     }));
     expect(f.call.mock.calls.some(([command]) => command === "agent_create_session")).toBe(false);
+  });
+
+  it("starts a standalone chat with an empty project list and keeps it out of Projects", async () => {
+    const f = createTestFixture({ projects: [] });
+    await f.store.load();
+    const start = await f.reqJson("/api/agents/chat/Work", {
+      method: "POST",
+      body: JSON.stringify({ conversationId: "new", text: "Hello" }),
+    });
+    expect(start.status).toBe(200);
+    expect(f.call).toHaveBeenCalledWith("agent_create_session", expect.objectContaining({ projectId: STANDALONE_PROJECT_ID }));
+    expect((await f.reqJson("/api/projects")).data.projects).toEqual([]);
+    expect((await f.reqJson("/api/convos")).data.conversations[0].chatProjectId).toBeUndefined();
   });
 
   it("streams SSE generation deltas, nested subagent updates, resume sync, and abort", async () => {
