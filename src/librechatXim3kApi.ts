@@ -110,7 +110,11 @@ export function createXim3kApi(store: AgentStore, forgetGeneration: (sessionId: 
 
       switch (route) {
         case "providers":
-          await Promise.all(snapshot().state.providers.map(store.refreshProviderStatus));
+          // A slow CLI or npm version lookup must not block the connection picker.
+          await Promise.race([
+            Promise.all(snapshot().state.providers.map(store.refreshProviderStatus)),
+            new Promise(resolve => setTimeout(resolve, 450)),
+          ]);
           return Response.json(providerData());
         case "providers/sign-in":
           return Response.json({ id: await store.signIn(string(body.kind)), ...providerData() });
@@ -135,7 +139,6 @@ export function createXim3kApi(store: AgentStore, forgetGeneration: (sessionId: 
         }
         case "providers/remove": {
           const account = provider();
-          if (account.profileDir == null) throw new ApiError("The default account cannot be removed.");
           await requireSuccess(store.removeProvider(account.id));
           return Response.json(providerData());
         }

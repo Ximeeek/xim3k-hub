@@ -130,16 +130,21 @@ fn events_assemble_into_the_transcript() {
 fn provider_rules() {
     let (dir, agent) = agent();
     let default = default_provider(&agent);
-    assert!(agent.remove_provider(&default).is_err());
+    agent.remove_provider(&default).unwrap();
+    let restarted = Agent::new(dir.path());
+    assert!(!restarted.with(|s| s.seed_providers(&[adapters::driver("claude").unwrap()])));
+    assert!(restarted.view().providers.is_empty());
     let extra = agent.add_provider("claude", "Work").unwrap();
     let profile = PathBuf::from(extra.profile_dir.clone().unwrap());
     assert!(profile.is_dir() && profile.starts_with(dir.path()));
     let project = agent.create_project(&folder(&dir, "p"), None).unwrap();
     let session = agent.create_session(&project.id, &extra.id, None).unwrap();
+    agent.with(|s| s.data.sessions.last_mut().unwrap().status = Status::Running);
     assert!(agent.remove_provider(&extra.id).is_err());
-    agent.delete_session(&session.id).unwrap();
+    agent.with(|s| s.data.sessions.last_mut().unwrap().status = Status::Idle);
     agent.remove_provider(&extra.id).unwrap();
-    assert!(!profile.exists() && agent.view().providers.len() == 1);
+    assert!(!profile.exists() && agent.view().providers.is_empty());
+    assert!(agent.get_session(&session.id).is_ok());
 }
 
 fn att(name: &str, mime: &str, bytes: &[u8]) -> AttachmentIn {
@@ -229,6 +234,11 @@ fn finished_runs_feed_totals_and_limit_events_feed_windows() {
     assert_eq!(payload["providerId"], json!(provider));
     assert_eq!(payload["totals"]["runs"], 1);
     assert_eq!(payload["totals"]["cacheWriteTokens"], 8);
+    let history = &payload["history"][0];
+    assert_eq!(history["sessionId"], sid);
+    let days = history["days"].as_object().unwrap();
+    assert_eq!(days.len(), 1);
+    assert_eq!(days.values().next().unwrap()["inputTokens"], 5);
     assert_eq!(payload["totals"]["costUsd"], 0.25);
     assert_eq!(payload["windows"], json!([]));
     // Limits arrive as a session event and never touch the transcript.
@@ -1186,4 +1196,38 @@ fn standalone_chats_survive_restart_without_an_orchestrator() {
     assert_eq!(projects.len(), 1);
     assert_eq!(projects[0].sessions.len(), 1);
     assert_eq!(projects[0].sessions[0].id, chat.id);
+}
+
+#[cfg(windows)]
+#[test]
+fn migrates_and_reopens_private_files_without_plaintext() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("agent");
+    let paths = [
+        "state.json",
+        "sessions/old.json",
+        "usage.json",
+        "attachments/chat/note.txt",
+    ];
+    let secret = br#"{"private":"sensitive test content"}"#;
+    for name in paths {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, secret).unwrap();
+    }
+    storage::migrate(&root).unwrap();
+    storage::migrate(&root).unwrap();
+    for name in paths {
+        let path = root.join(name);
+        assert!(!fs::read(&path)
+            .unwrap()
+            .windows(9)
+            .any(|w| w == b"sensitive"));
+        assert_eq!(storage::read(&path).unwrap(), secret);
+    }
+    let file = root.join("sessions/old.json");
+    let mut damaged = fs::read(&file).unwrap();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&file, damaged).unwrap();
+    assert!(storage::read(&file).is_err());
 }

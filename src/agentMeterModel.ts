@@ -18,7 +18,7 @@ export type AgentMeter = {
   rate: MeterRate | null;
 };
 
-export function summarizeMeter(rows: readonly MeterRow[]): UsageTotals {
+export function summarizeMeter(rows: readonly Pick<MeterRow, "totals">[]): UsageTotals {
   const total: UsageTotals = {
     inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null, runs: 0,
   };

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -269,6 +269,11 @@ export default function App() {
   const [newChatSignal, setNewChatSignal] = useState(0);
   const [dashboard, setDashboard] = useState<Dashboard>(PREVIEW);
   const [page, setPage] = useState<Page>("catalog");
+  useLayoutEffect(() => {
+    if (page !== "agent") return;
+    document.documentElement.dataset.gui = "librechat";
+    return () => { delete document.documentElement.dataset.gui; };
+  }, [page]);
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(native);
@@ -442,14 +447,7 @@ export default function App() {
     setQuery("");
     sidebar.closeOnMobile();
   };
-  // The desktop app opens the agent in its own window; the web preview keeps the in-page view.
-  const openAgent = () => {
-    if (!native) {
-      navigate("agent");
-      return;
-    }
-    invoke("open_agent_window").catch((error) => notify(errorText(error), true));
-  };
+  const openAgent = () => navigate("agent");
   const openNewChat = () => {
     setNewChatSignal((n) => n + 1);
     openAgent();

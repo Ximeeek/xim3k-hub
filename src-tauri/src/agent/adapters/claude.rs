@@ -983,44 +983,41 @@ fn parse_limits(r: &Value) -> Limits {
             let scope = l["scope"]["model"]["display_name"]
                 .as_str()
                 .or_else(|| l["scope"]["surface"]["display_name"].as_str());
-            match l["group"].as_str() {
-                Some("session") => windows.push(make_window(
-                    "session",
-                    WindowKind::Session,
-                    "Session",
-                    &l["percent"],
-                    &l["resets_at"],
-                )),
-                Some("weekly") if scope.is_none() => windows.push(make_window(
-                    "weekly",
-                    WindowKind::Weekly,
-                    "Weekly",
-                    &l["percent"],
-                    &l["resets_at"],
-                )),
-                _ => {
-                    if let Some(scope) = scope {
-                        windows.push(make_window(
-                            &format!("weekly-{}", slug(scope)),
-                            WindowKind::Other,
-                            &format!("Weekly · {scope}"),
-                            &l["percent"],
-                            &l["resets_at"],
-                        ));
-                    }
-                }
+            if !l["percent"].is_number() {
+                continue;
             }
+            let (id, kind, label) = match l["group"].as_str() {
+                Some("session") => ("session", WindowKind::Session, "5-hour"),
+                Some("weekly") => ("weekly", WindowKind::Weekly, "Weekly"),
+                Some("monthly") => ("monthly", WindowKind::Other, "Monthly"),
+                _ => continue,
+            };
+            let (id, label) = match scope {
+                Some(scope) => (
+                    format!("{id}-{}", slug(scope)),
+                    format!("{label} \u{b7} {scope}"),
+                ),
+                None => (id.to_owned(), label.to_owned()),
+            };
+            windows.push(make_window(
+                &id,
+                kind,
+                &label,
+                &l["percent"],
+                &l["resets_at"],
+            ));
         }
     } else {
-        const FIXED: [(&str, WindowKind, &str); 4] = [
-            ("five_hour", WindowKind::Session, "Session"),
+        const FIXED: [(&str, WindowKind, &str); 5] = [
+            ("five_hour", WindowKind::Session, "5-hour"),
+            ("monthly", WindowKind::Other, "Monthly"),
             ("seven_day", WindowKind::Weekly, "Weekly"),
             ("seven_day_opus", WindowKind::Other, "Weekly · Opus"),
             ("seven_day_sonnet", WindowKind::Other, "Weekly · Sonnet"),
         ];
         for (key, kind, label) in FIXED {
             let entry = &rl[key];
-            if entry.is_object() {
+            if entry["utilization"].is_number() {
                 windows.push(make_window(
                     key,
                     kind,
@@ -1680,6 +1677,11 @@ mod tests {
             }
         }));
         assert_eq!(fixed.windows.len(), 2);
+        let monthly = parse_limits(&json!({"rate_limits_available": true, "rate_limits": {
+            "limits": [{"group":"monthly","percent":33},{"group":"weekly","percent":null}]
+        }}));
+        assert_eq!(monthly.windows.len(), 1);
+        assert_eq!(monthly.windows[0].label, "Monthly");
         assert_eq!(
             fixed.windows[1].resets_at.as_deref(),
             Some("2026-12-09T23:05:05.000Z")

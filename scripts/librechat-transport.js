@@ -1,6 +1,32 @@
 // Loaded before LibreChat so its normal Axios and SSE clients can call the local AgentStore.
 (() => {
   const prefix = "/librechat";
+  // LibreChat expects synchronous draft storage. Only intercept its composer keys in this frame.
+  const drafts = window.parent.xim3kDrafts;
+  if (drafts) {
+    const proto = Storage.prototype;
+    const { getItem, setItem, removeItem, key } = proto;
+    const length = Object.getOwnPropertyDescriptor(proto, "length").get;
+    proto.getItem = function (name) {
+      return this === localStorage && drafts.isDraft(name) ? drafts.get(name) : getItem.call(this, name);
+    };
+    proto.setItem = function (name, value) {
+      if (this === localStorage && drafts.isDraft(name)) return drafts.update(name, String(value));
+      return setItem.call(this, name, value);
+    };
+    proto.removeItem = function (name) {
+      if (this === localStorage && drafts.isDraft(name)) return drafts.update(name, null);
+      return removeItem.call(this, name);
+    };
+    proto.key = function (i) {
+      const count = length.call(this);
+      if (this === localStorage && i >= count) return drafts.keys()[i - count] ?? null;
+      return key.call(this, i);
+    };
+    Object.defineProperty(proto, "length", { configurable: true, get() {
+      return length.call(this) + (this === localStorage ? drafts.keys().length : 0);
+    } });
+  }
   const nativeFetch = window.fetch.bind(window);
   const bridge = window.parent !== window ? window.parent.xim3kLibreChatRequest : undefined;
   const localOnly = (request) => {

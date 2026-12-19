@@ -1,12 +1,9 @@
 //! Agent usage per provider instance: token/cost totals (persisted in `agent/usage.json`)
 //! and the last plan-limit windows the host reported (memory only, refreshed when stale).
-use crate::{
-    agent::{
-        self,
-        adapter::TokenUsage,
-        pricing::{Prices, Rate},
-    },
-    io,
+use crate::agent::{
+    self,
+    adapter::TokenUsage,
+    pricing::{Prices, Rate},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -49,12 +46,17 @@ pub struct UsageTotals {
     pub estimated_tokens: bool,
     pub estimated_cost: bool,
     pub unpriced: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_savings_usd: Option<f64>,
 }
 impl UsageTotals {
     /// One finished run; `usage` is the host's per-run token object (absent for providers without one).
     fn add_run(&mut self, usage: &Value) {
         let n = |key: &str| usage[key].as_u64().unwrap_or(0);
         self.runs += 1;
+        if let Some(saved) = usage["cacheSavingsUsd"].as_f64() {
+            *self.cache_savings_usd.get_or_insert(0.0) += saved;
+        }
         self.estimated_tokens |= usage["estimatedTokens"] == true;
         self.estimated_cost |= usage["estimatedCost"] == true;
         self.unpriced |= usage["unpriced"] == true;
@@ -92,6 +94,16 @@ pub struct ProviderUsage {
     #[serde(skip_serializing_if = "Option::is_none")]
     rate: Option<Rate>,
     totals: UsageTotals,
+    history: Vec<HistoryRow>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryRow {
+    session_id: String,
+    model: String,
+    totals: UsageTotals,
+    days: HashMap<String, UsageTotals>,
 }
 
 struct Cached {
@@ -120,6 +132,8 @@ pub struct MeterRow {
     provider_kind: String,
     model: String,
     totals: UsageTotals,
+    #[serde(default)]
+    days: HashMap<String, UsageTotals>,
 }
 
 #[derive(Serialize)]
@@ -189,7 +203,7 @@ impl Usage {
             sessions: Cow::Borrowed(&self.sessions),
             rate: self.rate.clone(),
         };
-        io::atomic_json(&self.path, &file)
+        agent::storage::write_json(&self.path, &file)
     }
 
     pub fn set_rate(&mut self, rate: Rate) {
@@ -219,6 +233,7 @@ impl Usage {
                     provider_kind: provider_kind.to_owned(),
                     model: model.unwrap_or("").to_owned(),
                     totals: UsageTotals::default(),
+                    days: HashMap::new(),
                 },
             },
         );
@@ -274,16 +289,18 @@ impl Usage {
                 .or(tokens.cost_usd);
             let detail = priced(&self.prices, &run.row.model, tokens, measured.is_none());
             let rows = self.sessions.entry(sid.to_owned()).or_default();
-            if let Some(row) = rows
+            let row = if let Some(row) = rows
                 .iter_mut()
                 .find(|r| r.provider_id == run.row.provider_id && r.model == run.row.model)
             {
-                row.totals.add_run(&detail);
+                row
             } else {
-                let mut row = run.row;
-                row.totals.add_run(&detail);
-                rows.push(row);
-            }
+                rows.push(run.row);
+                rows.last_mut().unwrap()
+            };
+            row.totals.add_run(&detail);
+            let day = iso(agent::now_ms())[..10].to_owned();
+            row.days.entry(day).or_default().add_run(&detail);
             detail
         } else {
             // Terminal events without an active turn may be duplicates.
@@ -377,6 +394,18 @@ impl Usage {
             unavailable: limits.unavailable,
             rate: self.rate.clone(),
             totals: self.totals.get(id).cloned().unwrap_or_default(),
+            history: self
+                .sessions
+                .values()
+                .flatten()
+                .filter(|row| row.provider_id == id)
+                .map(|row| HistoryRow {
+                    session_id: row.session_id.clone(),
+                    model: row.model.clone(),
+                    totals: row.totals.clone(),
+                    days: row.days.clone(),
+                })
+                .collect(),
         }
     }
 }
@@ -390,6 +419,19 @@ fn priced(prices: &Prices, model: &str, mut tokens: TokenUsage, estimated: bool)
         tokens.cost_usd = prices.cost(model, tokens);
     }
     let mut detail = json!(tokens);
+    if tokens.cache_read_tokens > 0 {
+        let read = TokenUsage {
+            cache_read_tokens: tokens.cache_read_tokens,
+            ..Default::default()
+        };
+        let fresh = TokenUsage {
+            input_tokens: tokens.cache_read_tokens,
+            ..Default::default()
+        };
+        if let (Some(full), Some(cached)) = (prices.cost(model, fresh), prices.cost(model, read)) {
+            detail["cacheSavingsUsd"] = json!(full - cached);
+        }
+    }
     detail["estimatedTokens"] = json!(estimated);
     detail["estimatedCost"] = json!(!reported && tokens.cost_usd.is_some());
     detail["unpriced"] = json!(tokens.cost_usd.is_none());

@@ -14,7 +14,11 @@ Download the [latest Windows x64 release](https://github.com/Ximeeek/xim3k-hub/r
 
 Choose **New chat** to start without a project. Standalone chats share an application-managed working directory and appear in conversation history. Select a project explicitly to use its folder.
 
-Under **Settings → Providers**, choose OpenAI or Claude to launch browser sign-in through the installed Codex or Claude Code CLI. Return to the app to name the connected account. Other CLI integrations are available under **Other CLI providers**.
+Open **Add provider** beside the conversation list to connect OpenAI, Claude, Antigravity or Grok through the installed CLI. Return from browser sign-in to name the connection. Grok uses the local CLI's shared login. Removing a connection preserves chat history and removes its hub-managed profile. Choose another provider before continuing those chats.
+
+**Usage** shows processed tokens, costs, cache reads and model totals across this hub's chats. The seven-day trend uses UTC completion dates. Older runs without dates contribute to lifetime totals. Provider cards show plan windows and resets when the CLI reports them. Cost and cache savings estimates use known API prices and can differ from subscription billing.
+
+On Windows, the hub uses current-user DPAPI to protect chat state, transcripts, stored attachments, composer drafts, usage history and API credentials. Existing local history migrates on launch. Older builds cannot read the encrypted files. CLI adapters receive temporary readable copies of attachments during a turn. External CLI histories, login stores and project files follow their own storage policies.
 
 For an OpenAI-compatible text API, choose **OpenAI API** or **Custom endpoint**. Enter the API root including its version path, such as `https://example.com/v1`, and the bearer key. **Detect models** reads `GET /models`. You can edit the list or enter IDs manually. Save the account and select a model. Requests use `POST /chat/completions` and return the complete text response. Images, tools and streaming are unavailable for this connection type.
 

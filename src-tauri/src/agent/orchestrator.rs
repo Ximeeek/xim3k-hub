@@ -25,6 +25,14 @@ impl ProjectSettings {
         self.orchestrator.provider_id.as_deref() == Some(id)
     }
 
+    pub(super) fn disconnect(&mut self, id: &str) {
+        if self.uses_provider(id) {
+            self.orchestrator.provider_id = None;
+            self.orchestrator.model = None;
+            self.orchestrator.effort = None;
+        }
+    }
+
     pub(super) fn instructions(&self, agents: Option<&str>) -> String {
         const MAX_NOTES: usize = 200;
         const MAX_INDEX_BYTES: usize = 16 * 1024;

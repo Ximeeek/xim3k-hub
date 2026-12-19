@@ -45,12 +45,6 @@ export function applyAppearance(appearance: Appearance) {
     appearance.motion,
     matchMedia("(prefers-reduced-motion: reduce)").matches,
   );
-  // Only the agent window wears the LibreChat palette; the hub keeps its original colors.
-  if (new URLSearchParams(window.location.search).get("window") === "agent") {
-    document.documentElement.dataset.gui = "librechat";
-  } else {
-    delete document.documentElement.dataset.gui;
-  }
   document.documentElement.style.colorScheme = appearance.theme;
 }
 

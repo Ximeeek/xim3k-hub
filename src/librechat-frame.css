@@ -138,3 +138,20 @@ html[data-gui="librechat"] .agent-app .ag-dialog .agent-add-provider input {
   color: rgb(var(--lc-text-primary));
   font-size: 12.5px;
 }
+
+.librechat-frame:has(.agent-loading) { background: #090a0b; }
+.librechat-frame { position: relative; }
+.librechat-frame iframe[data-ready="false"] { opacity: 0; }
+.agent-loading {
+  position: absolute; inset: 0; display: grid; place-content: center;
+  justify-items: center; gap: 16px; color: #b7bac2; font-size: 13px;
+}
+.agent-loading::before {
+  content: ""; width: 26px; height: 26px; border-radius: 50%;
+  border: 2px solid #323337; border-top-color: #ff955b;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .agent-loading::before { animation: agent-spin .85s linear infinite; }
+  .librechat-frame iframe { transition: opacity 200ms ease-out; }
+}
+@keyframes agent-spin { to { transform: rotate(1turn); } }
