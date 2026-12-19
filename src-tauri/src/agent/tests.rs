@@ -229,6 +229,11 @@ fn finished_runs_feed_totals_and_limit_events_feed_windows() {
     assert_eq!(payload["providerId"], json!(provider));
     assert_eq!(payload["totals"]["runs"], 1);
     assert_eq!(payload["totals"]["cacheWriteTokens"], 8);
+    let history = &payload["history"][0];
+    assert_eq!(history["sessionId"], sid);
+    let days = history["days"].as_object().unwrap();
+    assert_eq!(days.len(), 1);
+    assert_eq!(days.values().next().unwrap()["inputTokens"], 5);
     assert_eq!(payload["totals"]["costUsd"], 0.25);
     assert_eq!(payload["windows"], json!([]));
     // Limits arrive as a session event and never touch the transcript.
