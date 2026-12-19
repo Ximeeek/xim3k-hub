@@ -4,6 +4,8 @@ import { QueryKeys } from 'librechat-data-provider';
 import { Bot, LogIn, Plus, Trash2, X } from 'lucide-react';
 import { Button, Switch, useToastContext } from '@librechat/client';
 import type { AgentProvider, ProviderKindInfo, ProviderStatus } from './agentModel';
+import { Limits } from './Usage';
+import type { ProviderUsage } from './agentModel';
 import { Action, Mark, api, card, field, note, tile, useData, useOperation } from './shared';
 
 export type ProviderData = {
@@ -17,7 +19,12 @@ const loginHint: Record<string, string> = {
   codex: 'Complete codex login in the console window.',
 };
 
+const names: Record<string, string> = { codex: 'OpenAI', claude: 'Claude', gemini: 'Antigravity', grok: 'Grok' };
+const cliNames: Record<string, string> = { codex: 'Codex', claude: 'Claude Code', gemini: 'agy', grok: 'Grok' };
+
 export default function Providers() {
+  const limits = useData<{ usage: Record<string, ProviderUsage> }>('usage');
+  const [removing, setRemoving] = useState('');
   const { data, setData, error, reload } = useData<ProviderData>('providers');
   const client = useQueryClient();
   const refreshModels = () => {
@@ -42,7 +49,7 @@ export default function Providers() {
   const changeAccount = (operation: string, body: object) =>
     run(async () => {
       setData(await api<ProviderData>('providers/' + operation, body));
-      if (operation === 'remove') refreshModels();
+      if (operation === 'remove') { setRemoving(''); refreshModels(); }
     });
   const kinds = new Map(data.kinds.map((entry) => [entry.kind, entry]));
 
@@ -53,53 +60,12 @@ export default function Providers() {
       setData(result);
       setAccount(result.id);
       setKind(name);
-      setLabel(name === 'codex' ? 'OpenAI' : 'Claude');
+      setLabel(names[name]);
     } finally { setWaiting(''); }
   });
   const apiForm = kind === 'api';
-  const popular = ['codex', 'claude'];
+  const popular = Object.keys(names);
   return <div className="space-y-3">
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {data.providers.filter((p) => p.profileDir != null || kinds.get(p.kind)?.installed).map((provider) => {
-        const { id } = provider;
-        const entry = kinds.get(provider.kind);
-        const status = data.status[id];
-        const installed = provider.kind === 'api' || (status?.installed ?? entry?.installed);
-        const statusLabel = status?.error || (installed ? status?.version || 'Installed' : 'Not installed');
-        const update = installed && status?.outdated && status.latest ? status.latest : '';
-        return <article key={id} className={card + ' flex min-w-0 flex-col gap-2'}>
-          <div className="flex items-start gap-2">
-            <Mark kind={provider.kind} size={26} />
-            <div className="min-w-0 flex-1">
-              <h4 className="truncate font-medium">{provider.kind === 'api' ? 'API key' : entry?.label ?? provider.kind}</h4>
-              <p className={note + ' truncate'} title={provider.label}>{provider.label}</p>
-            </div>
-            <span className={'mt-1.5 size-2.5 shrink-0 rounded-full ' +
-              (status?.error ? 'bg-status-error' : update ? 'bg-yellow-500' : installed ? 'bg-status-success' : 'bg-text-tertiary')}
-              role="img" aria-label={update ? `${statusLabel}, update ${update} available` : statusLabel}
-              title={update ? `${statusLabel} · update ${update} available` : statusLabel} />
-          </div>
-          <div className="flex flex-wrap items-center gap-1">
-            <div className="flex min-h-10 items-center gap-1 rounded-lg" title="Allow as sub-agent">
-              <Bot size={17} aria-hidden="true" />
-              <Switch aria-label={`Allow ${provider.label} as sub-agent`} checked={provider.allowSubAgent} disabled={busy}
-                onCheckedChange={(allow) => void changeAccount('sub-agent', { id, allow })} />
-            </div>
-            {provider.kind !== 'api' && <Action icon={LogIn} label="Log in" disabled={busy} onClick={() => void run(async () => {
-              await api('providers/login', { id });
-              showToast({ message: loginHint[provider.kind] || 'Sign in in the console window.', status: 'success' });
-            })} />}
-            {provider.profileDir != null && <Action icon={Trash2} label="Remove account" disabled={busy}
-              onClick={() => void changeAccount('remove', { id })} />}
-          </div>
-          {status?.error && <p role="alert" className={note + ' break-words'}>{status.error}</p>}
-          {update && <p role="status" className={note + ' break-words text-yellow-600 dark:text-yellow-400'}>
-            ⚠ Update available: {update} (installed {status?.version}). Update the CLI to get the latest models and fixes.
-          </p>}
-        </article>;
-      })}
-      {!adding && <Button variant="outline" onClick={() => setAdding(true)}><Plus size={16} /> Add account</Button>}
-    </div>
     {adding && <section className={card + ' xim-panel space-y-3'} aria-label="Add account">
       <header className="flex items-center justify-between">
         <h4 className="font-medium">{account ? 'Connected · Name this account' : apiForm ? 'API key' : kind ? kinds.get(kind)?.label : 'Connect a provider'}</h4>
@@ -140,11 +106,11 @@ export default function Providers() {
         <div className="grid gap-2 sm:grid-cols-2">
           {popular.map((name) => {
             const installed = kinds.get(name)?.installed;
-            return <button key={name} type="button" className={tile + ' flex items-center gap-3 text-left'} disabled={busy || !installed}
+            return <button key={name} type="button" className={tile + ' xim-tile flex items-center gap-3 text-left'} disabled={busy || !installed}
               onClick={() => signIn(name)}>
               <Mark kind={name} size={30} />
-              <span>{name === 'codex' ? 'OpenAI' : 'Claude'}<small className={note + ' block'}>
-                {installed ? 'Sign in with browser' : 'Requires ' + (name === 'codex' ? 'Codex' : 'Claude Code') + ' CLI'}
+              <span>{names[name]}<small className={note + ' block'}>
+                {installed ? 'Sign in with browser' : 'Requires ' + cliNames[name] + ' CLI'}
               </small></span>
             </button>;
           })}
@@ -166,5 +132,54 @@ export default function Providers() {
         </details>
       </>}
     </section>}
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {data.providers.filter((p) => p.profileDir != null || kinds.get(p.kind)?.installed).map((provider) => {
+        const { id } = provider;
+        const entry = kinds.get(provider.kind);
+        const status = data.status[id];
+        const installed = provider.kind === 'api' || (status?.installed ?? entry?.installed);
+        const statusLabel = status?.error || (installed ? status?.version || 'Installed' : 'Not installed');
+        const update = installed && status?.outdated && status.latest ? status.latest : '';
+        return <article key={id} className={card + ' flex min-w-0 flex-col gap-2'}>
+          <div className="flex items-start gap-2">
+            <Mark kind={provider.kind} size={26} />
+            <div className="min-w-0 flex-1">
+              <h4 className="truncate font-medium">{provider.kind === 'api' ? 'API key' : entry?.label ?? provider.kind}</h4>
+              <p className={note + ' truncate'} title={provider.label}>{provider.label}</p>
+            </div>
+            <span className={'mt-1.5 size-2.5 shrink-0 rounded-full ' +
+              (status?.error ? 'bg-status-error' : update ? 'bg-yellow-500' : installed ? 'bg-status-success' : 'bg-text-tertiary')}
+              role="img" aria-label={update ? `${statusLabel}, update ${update} available` : statusLabel}
+              title={update ? `${statusLabel} · update ${update} available` : statusLabel} />
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            <div className="flex min-h-10 items-center gap-1 rounded-lg" title="Allow as sub-agent">
+              <Bot size={17} aria-hidden="true" />
+              <Switch aria-label={`Allow ${provider.label} as sub-agent`} checked={provider.allowSubAgent} disabled={busy}
+                onCheckedChange={(allow) => void changeAccount('sub-agent', { id, allow })} />
+            </div>
+            {provider.kind !== 'api' && <Action icon={LogIn} label="Log in" disabled={busy} onClick={() => void run(async () => {
+              await api('providers/login', { id });
+              showToast({ message: loginHint[provider.kind] || 'Sign in in the console window.', status: 'success' });
+            })} />}
+            <Action icon={Trash2} label={'Remove ' + provider.label} disabled={busy}
+              onClick={() => setRemoving(id)} />
+          </div>
+          {removing === id && <div className="xim-panel space-y-2">
+            <p className={note}>Remove {provider.label} from this workspace? Chats stay available. Any hub-managed login or API key for this provider will be deleted.</p>
+            <div className="flex gap-2">
+              <Button disabled={busy} onClick={() => void changeAccount('remove', { id })}>Remove</Button>
+              <Button variant="outline" disabled={busy} onClick={() => setRemoving('')}>Cancel</Button>
+            </div>
+          </div>}
+          <Limits usage={limits.data?.usage[id]} />
+          {status?.error && <p role="alert" className={note + ' break-words'}>{status.error}</p>}
+          {update && <p role="status" className={note + ' break-words text-yellow-600 dark:text-yellow-400'}>
+            ⚠ Update available: {update} (installed {status?.version}). Update the CLI to get the latest models and fixes.
+          </p>}
+        </article>;
+      })}
+      {!adding && <Button variant="outline" onClick={() => setAdding(true)}><Plus size={16} /> Add account</Button>}
+    </div>
   </div>;
 }

@@ -435,8 +435,7 @@ const shots = [
     await reopened.getByText("No checkpoints yet.").waitFor();
   }],
   ["back-to-hub", {}, async (client, page) => {
-    await client.getByTestId("nav-user").click();
-    await client.getByRole("menuitem", { name: "Back to hub" }).click();
+    await client.getByRole("button", { name: "Back to hub" }).first().click();
     await page.locator('iframe[title="LibreChat"]').waitFor({ state: "detached" });
   }],
 ];

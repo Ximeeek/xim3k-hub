@@ -17,7 +17,7 @@ const localMarks: Record<string, LucideIcon> = {
 export function Mark({ kind, size = 20 }: { kind?: string; size?: number }) {
   const Icon = kind ? localMarks[kind] : undefined;
   if (Icon) return <Icon size={size} className="shrink-0" aria-hidden="true" />;
-  const provider = kind === 'codex' ? 'chatgpt' : kind === 'antigravity' ? 'google' : kind;
+  const provider = kind === 'codex' ? 'chatgpt' : kind === 'grok' ? 'xai' : kind;
   return <ProviderIcon provider={resolveProviderId(provider)} size={size} className="shrink-0" />;
 }
 
