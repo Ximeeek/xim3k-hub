@@ -93,6 +93,15 @@ function installMock({ appearance, ui }) {
     "codex-1": { providerId: "codex-1", checkedAt: ago(1), plan: "Plus", windows: [win("5h", "session", "5-hour", 12, 200), win("weekly", "weekly", "Weekly", 40, 60 * 90)], totals: totals(940_000, 188_000, 9_000_000, 0, null, 31) },
     "gemini-1": { providerId: "gemini-1", checkedAt: ago(3), windows: [win("g5", "other", "Gemini \u00b7 5-hour", 1, 280), win("gw", "other", "Gemini \u00b7 Weekly", 10, 60 * 120)], totals: totals(120_000, 30_000, 0, 0, null, 7) },
   };
+  for (const [id, reading] of Object.entries(usage)) {
+    const session = sessions.find(item => item.providerInstanceId === id);
+    if (!session) continue;
+    const day = new Date(session.updatedAt).toISOString().slice(0, 10);
+    reading.history = [{
+      sessionId: session.id, model: "model-" + id, totals: reading.totals,
+      days: { [day]: reading.totals },
+    }];
+  }
   const git = { isRepo: true, branch: "roblox-mcps", files: [
     { path: "src/AgentUsage.tsx", status: "M", staged: false }, { path: "src/agentUsageModel.ts", status: "A", staged: true },
     { path: "src/agent.css", status: "M", staged: false }, { path: "src-tauri/src/usage.rs", status: "?", staged: false }, { path: "docs/old-notes.md", status: "D", staged: false } ], error: "" };
@@ -148,6 +157,11 @@ function installMock({ appearance, ui }) {
     agent_usage: ({ providerId }) => Object.values(usage).filter((u) => !providerId || u.providerId === providerId),
     agent_git_status: () => git, agent_git_diff: ({ path }) => ({ diff: path && !path.includes("AgentUsage") ? "" : diff, truncated: false, error: "" }),
     agent_drafts: () => ({}), agent_save_drafts: () => null,
+    agent_remove_provider: ({ id }) => {
+      const index = providers.findIndex(p => p.id === id);
+      if (index < 0) throw new Error("Missing provider");
+      providers.splice(index, 1);
+    },
     agent_sign_in: () => "claude-2",
     agent_api_models: () => ["alpha-chat", "beta-reasoning"],
     agent_provider_kinds: () => [
@@ -267,6 +281,15 @@ const shots = [
   ["model-picker-open", {}, async (client) => {
     await client.getByRole("button", { name: "Select a model", exact: true }).click();
   }],
+  ["provider-remove", {}, async (client) => {
+    const dialog = await openSettings(client, "Providers");
+    const remove = dialog.getByRole("button", { name: "Remove Antigravity" });
+    await remove.click();
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await remove.click();
+    await dialog.getByRole("button", { name: "Remove", exact: true }).click();
+    await remove.waitFor({ state: "detached" });
+  }],
   ["provider-accounts", {}, async (client) => {
     const dialog = await openSettings(client, "Providers");
     for (const name of ["OpenAI", "Claude", "Grok", "Antigravity"]) {
@@ -380,6 +403,10 @@ const shots = [
     [`settings-usage-${theme}`, patch, async (client) => {
       const dialog = await openSettings(client, "Usage");
       await dialog.getByText("Daily processed tokens").first().waitFor();
+      await dialog.getByRole("cell", { name: "model-claude-1" }).waitFor();
+      await dialog.getByRole("button", { name: "Day", exact: true }).click();
+      await dialog.getByRole("cell", { name: /^20\d\d-/ }).first().waitFor();
+      await dialog.getByRole("button", { name: "Model", exact: true }).click();
     }],
     [`project-activity-${theme}`, patch, async (client, page) => {
       await existing(client);
