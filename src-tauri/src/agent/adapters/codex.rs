@@ -23,7 +23,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(10);
 const MCP_TOKEN_ENV: &str = "XIM3K_MCP_TOKEN";
 const MAX_MODEL_DESC_CHARS: usize = 300;
-const SESSION_WINDOW_MAX_MINS: f64 = 360.0;
 const WEEK_WINDOW_MIN_MINS: f64 = 7.0 * 24.0 * 60.0;
 const MONTH_WINDOW_MIN_MINS: f64 = 30.0 * 24.0 * 60.0;
 
@@ -1027,9 +1026,9 @@ fn rate_limits_from_snapshot(snap: &Value) -> Limits {
         };
         let mins = w["windowDurationMins"].as_f64().filter(|v| v.is_finite());
         let (kind, label) = match mins {
-            Some(m) if m <= SESSION_WINDOW_MAX_MINS => (WindowKind::Session, "Session".to_owned()),
+            Some(300.0) => (WindowKind::Session, "5-hour".to_owned()),
             Some(m) if m >= MONTH_WINDOW_MIN_MINS => (WindowKind::Other, "Monthly".to_owned()),
-            Some(m) if m >= WEEK_WINDOW_MIN_MINS => (WindowKind::Weekly, "Weekly".to_owned()),
+            Some(m) if m == WEEK_WINDOW_MIN_MINS => (WindowKind::Weekly, "Weekly".to_owned()),
             Some(m) => (
                 WindowKind::Other,
                 format!("{}-hour", (m / 60.0).round() as u64),
@@ -1273,7 +1272,7 @@ mod tests {
         assert!(limits.unavailable.is_none());
         assert_eq!(limits.windows.len(), 2);
         assert!(matches!(limits.windows[0].kind, WindowKind::Session));
-        assert_eq!(limits.windows[0].label, "Session");
+        assert_eq!(limits.windows[0].label, "5-hour");
         assert_eq!(limits.windows[0].used_percent, 42.5);
         assert_eq!(
             limits.windows[0].resets_at.as_deref(),

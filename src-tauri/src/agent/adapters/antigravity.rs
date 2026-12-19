@@ -1754,10 +1754,12 @@ fn parse_models_tsv(stdout: &str) -> Vec<ModelInfo> {
 
 fn usage(probe: &Probe) -> Result<Limits, String> {
     let mut env = build_env(&probe.env);
+    let temporary_home;
     // `agy usage` reads `$HOME/.gemini/antigravity-cli/antigravity-oauth-token` and ignores `GEMINI_HOME`.
     if let Some(gemini_home) = env_val(&probe.env, "GEMINI_HOME") {
         let profile = Path::new(gemini_home);
-        let usage_home = profile.join("usage-home");
+        temporary_home = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let usage_home = temporary_home.path();
         let token_dst = usage_home
             .join(".gemini")
             .join("antigravity-cli")
@@ -1860,6 +1862,7 @@ fn push_usage_bucket(
     let (kind, window_label) = match window {
         "5h" => (WindowKind::Session, "5-hour"),
         "weekly" => (WindowKind::Weekly, "Weekly"),
+        "monthly" => (WindowKind::Other, "Monthly"),
         _ => (
             WindowKind::Other,
             if name.trim().is_empty() {
@@ -1952,7 +1955,12 @@ fn parse_usage_output(stdout: &str) -> Limits {
             } else {
                 name.trim()
             };
-            let remaining_pct: f64 = left.trim().trim_end_matches('%').parse().unwrap_or(100.0);
+            let Ok(remaining_pct) = left.trim().trim_end_matches('%').parse::<f64>() else {
+                continue;
+            };
+            if !remaining_pct.is_finite() {
+                continue;
+            }
             push_usage_bucket(
                 &mut windows,
                 &mut seen,

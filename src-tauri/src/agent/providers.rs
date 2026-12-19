@@ -483,7 +483,7 @@ impl Agent {
         })?;
         thread::scope(|scope| {
             for (id, kind, profile) in &all {
-                if lock(&self.0.usage).is_stale(id, now_ms()) {
+                if kind != "api" && lock(&self.0.usage).is_stale(id, now_ms()) {
                     scope.spawn(move || {
                         let read = (|| {
                             let driver = self.resolve_driver(kind)?;
