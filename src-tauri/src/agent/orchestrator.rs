@@ -79,6 +79,9 @@ impl State {
     }
 
     pub(super) fn ensure_orchestrator(&mut self, project_index: usize) -> bool {
+        if self.data.projects[project_index].id == "standalone" {
+            return false;
+        }
         let project = &self.data.projects[project_index];
         if self
             .data

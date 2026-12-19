@@ -1029,7 +1029,21 @@ impl Agent {
         provider_id: &str,
         title: Option<&str>,
     ) -> Result<Session, String> {
-        let session = self.with(|s| s.create_session(project_id, provider_id, title, None))?;
+        let session = self.with(|s| {
+            if project_id == "standalone" && !s.data.projects.iter().any(|p| p.id == project_id) {
+                let folder = s.dir().join("chats");
+                fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+                s.data.projects.push(Project {
+                    id: project_id.into(),
+                    name: "Chats".into(),
+                    path: folder.to_string_lossy().into_owned(),
+                    created_at: now_ms(),
+                    settings: orchestrator::ProjectSettings::default(),
+                });
+                s.dirty_data = true;
+            }
+            s.create_session(project_id, provider_id, title, None)
+        })?;
         self.flush()?;
         Ok(session)
     }

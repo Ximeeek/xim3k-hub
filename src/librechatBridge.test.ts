@@ -211,6 +211,9 @@ function createTestFixture(seed?: Partial<AgentState>) {
     if (command === "agent_create_session") {
       const id = `sess-created-${nextId++}`;
       const projectId = String(args?.projectId);
+      if (projectId === "standalone" && !state.projects.some(p => p.id === projectId)) {
+        state = { ...state, projects: [...state.projects, { id: projectId, name: "Chats", path: "/chats", createdAt: 1, sessions: [] }] };
+      }
       const providerInstanceId = String(args?.providerInstanceId);
       const session: AgentSession = {
         id,
