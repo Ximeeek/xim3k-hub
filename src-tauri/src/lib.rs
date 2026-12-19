@@ -23,7 +23,7 @@ use manager::{Dashboard, Manager, Preferences};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use tauri::{Emitter, Manager as _};
+use tauri::Emitter;
 
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,

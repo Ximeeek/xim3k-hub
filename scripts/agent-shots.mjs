@@ -218,10 +218,9 @@ async function openSession(client, title) {
 }
 
 async function openSettings(client, tab) {
-  await client.getByTestId("nav-user").click();
-  await client.getByTestId("nav-settings").click();
+  await client.getByRole("button", { name: tab === "Providers" ? "Add provider" : tab, exact: true }).first().click();
   const dialog = client.getByRole("dialog", { name: /^Settings/ });
-  await dialog.getByRole("tab", { name: tab, exact: true }).click();
+  await dialog.getByRole("tab", { name: tab, exact: true, selected: true }).waitFor();
   return dialog;
 }
 
@@ -269,9 +268,10 @@ const shots = [
   }],
   ["provider-accounts", {}, async (client) => {
     const dialog = await openSettings(client, "Providers");
-    await dialog.getByRole("button", { name: "Add account", exact: true }).click();
-    await dialog.getByRole("button", { name: "Claude", exact: true }).waitFor();
-    for (const name of ["Project", "Checkpoints", "Activity"]) {
+    for (const name of ["OpenAI", "Claude", "Grok", "Antigravity"]) {
+      await dialog.getByRole("button", { name: new RegExp("^" + name + " (Sign in|Requires)") }).waitFor();
+    }
+    for (const name of ["Project", "Checkpoints", "Activity", "Account"]) {
       if (await dialog.getByRole("tab", { name, exact: true }).count()) {
         throw new Error(`The ${name} tab still appears in Settings.`);
       }
@@ -378,7 +378,7 @@ const shots = [
     }],
     [`settings-usage-${theme}`, patch, async (client) => {
       const dialog = await openSettings(client, "Usage");
-      await dialog.getByText("Total tokens").first().waitFor();
+      await dialog.getByText("Daily processed tokens").first().waitFor();
     }],
     [`project-activity-${theme}`, patch, async (client, page) => {
       await existing(client);

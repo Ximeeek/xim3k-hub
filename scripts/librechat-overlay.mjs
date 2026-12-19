@@ -148,18 +148,34 @@ export async function applyOverlay(source) {
     ["  handoffItem?: t.MenuItemProps;", "  handoffItem?: t.MenuItemProps;\n  projectItems?: t.MenuItemProps[];"],
     ["  if (items.length === 0) {", "  if (projectItems.length) pushGroup(...projectItems);\n\n  if (items.length === 0) {"],
   ], chat);
-  await patch("AccountSettings.tsx", [
-    ["  LogOut,", "  LogOut,\n  ArrowLeft,"],
-    ["import { settingsOpenAtom }", "import { api } from './SettingsTabs/Xim3k/shared';\nimport { useToastContext } from '@librechat/client';\nimport { settingsOpenAtom }"],
-    ["  const { user, logout }", "  const { showToast } = useToastContext();\n  const { user, logout }"],
-    ["        <Menu.MenuItem onClick={() => logout()}", `        <Menu.MenuItem onClick={() => {
-          void api('back', {}).catch((error) => showToast({ message: String(error), status: 'error' }));
-        }} className="select-item text-sm">
-          <ArrowLeft className="icon-md rtl:-scale-x-100" aria-hidden="true" />
-          {localize('com_xim3k_back')}
-        </Menu.MenuItem>
-        <Menu.MenuItem onClick={() => logout()}`],
-  ]);
+  await writeFile(join(nav, "AccountSettings.tsx"),
+    "export { default } from './SettingsTabs/Xim3k/WorkspaceActions';\n");
+  // Remove both the tab and searchable entries for hosted user profiles.
+  for (const [file, start, end] of [
+    ["types.ts", "  {\n    id: SettingsTabValues.ACCOUNT,", "  {\n    id: SettingsTabValues.ABOUT,"],
+    ["registry.tsx", "  // Account ", "  // About\n"],
+  ]) {
+    const path = join(nav, "Settings", file);
+    const text = await readFile(path, "utf8");
+    const from = text.indexOf(start);
+    const to = text.indexOf(end, from);
+    if (from < 0 || to < 0) throw new Error("Missing account boundaries in " + file);
+    await writeFile(path, text.slice(0, from) + text.slice(to));
+  }
+  await patch("ChatView.tsx", [
+    ["function ChatViewScreen({", "import { useLayoutEffect as useWorkspaceTransition } from 'react';\nfunction ChatViewScreen({"],
+    ["  const { messages, isLoading } = useChatSessionMessages(conversationId, index);",
+      `  const { messages, isLoading } = useChatSessionMessages(conversationId, index);
+  useWorkspaceTransition(() => {
+    if (routePending || isLoading || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const pane = document.querySelector('[data-chat-pane="' + index + '"]');
+    const transition = pane?.animate([
+      { opacity: 0.55, transform: 'translate3d(0, 6px, 0)' },
+      { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+    ], { duration: 245, easing: 'cubic-bezier(.16,1,.3,1)' });
+    return () => transition?.cancel();
+  }, [conversationId, index, routePending, isLoading]);`],
+  ], chat);
   // The pinned npm lock uses Rolldown 1.1, which removed tsdown's experimental CSS loader.
   // The SPA already imports style.css, so let its Vite pipeline resolve these same styles.
   await patch("tsdown.config.mjs", [

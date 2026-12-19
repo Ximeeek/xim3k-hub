@@ -12,3 +12,37 @@
 }
 @keyframes xim-rise { from { opacity: 0; transform: translate3d(0, .48em, 0); } }
 @keyframes xim-out { to { opacity: 0; transform: translateY(-45%); } }
+.xim-actions { display: grid; gap: 2px; padding: 6px; font-size: 14px; }
+.xim-actions > div { display: flex; justify-content: space-between; }
+.xim-actions button { display: flex; gap: 10px; align-items: center; padding: 9px; border-radius: 10px; }
+.xim-actions button:hover, .xim-usage button[aria-pressed=true] { background: var(--surface-hover); }
+.xim-actions[data-compact=true] > div { flex-direction: column; }
+@media (max-width: 767px) {
+  .xim-actions[data-compact=true], .xim-actions[data-compact=true] > div { display: flex; flex-direction: row; padding: 0; }
+}
+.xim-usage { font-size: 13px; font-variant-numeric: tabular-nums; container-type: inline-size; }
+.xim-usage h4 { font-size: 14px; font-weight: 600; }
+.xim-usage i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+.xim-overview { display: grid; gap: 20px; }
+@container (min-width: 490px) {
+  .xim-overview { grid-template-columns: minmax(160px, 2fr) minmax(0, 3fr); }
+}
+.xim-overview text { fill: currentColor; opacity: .7; font-size: 10px; }
+.xim-usage button[aria-pressed] { border-radius: 8px; padding: 5px 10px; }
+.xim-usage :is(td, th) { text-align: right; padding: 9px 3px; border-bottom: 1px solid var(--border-light); }
+.xim-usage :is(td, th):first-child { text-align: left; overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: no-preference) {
+  .xim-actions button, .xim-tile, .xim-usage button, [role=tab], [role=menuitem] {
+    transition: background-color 160ms ease, color 160ms ease, transform 180ms ease;
+  }
+  .xim-tile:hover:enabled { transform: translateY(-2px); }
+  .xim-actions button:active, .xim-tile:active:enabled { transform: scale(.97); }
+  [role=tabpanel][data-state=active], .xim-overview, .xim-panel article, [data-testid=message-body]:last-child {
+    animation: xim-rise 260ms cubic-bezier(.16,1,.3,1) backwards;
+  }
+  [role=menu][data-state=open], [role=listbox][data-state=open] { animation: xim-reveal 175ms ease-out; }
+  .xim-fill { transform-origin: left; animation: xim-meter 420ms ease-out; transition: width 350ms ease; }
+  .xim-overview polyline { animation: xim-reveal 380ms ease-out; }
+}
+@keyframes xim-reveal { from { opacity: 0; } }
+@keyframes xim-meter { from { transform: scaleX(0); } }
