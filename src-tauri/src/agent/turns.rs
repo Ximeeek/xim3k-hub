@@ -524,7 +524,12 @@ impl Agent {
                 session.parent_session_id.is_some(),
             ))
         })?;
-        let (mcp, agents) = self.launch_mcp(sid, is_child, settings.is_some());
+        // Text endpoints cannot call the local MCP server. Keep account names and IDs local.
+        let (mcp, agents) = if kind == "api" {
+            (None, None)
+        } else {
+            self.launch_mcp(sid, is_child, settings.is_some())
+        };
         let instructions = match settings {
             Some(settings) => Some(settings.instructions(agents.as_deref())),
             None => agents,

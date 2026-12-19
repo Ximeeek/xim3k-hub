@@ -780,7 +780,7 @@ impl State {
             kind: kind.into(),
             label,
             profile_dir: Some(dir.to_string_lossy().into_owned()),
-            allow_sub_agent: true,
+            allow_sub_agent: kind != "api",
             created_at: now_ms(),
         };
         self.data.providers.push(provider.clone());
