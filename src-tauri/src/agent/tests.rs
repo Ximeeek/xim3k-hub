@@ -130,16 +130,21 @@ fn events_assemble_into_the_transcript() {
 fn provider_rules() {
     let (dir, agent) = agent();
     let default = default_provider(&agent);
-    assert!(agent.remove_provider(&default).is_err());
+    agent.remove_provider(&default).unwrap();
+    let restarted = Agent::new(dir.path());
+    assert!(!restarted.with(|s| s.seed_providers(&[adapters::driver("claude").unwrap()])));
+    assert!(restarted.view().providers.is_empty());
     let extra = agent.add_provider("claude", "Work").unwrap();
     let profile = PathBuf::from(extra.profile_dir.clone().unwrap());
     assert!(profile.is_dir() && profile.starts_with(dir.path()));
     let project = agent.create_project(&folder(&dir, "p"), None).unwrap();
     let session = agent.create_session(&project.id, &extra.id, None).unwrap();
+    agent.with(|s| s.data.sessions.last_mut().unwrap().status = Status::Running);
     assert!(agent.remove_provider(&extra.id).is_err());
-    agent.delete_session(&session.id).unwrap();
+    agent.with(|s| s.data.sessions.last_mut().unwrap().status = Status::Idle);
     agent.remove_provider(&extra.id).unwrap();
-    assert!(!profile.exists() && agent.view().providers.len() == 1);
+    assert!(!profile.exists() && agent.view().providers.is_empty());
+    assert!(agent.get_session(&session.id).is_ok());
 }
 
 fn att(name: &str, mime: &str, bytes: &[u8]) -> AttachmentIn {

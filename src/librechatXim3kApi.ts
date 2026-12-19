@@ -135,7 +135,6 @@ export function createXim3kApi(store: AgentStore, forgetGeneration: (sessionId: 
         }
         case "providers/remove": {
           const account = provider();
-          if (account.profileDir == null) throw new ApiError("The default account cannot be removed.");
           await requireSuccess(store.removeProvider(account.id));
           return Response.json(providerData());
         }

@@ -104,6 +104,10 @@ impl Agent {
             if s.rewinding.contains(&session.project_id) {
                 return Err("This project is restoring a checkpoint.".into());
             }
+            if session.orchestrator && s.provider(&session.provider_instance_id).is_err() {
+                s.prepare_orchestrator(sid);
+            }
+            let session = s.session(sid)?;
             let provider = if session.orchestrator {
                 &session.provider_instance_id
             } else {

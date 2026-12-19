@@ -205,6 +205,7 @@ pub struct Message {
 #[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct Data {
+    dismissed_defaults: HashSet<String>,
     schema_version: u32,
     providers: Vec<Provider>,
     projects: Vec<Project>,
@@ -461,7 +462,7 @@ impl State {
         };
         state.data = read_json(&state.dir().join("state.json")).unwrap_or_default();
         state.data.schema_version = 1;
-        if !state.has_default("claude") {
+        if !state.has_default("claude") && !state.data.dismissed_defaults.contains("claude") {
             state
                 .data
                 .providers
@@ -528,7 +529,8 @@ impl State {
     fn seed_providers(&mut self, installed: &[&adapter::Driver]) -> bool {
         let mut changed = false;
         for driver in installed {
-            if !self.has_default(driver.kind) {
+            if !self.has_default(driver.kind) && !self.data.dismissed_defaults.contains(driver.kind)
+            {
                 self.data
                     .providers
                     .push(Provider::default_for(driver.kind, driver.label));
@@ -790,28 +792,47 @@ impl State {
     }
     fn remove_provider(&mut self, id: &str) -> Result<(), String> {
         let i = find(&self.data.providers, id, |p| &p.id, "provider")?;
-        if self.data.providers[i].profile_dir.is_none() {
-            return Err("A default instance cannot be removed.".into());
-        }
         if self
             .data
             .sessions
             .iter()
-            .any(|s| s.provider_instance_id == id)
+            .any(|session| session.provider_instance_id == id && session.status == Status::Running)
         {
-            return Err("This instance is used by existing chats.".into());
+            return Err("Stop active chats with this provider before removing it.".into());
         }
-        if self
-            .data
-            .projects
-            .iter()
-            .any(|project| project.settings.uses_provider(id))
-        {
-            return Err("This instance is configured in project settings.".into());
+        let provider = &self.data.providers[i];
+        if provider.profile_dir.is_some() {
+            Uuid::parse_str(id).map_err(|_| "Invalid provider ID.")?;
+            let dir = self.dir().join("profiles").join(id);
+            if provider.profile_dir.as_deref().map(Path::new) != Some(dir.as_path()) {
+                return Err("This profile is outside the managed profiles folder.".into());
+            }
+            if let Err(error) = fs::remove_dir_all(dir) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(format!("Could not remove the provider profile: {error}"));
+                }
+            }
+        } else {
+            self.data.dismissed_defaults.insert(provider.kind.clone());
         }
-        let provider = self.data.providers.remove(i);
-        if let Some(dir) = provider.profile_dir {
-            let _ = fs::remove_dir_all(dir);
+        self.data.providers.remove(i);
+        for project in &mut self.data.projects {
+            project.settings.disconnect(id);
+        }
+        for session in &mut self.data.sessions {
+            if session.provider_instance_id != id {
+                continue;
+            }
+            if let Some(adapter) = self.adapter_ids.remove(&session.id) {
+                if let Some(worker) = self.workers.get(&session.id) {
+                    let _ = worker.send(Work::DropAdapter(adapter));
+                }
+            }
+            session.provider_session_id = None;
+            session.needs_handoff = true;
+            session.effective_model = None;
+            session.model = None;
+            session.effort = None;
         }
         self.dirty_data = true;
         Ok(())
@@ -1226,6 +1247,7 @@ pub async fn agent_sign_in(kind: String, agent: tauri::State<'_, Agent>) -> Resu
         let args: &[&str] = match kind.as_str() {
             "codex" => &["login"],
             "claude" => &["auth", "login"],
+            "gemini" | "grok" => agent.resolve_driver(&kind)?.login_args,
             _ => return Err("Unsupported browser sign-in".into()),
         };
         let driver = agent.resolve_driver(&kind)?;
@@ -1261,6 +1283,23 @@ pub async fn agent_sign_in(kind: String, agent: tauri::State<'_, Agent>) -> Resu
             std::thread::sleep(Duration::from_millis(200));
         }
         let id = agent.with(|s| {
+            // Grok stores its login globally. Reuse that identity across reconnects.
+            if driver.home_env.is_none() {
+                if let Some(p) = s
+                    .data
+                    .providers
+                    .iter()
+                    .find(|p| p.kind == kind && p.profile_dir.is_none())
+                {
+                    return Ok(p.id.clone());
+                }
+                let provider = Provider::default_for(&kind, driver.label);
+                s.data.dismissed_defaults.remove(&kind);
+                s.data.providers.push(provider.clone());
+                s.ensure_orchestrators();
+                s.dirty_data = true;
+                return Ok(provider.id);
+            }
             let p = s.add_provider(&kind, driver.label)?;
             let dir = Path::new(p.profile_dir.as_deref().unwrap());
             if fs::remove_dir(dir)
