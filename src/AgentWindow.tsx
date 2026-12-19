@@ -31,7 +31,7 @@ export function AgentWindow() {
     void getCurrentWindow().show().catch(() => undefined).finally(() => setShown(true));
   }, []);
   useEffect(() => {
-    const timer = window.setTimeout(reveal, 6000);
+    const timer = window.setTimeout(reveal, 120);
     return () => window.clearTimeout(timer);
   }, [reveal]);
   const back = useCallback(() => void invoke("back_to_hub"), []);

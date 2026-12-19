@@ -392,6 +392,11 @@ impl Agent {
                     {
                         live = None;
                     }
+                    let api_chat = agent.with(|s| {
+                        s.session(sid)
+                            .and_then(|session| s.provider(&session.provider_instance_id))
+                            .is_ok_and(|p| p.kind == "api")
+                    });
                     let mut history = String::new();
                     if live.is_none() {
                         let adapter_id = next_id;
@@ -423,6 +428,9 @@ impl Agent {
                     let Some((_, adapter)) = live.as_mut() else {
                         continue;
                     };
+                    if api_chat {
+                        history = agent.with(|s| handoff(s.transcript(sid), &turn.message_id));
+                    }
                     let mut full_prompt = if history.is_empty() {
                         turn.prompt
                     } else {
@@ -516,10 +524,12 @@ impl Agent {
                 session.parent_session_id.is_some(),
             ))
         })?;
-        let driver = self.resolve_driver(&kind)?;
-        let cli = self.cli_for(driver)?;
-        let env = providers::profile_env(driver, profile.as_deref());
-        let (mcp, agents) = self.launch_mcp(sid, is_child, settings.is_some());
+        // Text endpoints cannot call the local MCP server. Keep account names and IDs local.
+        let (mcp, agents) = if kind == "api" {
+            (None, None)
+        } else {
+            self.launch_mcp(sid, is_child, settings.is_some())
+        };
         let instructions = match settings {
             Some(settings) => Some(settings.instructions(agents.as_deref())),
             None => agents,
@@ -531,6 +541,12 @@ impl Agent {
                 agent.on_adapter_event(&session_id, adapter_id, ev);
             }
         });
+        if kind == "api" {
+            return super::api::open(profile.as_deref(), emit, instructions);
+        }
+        let driver = self.resolve_driver(&kind)?;
+        let cli = self.cli_for(driver)?;
+        let env = providers::profile_env(driver, profile.as_deref());
         let launch = Launch {
             ephemeral: false,
             cwd,

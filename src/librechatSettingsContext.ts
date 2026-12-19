@@ -1,6 +1,6 @@
 import { projectOf } from "./agentModel";
 import type { AgentStore } from "./agentStore";
-import type { LibreChatBridge } from "./librechatBridge";
+import { STANDALONE_PROJECT_ID, type LibreChatBridge } from "./librechatBridge";
 
 function routeSegment(value: string) {
   try { return decodeURIComponent(value); }
@@ -20,7 +20,7 @@ export async function settingsProjectId(store: AgentStore, bridge: LibreChatBrid
   const query = new URLSearchParams(location?.search);
   const sessionId = chatSessionId(location);
   const project = sessionId && projectOf(store.getSnapshot().state, sessionId);
-  if (project) return project.id;
+  if (project) return project.id === STANDALONE_PROJECT_ID ? "" : project.id;
 
   const routeId = /^\/librechat\/projects\/([^/]+)\/?$/.exec(path)?.[1];
   const id = routeId ? routeSegment(routeId) : query.get("projectId");

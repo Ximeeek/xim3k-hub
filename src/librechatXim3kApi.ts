@@ -60,6 +60,8 @@ function settingsFrom(value: unknown, allowedPaths: ReadonlySet<string>): Projec
 }
 
 const routes = {
+  "providers/sign-in": "POST", "providers/rename": "POST",
+  "providers/discover": "POST", "providers/api": "POST",
   providers: "GET", "providers/add": "POST", "providers/remove": "POST", "providers/login": "POST",
   "providers/sub-agent": "POST", project: "GET, POST", models: "POST",
   "vault/suggest": "POST", "vault/suggest/cancel": "POST", "vault/suggest/poll": "POST",
@@ -110,6 +112,19 @@ export function createXim3kApi(store: AgentStore, forgetGeneration: (sessionId: 
         case "providers":
           await Promise.all(snapshot().state.providers.map(store.refreshProviderStatus));
           return Response.json(providerData());
+        case "providers/sign-in":
+          return Response.json({ id: await store.signIn(string(body.kind)), ...providerData() });
+        case "providers/rename":
+          await requireSuccess(store.renameProvider(provider().id, string(body.label, 60)));
+          return Response.json(providerData());
+        case "providers/discover":
+        case "providers/api": {
+          const config = { base: string(body.base), key: string(body.key),
+            models: string(body.models, 100000, true).split(/[,\n]/).map(s => s.trim()).filter(Boolean) };
+          if (route === "providers/discover") return Response.json(await store.discoverModels(config));
+          await requireSuccess(store.addApi(config, string(body.label, 60)));
+          return Response.json(providerData());
+        }
         case "providers/add": {
           const kind = string(body.kind);
           if (!providerData().kinds.some((item) => item.kind === kind)) throw new ApiError("Unknown provider type.");

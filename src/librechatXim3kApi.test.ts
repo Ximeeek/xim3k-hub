@@ -42,6 +42,10 @@ async function fixture() {
       case "plugin:agent-checkpoints|diff": return { files: "file.ts", patch: "+line" };
       case "agent_meter": return { chat: [], project: [], active: false, rate: null };
       case "agent_get_session": return { session: state.projects[0].sessions[0], messages: [] };
+      case "agent_sign_in": return "account";
+      case "agent_api_models": return ["model-a", "model-b"];
+      case "agent_rename_provider":
+      case "agent_api_add": return null;
       case "agent_add_provider":
         if (args?.label === "Failed") throw new Error("Could not add account");
         return null;
@@ -69,6 +73,20 @@ async function fixture() {
 }
 
 describe("LibreChat Agent settings API", () => {
+  it("passes model IDs to native storage without returning the key", async () => {
+    const { request, call } = await fixture();
+    const input = { base: "https://example.com/v1", key: "test-only", models: "", label: "Example" };
+    expect((await request("providers/discover", input)).data).toEqual(["model-a", "model-b"]);
+    const added = await request("providers/api", { ...input, models: "model-a, model-b" });
+    expect(added.status).toBe(200);
+    expect(JSON.stringify(added.data)).not.toContain(input.key);
+    expect(call).toHaveBeenCalledWith("agent_api_add", {
+      label: input.label, config: { base: input.base, key: input.key, models: ["model-a", "model-b"] },
+    });
+    const signed = await request("providers/sign-in", { kind: "claude" });
+    expect((await request("providers/rename", { id: signed.data.id, label: "Home" })).status).toBe(200);
+  });
+
   it("lists providers and handles each account action", async () => {
     const { request, call } = await fixture();
     const { data } = await request("providers");

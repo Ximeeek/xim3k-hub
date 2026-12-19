@@ -32,6 +32,7 @@ export interface LibreChatBridge {
   dispose(): void;
 }
 
+export const STANDALONE_PROJECT_ID = "00000000-0000-4000-8000-000000000001";
 const NO_PARENT = "00000000-0000-0000-0000-000000000000";
 const LOCAL_USER_ID = "local-user";
 const LOCAL_SESSION_TOKEN = "local-workspace-session";
@@ -202,7 +203,7 @@ const declaresEfforts = (kind: ProviderKind | undefined) => kind !== "claude" &&
 const endpointTypeOf = (kind: ProviderKind | undefined) => declaresEfforts(kind) ? "openAI" : kindToEndpoint(kind);
 
 function kindToEndpoint(kind: ProviderKind | undefined): "anthropic" | "openAI" | "google" {
-  if (kind === "codex") return "openAI";
+  if (kind === "codex" || kind === "api") return "openAI";
   if (kind === "gemini") return "google";
   return "anthropic";
 }
@@ -384,7 +385,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     syncProjectsMap(projects);
     const normalized = idOrHex.toLowerCase();
     const mappedId = hexToProject.get(normalized);
-    return projects.find((p) => p.id === idOrHex || p.id === mappedId);
+    return projects.find((p) => p.id !== STANDALONE_PROJECT_ID && (p.id === idOrHex || p.id === mappedId));
   };
 
   const toChatProject = (project: AgentProject) => {
@@ -424,7 +425,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       model: modelMap.toDisplay(session.model),
       ...(session.effort && !declaresEfforts(provider?.kind) && endpointType === "anthropic" ? { effort: session.effort } : {}),
       ...(session.effort && (endpointType === "openAI" || declaresEfforts(provider?.kind)) ? { reasoning_effort: session.effort } : {}),
-      chatProjectId: ensureProjectHex(project.id),
+      chatProjectId: project.id === STANDALONE_PROJECT_ID ? undefined : ensureProjectHex(project.id),
       user: LOCAL_USER_ID,
       isArchived: false,
       pinned: false,
@@ -1140,13 +1141,10 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
 
     const existedBefore = Boolean(session);
     if (!session) {
-      const project =
-        resolveProject(typeof body.chatProjectId === "string" ? body.chatProjectId : null) ??
-        snapBefore.state.projects[0];
-      if (!project) {
-        return apiError("No workspace project exists. Create or select a project folder first.", 400);
-      }
-      const createdId = await store.createSession(project.id, provider.id, titleFromPrompt(rawText));
+      const requestedProject = typeof body.chatProjectId === "string" ? body.chatProjectId : "";
+      const project = resolveProject(requestedProject);
+      if (requestedProject && !project) return apiError("Project not found.", 404);
+      const createdId = await store.createSession(project?.id ?? STANDALONE_PROJECT_ID, provider.id, titleFromPrompt(rawText));
       if (!createdId) {
         return apiError(store.getSnapshot().error || "Failed to create chat session.", 400);
       }
@@ -1197,7 +1195,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       (typeof body.thinkingLevel === "string" && body.thinkingLevel) ||
       null;
     const effortToSend: Effort | null | undefined =
-      rawEffort || undefined;
+      rawEffort && rawEffort.toLowerCase() !== "none" ? rawEffort : undefined;
     const modeToSend = body.mode === "plan" ? ("plan" as const) : undefined;
 
     const prior = latestStreamByConvo.get(session.id);
@@ -1645,7 +1643,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         if (method === "GET") {
           const snap = store.getSnapshot();
           syncProjectsMap(snap.state.projects);
-          let list = sortProjects(snap.state.projects).map(toChatProject);
+          let list = sortProjects(snap.state.projects.filter((p) => p.id !== STANDALONE_PROJECT_ID)).map(toChatProject);
           const search = url.searchParams.get("search")?.trim().toLowerCase();
           if (search) list = list.filter((p) => p.name.toLowerCase().includes(search));
           const sortBy = url.searchParams.get("sortBy");

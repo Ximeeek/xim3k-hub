@@ -416,7 +416,7 @@ export function toModelsState(raw: unknown): ModelsState {
 }
 export interface ModelChoice { id: string | null; name: string; description: string; efforts: Effort[] }
 const effortsOf = (m: AgentModel | undefined): Effort[] =>
-  m?.supportsEffort ? [...new Set(m.effortLevels.map((l) => l.trim()).filter(Boolean))] : [];
+  m?.supportsEffort ? [...new Set(m.effortLevels.map((l) => l.trim()).filter((l) => l && l.toLowerCase() !== "none"))] : [];
 /** Lists concrete backend models when present; keeps a sole `default` alias under its display name or a single fallback when empty. */
 export function modelChoices(models: readonly AgentModel[]): ModelChoice[] {
   const concrete = models.filter((m) => m.id !== "default");

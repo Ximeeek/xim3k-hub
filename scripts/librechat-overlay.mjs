@@ -56,6 +56,18 @@ export async function applyOverlay(source) {
     for (const [before, after] of replacements) content = replaceOnce(content, before, after, file);
     await writeFile(path, content);
   };
+  const chat = join(client, "components", "Chat");
+  const landing = join(chat, "Landing.tsx");
+  const heading = (await readFile(landing, "utf8"))
+    .replace("TooltipAnchor, SplitText,", "TooltipAnchor,")
+    .replace("import { easings } from '@react-spring/web';", "import SplitText from '../Nav/SettingsTabs/Xim3k/Greeting';")
+    .replace(/^const greetingAnimation.*$/gm, "")
+    .replace(/^ +(?:delay|textAlign|animationFrom|animationTo|easing|threshold|rootMargin)=.*$/gm, "");
+  await writeFile(landing, heading);
+  await patch("Input/Composer/Thinking.tsx", [
+    ["<ThinkingControl\n      index={index}\n      setting={reasoning.setting}",
+     "<ThinkingControl\n      index={index}\n      setting={{ ...reasoning.setting, options: reasoning.setting.options?.filter((level) => String(level).toLowerCase() !== 'none') }}"],
+  ], chat);
   await patch("Settings/types.ts", [
     ["import { MessageSquare, Info, Brain }", `import { MessageSquare, Info, Brain, ${tabs.map(([, icon]) => icon).join(", ")} }`],
     ["export type SettingsTab =", "export const AGENT_TABS = [" + tabs.map(([tab]) => `'${tab.toLowerCase()}'`).join(", ") + "] as const;\nexport type SettingsTab =\n  | (typeof AGENT_TABS)[number]"],
@@ -84,7 +96,6 @@ export async function applyOverlay(source) {
     ["              key={tab.id}\n", ""],
     ["            </Tabs.Trigger>\n", "            </Tabs.Trigger>\n            </Fragment>\n"],
   ]);
-  const chat = join(client, "components", "Chat");
   await patch("Menus/Endpoints/CustomMenu.tsx", [
     ["  popoverClassName?: string;", "  popoverClassName?: string;\n  dropdown?: boolean;"],
     ["    popoverClassName,\n", "    popoverClassName,\n    dropdown = false,\n"],

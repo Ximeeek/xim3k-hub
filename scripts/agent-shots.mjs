@@ -1,5 +1,5 @@
 /**
- * Dev tooling: renders the Agent UI in plain Edge with a fake Tauri backend (mock data) and saves screenshots.
+ * Dev tooling: renders the Agent UI in Edge or Chrome with a fake Tauri backend (mock data) and saves screenshots.
  * Usage: node scripts/agent-shots.mjs [outDir]
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -147,6 +147,8 @@ function installMock({ appearance, ui }) {
     },
     agent_usage: ({ providerId }) => Object.values(usage).filter((u) => !providerId || u.providerId === providerId),
     agent_git_status: () => git, agent_git_diff: ({ path }) => ({ diff: path && !path.includes("AgentUsage") ? "" : diff, truncated: false, error: "" }),
+    agent_sign_in: () => "claude-2",
+    agent_api_models: () => ["alpha-chat", "beta-reasoning"],
     agent_provider_kinds: () => [
       { kind: "claude", label: "Claude", installed: true },
       { kind: "codex", label: "ChatGPT", installed: true },
@@ -391,9 +393,22 @@ const shots = [
       await dialog.getByText("Update available: 0.177.3", { exact: false }).waitFor();
       const warnings = await dialog.getByText("Update available", { exact: false }).count();
       if (warnings !== 1) throw new Error("Expected exactly one outdated-CLI warning, found " + warnings + ".");
-      await dialog.getByRole("button", { name: "Add account", exact: true }).click();
-      await dialog.getByRole("button", { name: "Claude", exact: true }).click();
-      await dialog.getByLabel("Account label").waitFor();
+      await dialog.getByRole("button", { name: "Custom endpoint" }).waitFor();
+    }],
+    [`provider-login-${theme}`, patch, async (client) => {
+      const dialog = await openSettings(client, "Providers");
+      await dialog.getByRole("button", { name: /Claude Sign in with browser/ }).click();
+      await dialog.getByLabel("Account name").waitFor();
+    }],
+    [`provider-api-${theme}`, patch, async (client) => {
+      const dialog = await openSettings(client, "Providers");
+      await dialog.getByRole("button", { name: "Custom endpoint" }).click();
+      await dialog.getByLabel("Account name").fill("Example");
+      await dialog.getByLabel("Base URL").fill("https://example.com/v1");
+      await dialog.getByLabel("API key", { exact: true }).fill("test-only");
+      await dialog.getByRole("button", { name: "Detect models" }).click();
+      await dialog.getByRole("button", { name: "Save account" }).waitFor();
+      if (!(await dialog.getByLabel("Model IDs").inputValue()).includes("beta-reasoning")) throw new Error("Missing model");
     }],
     [`project-checkpoints-${theme}`, patch, async (client) => {
       await existing(client);
@@ -428,9 +443,10 @@ const shots = [
   }],
 ];
 
-const edge = [path.join(process.env["ProgramFiles(x86)"] || "C:/Program Files (x86)", "Microsoft/Edge/Application/msedge.exe"),
-  path.join(process.env.ProgramFiles || "C:/Program Files", "Microsoft/Edge/Application/msedge.exe")].find(existsSync);
-if (!edge) throw new Error("Microsoft Edge not found");
+const browserPath = [path.join(process.env["ProgramFiles(x86)"] || "C:/Program Files (x86)", "Microsoft/Edge/Application/msedge.exe"),
+  path.join(process.env.ProgramFiles || "C:/Program Files", "Microsoft/Edge/Application/msedge.exe"),
+  path.join(process.env.ProgramFiles || "C:/Program Files", "Google/Chrome/Application/chrome.exe")].find(existsSync);
+if (!browserPath) throw new Error("Install Microsoft Edge or Google Chrome.");
 
 const vite = spawn(process.execPath, ["node_modules/vite/bin/vite.js", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort"], { stdio: "ignore" });
 let browser;
@@ -441,7 +457,7 @@ try {
     if (i > 100) throw new Error("Vite did not start");
     await new Promise((r) => setTimeout(r, 200));
   }
-  browser = await chromium.launch({ executablePath: edge, headless: true });
+  browser = await chromium.launch({ executablePath: browserPath, headless: true });
   for (const [name, patch, steps, viewport = { width: 1440, height: 900 }] of shots) {
     if (process.env.AGENT_SHOTS_ONLY && !new RegExp(process.env.AGENT_SHOTS_ONLY).test(name)) continue;
     const context = await browser.newContext({ viewport, colorScheme: patch.theme === "light" ? "light" : "dark", deviceScaleFactor: 1 });

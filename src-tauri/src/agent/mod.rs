@@ -1,6 +1,8 @@
 //! Native agent orchestration, informed by T3 Code (MIT, see LICENSE-T3CODE.txt).
+const STANDALONE_PROJECT_ID: &str = "00000000-0000-4000-8000-000000000001";
 pub mod adapter;
 pub mod adapters;
+pub mod api;
 pub(crate) mod checkpoints;
 mod delegations;
 pub mod jsonrpc;
@@ -766,7 +768,7 @@ impl State {
         )
     }
     fn add_provider(&mut self, kind: &str, label: &str) -> Result<Provider, String> {
-        if adapters::driver(kind).is_none() {
+        if kind != "api" && adapters::driver(kind).is_none() {
             return Err(format!("Unknown provider kind '{}'.", cap(kind, 40)));
         }
         let label = clean(label, "Label")?;
@@ -778,7 +780,7 @@ impl State {
             kind: kind.into(),
             label,
             profile_dir: Some(dir.to_string_lossy().into_owned()),
-            allow_sub_agent: true,
+            allow_sub_agent: kind != "api",
             created_at: now_ms(),
         };
         self.data.providers.push(provider.clone());
@@ -1029,7 +1031,23 @@ impl Agent {
         provider_id: &str,
         title: Option<&str>,
     ) -> Result<Session, String> {
-        let session = self.with(|s| s.create_session(project_id, provider_id, title, None))?;
+        let session = self.with(|s| {
+            if project_id == STANDALONE_PROJECT_ID
+                && !s.data.projects.iter().any(|p| p.id == project_id)
+            {
+                let folder = s.dir().join("chats");
+                fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+                s.data.projects.push(Project {
+                    id: project_id.into(),
+                    name: "Chats".into(),
+                    path: folder.to_string_lossy().into_owned(),
+                    created_at: now_ms(),
+                    settings: orchestrator::ProjectSettings::default(),
+                });
+                s.dirty_data = true;
+            }
+            s.create_session(project_id, provider_id, title, None)
+        })?;
         self.flush()?;
         Ok(session)
     }
@@ -1202,12 +1220,93 @@ pub async fn agent_interrupt(
     run(move || agent.interrupt(&session_id)).await
 }
 #[tauri::command]
+pub async fn agent_sign_in(kind: String, agent: tauri::State<'_, Agent>) -> Result<String, String> {
+    let agent = agent.inner().clone();
+    run(move || {
+        let args: &[&str] = match kind.as_str() {
+            "codex" => &["login"],
+            "claude" => &["auth", "login"],
+            _ => return Err("Unsupported browser sign-in".into()),
+        };
+        let driver = agent.resolve_driver(&kind)?;
+        let cli = agent.cli_for(driver)?;
+        let root = agent.with(|s| s.dir().join("profiles"));
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let temp = tempfile::tempdir_in(root).map_err(|e| e.to_string())?;
+        let mut child = io::command(cli)
+            .args(args)
+            .envs(providers::profile_env(driver, temp.path().to_str()))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let _job = io::ProcessJob::attach(&child).inspect_err(|_| {
+            let _ = child.kill();
+            let _ = child.wait();
+        })?;
+        let start = Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+                if !status.success() {
+                    return Err("Sign-in failed. Check your CLI version and retry.".into());
+                }
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(300) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("Sign-in timed out.".into());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let id = agent.with(|s| {
+            let p = s.add_provider(&kind, driver.label)?;
+            let dir = Path::new(p.profile_dir.as_deref().unwrap());
+            if fs::remove_dir(dir)
+                .and_then(|_| fs::rename(temp.path(), dir))
+                .is_err()
+            {
+                s.remove_provider(&p.id)?;
+                return Err("Could not save login.".to_string());
+            }
+            Ok(p.id)
+        })?;
+        agent.flush()?;
+        Ok(id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn agent_rename_provider(
+    id: String,
+    label: String,
+    agent: tauri::State<'_, Agent>,
+) -> Result<(), String> {
+    let agent = agent.inner().clone();
+    run(move || {
+        agent.with(|s| {
+            let i = find(&s.data.providers, &id, |p| &p.id, "provider")?;
+            s.data.providers[i].label = clean(&label, "Label")?;
+            s.dirty_data = true;
+            Ok::<_, String>(())
+        })?;
+        agent.flush()
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn agent_add_provider(
     kind: String,
     label: String,
     agent: tauri::State<'_, Agent>,
 ) -> Result<Provider, String> {
     let agent = agent.inner().clone();
+    if kind == "api" {
+        return Err("API credentials required".into());
+    }
     run(move || agent.add_provider(&kind, &label)).await
 }
 #[tauri::command]

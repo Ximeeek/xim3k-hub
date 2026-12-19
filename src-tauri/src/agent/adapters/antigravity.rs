@@ -1796,6 +1796,13 @@ fn usage(probe: &Probe) -> Result<Limits, String> {
     let trimmed = stdout.trim();
     if trimmed.is_empty() {
         let lower = stderr.to_ascii_lowercase();
+        if lower.contains("unexpected argument \"usage\"") {
+            return Ok(Limits {
+                plan: None,
+                windows: Vec::new(),
+                unavailable: Some("This Antigravity CLI version does not report usage.".into()),
+            });
+        }
         if lower.contains("please sign in") {
             return Ok(Limits {
                 plan: None,
@@ -2533,6 +2540,11 @@ mod tests {
         let list = models(&probe).expect("agy models should succeed");
         assert!(!list.is_empty());
         let lim = usage(&probe).expect("agy usage should succeed");
-        assert!(lim.unavailable.is_none() || !lim.windows.is_empty());
+        assert!(
+            lim.unavailable.is_none()
+                || !lim.windows.is_empty()
+                || lim.unavailable.as_deref()
+                    == Some("This Antigravity CLI version does not report usage.")
+        );
     }
 }

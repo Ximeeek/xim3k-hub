@@ -8,7 +8,17 @@ NVD, GitHub Advisories, and OSV.dev join the catalog in v0.7.0; earlier installe
 
 ## Download
 
-The current release is [xim3k hub v0.7.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.7.0). Download the [Windows x64 installer](https://github.com/Ximeeek/xim3k-hub/releases/download/v0.7.0/xim3k-hub_0.7.0_x64-setup.exe). Install and open the desktop application, then choose the MCP servers to install. SHA-256 checksums accompany the release assets.
+Download the [latest Windows x64 release](https://github.com/Ximeeek/xim3k-hub/releases/latest) and select the setup executable. Install and open the desktop application, then choose the MCP servers to install. SHA-256 checksums accompany the release assets.
+
+## Agents
+
+Choose **New chat** to start without a project. Standalone chats share an application-managed working directory and appear in conversation history. Select a project explicitly to use its folder.
+
+Under **Settings → Providers**, choose OpenAI or Claude to launch browser sign-in through the installed Codex or Claude Code CLI. Return to the app to name the connected account. Other CLI integrations are available under **Other CLI providers**.
+
+For an OpenAI-compatible text API, choose **OpenAI API** or **Custom endpoint**. Enter the API root including its version path, such as `https://example.com/v1`, and the bearer key. **Detect models** reads `GET /models`. You can edit the list or enter IDs manually. Save the account and select a model. Requests use `POST /chat/completions` and return the complete text response. Images, tools and streaming are unavailable for this connection type.
+
+Only connect endpoints you trust with your credentials, prompts and conversation history. Windows encrypts the saved configuration for the current user. Remote endpoints require HTTPS. Local loopback servers can use HTTP.
 
 ## Development
 

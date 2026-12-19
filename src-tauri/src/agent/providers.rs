@@ -374,6 +374,15 @@ impl Agent {
 
     pub fn provider_status(&self, id: &str) -> Result<ProviderStatus, String> {
         let (kind, profile) = self.provider_profile(id)?;
+        if kind == "api" {
+            return Ok(ProviderStatus {
+                installed: true,
+                version: Some("API".into()),
+                error: None,
+                latest: None,
+                outdated: false,
+            });
+        }
         if let Some((at, status)) = lock(&self.0.status_cache).get(id) {
             if at.elapsed() < STATUS_TTL {
                 return Ok(status.clone());
@@ -422,6 +431,9 @@ impl Agent {
     /// Models the provider offers, cached per instance for `MODELS_TTL`.
     pub(super) fn models_within(&self, id: &str, timeout: Duration) -> Result<ModelList, String> {
         let (kind, profile) = self.provider_profile(id)?;
+        if kind == "api" {
+            return super::api::models(profile.as_deref());
+        }
         if let Some((at, models)) = lock(&self.0.models_cache).get(id) {
             if at.elapsed() < MODELS_TTL {
                 return Ok(ModelList {
