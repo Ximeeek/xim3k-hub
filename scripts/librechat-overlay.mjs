@@ -96,7 +96,6 @@ export async function applyOverlay(source) {
     ["              key={tab.id}\n", ""],
     ["            </Tabs.Trigger>\n", "            </Tabs.Trigger>\n            </Fragment>\n"],
   ]);
-  const chat = join(client, "components", "Chat");
   await patch("Menus/Endpoints/CustomMenu.tsx", [
     ["  popoverClassName?: string;", "  popoverClassName?: string;\n  dropdown?: boolean;"],
     ["    popoverClassName,\n", "    popoverClassName,\n    dropdown = false,\n"],
