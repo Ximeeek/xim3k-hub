@@ -12,14 +12,14 @@
 }
 @keyframes xim-rise { from { opacity: 0; transform: translate3d(0, .48em, 0); } }
 @keyframes xim-out { to { opacity: 0; transform: translateY(-45%); } }
-.xim-actions { display: grid; flex-shrink: 0; gap: 2px; padding: 8px; font-size: 14px; color: var(--text-primary); border-top: 1px solid var(--border-light); }
+.xim-actions { display: grid; flex-shrink: 0; gap: 2px; padding: 8px; font-size: 14px; color: rgb(var(--text-primary)); border-top: 1px solid rgb(var(--border-light)); }
 .xim-actions[data-compact=true] { padding: 0; border-top: 0; }
-.xim-actions:not([data-compact=true]) > button:first-child { font-weight: 500; background: var(--surface-secondary); }
-.xim-actions:not([data-compact=true]) > button:first-child:hover { background: var(--surface-hover); }
-.xim-actions button { color: var(--text-primary); }
+.xim-actions:not([data-compact=true]) > button:first-child { font-weight: 500; background: rgb(var(--surface-secondary)); }
+.xim-actions:not([data-compact=true]) > button:first-child:hover { background: rgb(var(--surface-hover)); }
+.xim-actions button { color: rgb(var(--text-primary)); }
 .xim-actions > div { display: flex; justify-content: space-between; }
 .xim-actions button { display: flex; gap: 10px; align-items: center; padding: 9px; border-radius: 10px; }
-.xim-actions button:hover, .xim-usage button[aria-pressed=true] { background: var(--surface-hover); }
+.xim-actions button:hover, .xim-usage button[aria-pressed=true] { background: rgb(var(--surface-hover)); }
 .xim-actions[data-compact=true] > div { flex-direction: column; }
 @media (max-width: 767px) {
   .xim-actions[data-compact=true], .xim-actions[data-compact=true] > div { display: flex; flex-direction: row; padding: 0; }
@@ -33,7 +33,7 @@
 }
 .xim-overview text { fill: currentColor; opacity: .7; font-size: 10px; }
 .xim-usage button[aria-pressed] { border-radius: 8px; padding: 5px 10px; }
-.xim-usage :is(td, th) { text-align: right; padding: 9px 3px; border-bottom: 1px solid var(--border-light); }
+.xim-usage :is(td, th) { text-align: right; padding: 9px 3px; border-bottom: 1px solid rgb(var(--border-light)); }
 .xim-usage :is(td, th):first-child { text-align: left; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: no-preference) {
   .xim-actions button, .xim-tile, .xim-usage button, [role=tab], [role=menuitem] {

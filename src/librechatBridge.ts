@@ -1949,7 +1949,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
             ? new Response(null, { status: 204 })
             : apiError("Conversation not found.", 404);
         }
-        if (!snap.models[session.providerInstanceId] || snap.models[session.providerInstanceId]?.error) {
+        if (snap.state.providers.some(p => p.id === session.providerInstanceId) &&
+            (!snap.models[session.providerInstanceId] || snap.models[session.providerInstanceId]?.error)) {
           await store.loadModels(session.providerInstanceId);
           snap = store.getSnapshot();
         }
@@ -1970,7 +1971,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           await store.open(convoId);
         }
         const currentModels = store.getSnapshot().models[initialSession.providerInstanceId];
-        if (!currentModels || currentModels.error) {
+        if ((!currentModels || currentModels.error) &&
+            store.getSnapshot().state.providers.some(p => p.id === initialSession.providerInstanceId)) {
           await store.loadModels(initialSession.providerInstanceId);
         }
         const rawMessages = store.getSnapshot().transcripts[convoId]?.messages ?? [];
