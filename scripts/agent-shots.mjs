@@ -189,8 +189,6 @@ function installMock({ appearance, ui }) {
       files: "M src/AgentSettings.tsx\nM src/AgentUsage.tsx",
       patch: "@@ -1,2 +1,3 @@\n-export type SettingsSectionId = OldSettings;\n+export type SettingsSectionId = ...\n",
     }),
-    open_agent_window: () => { setTimeout(() => { location.search = "?window=agent"; }, 0); return null; },
-    back_to_hub: () => { setTimeout(() => { location.search = ""; }, 0); return null; },
     "plugin:window|show": () => null,
     restore_app_update: () => null, "plugin:event|unlisten": () => null, "plugin:window|is_focused": () => true, "plugin:window|is_maximized": () => false, "plugin:event|listen": ({ event, handler }) => { listeners.set(event, handler); return ++sequence; },
   };
@@ -469,7 +467,7 @@ try {
     await page.getByRole("button", { name: "Agent" }).first().click();
     const client = page.frameLocator('iframe[title="LibreChat"]');
     await client.getByRole("textbox", { name: "Message input" }).waitFor();
-    await page.locator(".agent-window-in").waitFor();
+    await page.locator('iframe[data-ready="true"]').waitFor();
     await page.waitForTimeout(450);
     try { await steps?.(client, page); }
     catch (error) {

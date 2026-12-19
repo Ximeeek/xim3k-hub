@@ -442,14 +442,7 @@ export default function App() {
     setQuery("");
     sidebar.closeOnMobile();
   };
-  // The desktop app opens the agent in its own window; the web preview keeps the in-page view.
-  const openAgent = () => {
-    if (!native) {
-      navigate("agent");
-      return;
-    }
-    invoke("open_agent_window").catch((error) => notify(errorText(error), true));
-  };
+  const openAgent = () => navigate("agent");
   const openNewChat = () => {
     setNewChatSignal((n) => n + 1);
     openAgent();

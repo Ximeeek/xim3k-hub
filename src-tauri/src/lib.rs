@@ -25,48 +25,6 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use tauri::{Emitter, Manager as _};
 
-/// Opens the agent in its own window, or brings the existing one forward. The window starts
-/// hidden: the page shows it once its content has loaded, so it never opens as an empty frame.
-#[tauri::command]
-async fn open_agent_window(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("agent") {
-        let _ = window.unminimize();
-        window.show().map_err(|e| e.to_string())?;
-        return window.set_focus().map_err(|e| e.to_string());
-    }
-    tauri::WebviewWindowBuilder::new(
-        &app,
-        "agent",
-        tauri::WebviewUrl::App("index.html?window=agent".into()),
-    )
-    .title("xim3k agent")
-    .inner_size(1320.0, 860.0)
-    .min_inner_size(900.0, 600.0)
-    .center()
-    .decorations(false)
-    .shadow(true)
-    .visible(false)
-    .background_color(tauri::window::Color(9, 10, 11, 255))
-    .disable_drag_drop_handler()
-    .build()
-    .map(|_| ())
-    .map_err(|e| e.to_string())
-}
-
-/// Brings the hub window forward and closes the agent window.
-#[tauri::command]
-async fn back_to_hub(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(hub) = app.get_webview_window("main") {
-        let _ = hub.unminimize();
-        let _ = hub.show();
-        let _ = hub.set_focus();
-    }
-    match app.get_webview_window("agent") {
-        Some(agent) => agent.close().map_err(|e| e.to_string()),
-        None => Ok(()),
-    }
-}
-
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -345,8 +303,6 @@ pub fn run() {
         })
         .plugin(agent::checkpoints::plugin())
         .invoke_handler(tauri::generate_handler![
-            open_agent_window,
-            back_to_hub,
             get_mcp_usage,
             prepare_app_update,
             cancel_app_update,

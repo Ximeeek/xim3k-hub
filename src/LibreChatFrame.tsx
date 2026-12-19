@@ -14,11 +14,10 @@ declare global {
   }
 }
 
-export function LibreChatFrame({ store, bridge, onBack, onLoaded }: {
+export function LibreChatFrame({ store, bridge, onBack }: {
   store: AgentStore;
   bridge: LibreChatBridge | null;
   onBack: () => void;
-  onLoaded?: () => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [readyBridge, setReadyBridge] = useState<LibreChatBridge | null>(null);
@@ -34,7 +33,6 @@ export function LibreChatFrame({ store, bridge, onBack, onLoaded }: {
         if (!doc.querySelector('textarea, [contenteditable="true"], [role="alert"]')) return;
         observer?.disconnect();
         setReady(true);
-        onLoaded?.();
       };
       observer = new MutationObserver(check);
       observer.observe(doc, { childList: true, subtree: true });
@@ -47,7 +45,7 @@ export function LibreChatFrame({ store, bridge, onBack, onLoaded }: {
       iframe.removeEventListener("load", loaded);
       clearTimeout(fallback);
     };
-  }, [readyBridge, onLoaded]);
+  }, [readyBridge]);
   const back = useRef(onBack);
   back.current = onBack;
   const [graphProject, setGraphProject] = useState<string | null>(null);
