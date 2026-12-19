@@ -1,5 +1,5 @@
 /**
- * Dev tooling: renders the Agent UI in plain Edge with a fake Tauri backend (mock data) and saves screenshots.
+ * Dev tooling: renders the Agent UI in Edge or Chrome with a fake Tauri backend (mock data) and saves screenshots.
  * Usage: node scripts/agent-shots.mjs [outDir]
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -443,9 +443,10 @@ const shots = [
   }],
 ];
 
-const edge = [path.join(process.env["ProgramFiles(x86)"] || "C:/Program Files (x86)", "Microsoft/Edge/Application/msedge.exe"),
-  path.join(process.env.ProgramFiles || "C:/Program Files", "Microsoft/Edge/Application/msedge.exe")].find(existsSync);
-if (!edge) throw new Error("Microsoft Edge not found");
+const browserPath = [path.join(process.env["ProgramFiles(x86)"] || "C:/Program Files (x86)", "Microsoft/Edge/Application/msedge.exe"),
+  path.join(process.env.ProgramFiles || "C:/Program Files", "Microsoft/Edge/Application/msedge.exe"),
+  path.join(process.env.ProgramFiles || "C:/Program Files", "Google/Chrome/Application/chrome.exe")].find(existsSync);
+if (!browserPath) throw new Error("Install Microsoft Edge or Google Chrome.");
 
 const vite = spawn(process.execPath, ["node_modules/vite/bin/vite.js", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort"], { stdio: "ignore" });
 let browser;
@@ -456,7 +457,7 @@ try {
     if (i > 100) throw new Error("Vite did not start");
     await new Promise((r) => setTimeout(r, 200));
   }
-  browser = await chromium.launch({ executablePath: edge, headless: true });
+  browser = await chromium.launch({ executablePath: browserPath, headless: true });
   for (const [name, patch, steps, viewport = { width: 1440, height: 900 }] of shots) {
     if (process.env.AGENT_SHOTS_ONLY && !new RegExp(process.env.AGENT_SHOTS_ONLY).test(name)) continue;
     const context = await browser.newContext({ viewport, colorScheme: patch.theme === "light" ? "light" : "dark", deviceScaleFactor: 1 });
