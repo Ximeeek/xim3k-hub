@@ -1197,3 +1197,37 @@ fn standalone_chats_survive_restart_without_an_orchestrator() {
     assert_eq!(projects[0].sessions.len(), 1);
     assert_eq!(projects[0].sessions[0].id, chat.id);
 }
+
+#[cfg(windows)]
+#[test]
+fn migrates_and_reopens_private_files_without_plaintext() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("agent");
+    let paths = [
+        "state.json",
+        "sessions/old.json",
+        "usage.json",
+        "attachments/chat/note.txt",
+    ];
+    let secret = br#"{"private":"sensitive test content"}"#;
+    for name in paths {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, secret).unwrap();
+    }
+    storage::migrate(&root).unwrap();
+    storage::migrate(&root).unwrap();
+    for name in paths {
+        let path = root.join(name);
+        assert!(!fs::read(&path)
+            .unwrap()
+            .windows(9)
+            .any(|w| w == b"sensitive"));
+        assert_eq!(storage::read(&path).unwrap(), secret);
+    }
+    let file = root.join("sessions/old.json");
+    let mut damaged = fs::read(&file).unwrap();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&file, damaged).unwrap();
+    assert!(storage::read(&file).is_err());
+}

@@ -1,12 +1,9 @@
 //! Agent usage per provider instance: token/cost totals (persisted in `agent/usage.json`)
 //! and the last plan-limit windows the host reported (memory only, refreshed when stale).
-use crate::{
-    agent::{
-        self,
-        adapter::TokenUsage,
-        pricing::{Prices, Rate},
-    },
-    io,
+use crate::agent::{
+    self,
+    adapter::TokenUsage,
+    pricing::{Prices, Rate},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -206,7 +203,7 @@ impl Usage {
             sessions: Cow::Borrowed(&self.sessions),
             rate: self.rate.clone(),
         };
-        io::atomic_json(&self.path, &file)
+        agent::storage::write_json(&self.path, &file)
     }
 
     pub fn set_rate(&mut self, rate: Rate) {

@@ -36,6 +36,36 @@ pub(super) struct PendingTurn {
     pub file_paths: Vec<PathBuf>,
 }
 
+impl PendingTurn {
+    // CLI adapters require paths. Keep decrypted copies only while this turn is running.
+    fn open_attachments(&mut self, agent: &Agent, sid: &str) -> Result<(), String> {
+        if self.images.is_empty() && self.file_paths.is_empty() {
+            return Ok(());
+        }
+        let root = agent.with(|s| s.attachments_dir(sid));
+        let folder = tempfile::Builder::new()
+            .prefix("active-")
+            .tempdir_in(&root)
+            .map_err(|e| e.to_string())?;
+        for path in self
+            .file_paths
+            .iter_mut()
+            .chain(self.images.iter_mut().map(|image| &mut image.path))
+        {
+            if path.parent() != Some(root.as_path()) {
+                return Err("Invalid attachment path.".into());
+            }
+            let target = folder
+                .path()
+                .join(path.file_name().ok_or("Missing attachment name.")?);
+            fs::write(&target, super::storage::read(path)?).map_err(|e| e.to_string())?;
+            *path = target;
+        }
+        agent.with(|s| s.open_attachments.insert(sid.to_owned(), folder));
+        Ok(())
+    }
+}
+
 pub(super) enum Work {
     Send { turn: PendingTurn },
     Interrupt,
@@ -434,6 +464,10 @@ impl Agent {
                     };
                     if api_chat {
                         history = agent.with(|s| handoff(s.transcript(sid), &turn.message_id));
+                    }
+                    if let Err(error) = turn.open_attachments(&agent, sid) {
+                        agent.fail_turn(sid, &error);
+                        continue;
                     }
                     let mut full_prompt = if history.is_empty() {
                         turn.prompt

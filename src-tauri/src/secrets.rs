@@ -60,7 +60,10 @@ pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
     };
     unsafe {
         let input = CRYPT_INTEGER_BLOB {
-            cbData: bytes.len() as u32,
+            cbData: bytes
+                .len()
+                .try_into()
+                .map_err(|_| "Data exceeds the Windows encryption size limit.")?,
             pbData: bytes.as_ptr() as *mut u8,
         };
         let mut output: CRYPT_INTEGER_BLOB = std::mem::zeroed();
@@ -87,7 +90,7 @@ pub(crate) fn protect(bytes: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
         };
         if success == 0 {
             return Err(format!(
-                "Windows could not {} MCP configuration for this account.",
+                "Windows could not {} private data for this account.",
                 if encrypt { "encrypt" } else { "decrypt" }
             ));
         }

@@ -12,6 +12,7 @@ pub(crate) mod pricing;
 pub mod process;
 mod providers;
 pub(crate) mod skill_suggest;
+pub(crate) mod storage;
 mod turns;
 mod vaults;
 
@@ -303,8 +304,12 @@ fn find<T>(items: &[T], id: &str, key: impl Fn(&T) -> &str, what: &str) -> Resul
         .ok_or_else(|| format!("Unknown {what}."))
 }
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
-    let bytes = fs::read(path).ok()?;
-    match serde_json::from_slice(&bytes) {
+    if !path.is_file() {
+        return None;
+    }
+    match storage::read(path)
+        .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+    {
         Ok(value) => Some(value),
         Err(_) => {
             // Keep the unreadable file for inspection and start empty.
@@ -412,7 +417,7 @@ fn save_attachments(dir: &Path, items: &[Prepared]) -> Result<Vec<PathBuf>, Stri
     let mut paths = Vec::with_capacity(items.len());
     for item in items {
         let path = dir.join(format!("{}-{}", Uuid::new_v4(), item.name));
-        if let Err(e) = fs::write(&path, &item.bytes) {
+        if let Err(e) = storage::write(&path, &item.bytes) {
             paths.iter().for_each(|p| drop(fs::remove_file(p)));
             return Err(format!("Cannot store attachments: {e}"));
         }
@@ -422,6 +427,7 @@ fn save_attachments(dir: &Path, items: &[Prepared]) -> Result<Vec<PathBuf>, Stri
 }
 
 struct State {
+    open_attachments: HashMap<String, tempfile::TempDir>,
     root: PathBuf,
     data: Data,
     transcripts: HashMap<String, Vec<Message>>,
@@ -446,7 +452,12 @@ impl State {
         self.dir().join("sessions").join(format!("{sid}.json"))
     }
     fn load(root: &Path) -> Self {
+        #[cfg(windows)]
+        if let Err(error) = storage::migrate(&root.join("agent")) {
+            eprintln!("Agent data migration incomplete, will retry on next launch: {error}");
+        }
         let mut state = State {
+            open_attachments: HashMap::new(),
             root: root.into(),
             data: Data::default(),
             transcripts: HashMap::new(),
@@ -549,12 +560,12 @@ impl State {
                     schema_version: 1,
                     messages: Cow::Borrowed(messages),
                 };
-                io::atomic_json(&self.transcript_path(sid), &file)?;
+                storage::write_json(&self.transcript_path(sid), &file)?;
             }
         }
         self.dirty.clear();
         if self.dirty_data {
-            io::atomic_json(&dir.join("state.json"), &self.data)?;
+            storage::write_json(&dir.join("state.json"), &self.data)?;
             self.dirty_data = false;
         }
         Ok(())
@@ -660,6 +671,7 @@ impl State {
         self.transcripts.remove(sid);
         self.dirty.remove(sid);
         let _ = fs::remove_file(self.transcript_path(sid));
+        self.open_attachments.remove(sid);
         let _ = fs::remove_dir_all(self.attachments_dir(sid));
     }
     fn create_session(
@@ -848,6 +860,9 @@ impl State {
     fn apply(&mut self, sid: &str, ev: &Value) -> Option<bool> {
         let i = self.data.sessions.iter().position(|s| s.id == sid)?;
         let kind = ev["kind"].as_str()?;
+        if matches!(kind, "done" | "error") {
+            self.open_attachments.remove(sid);
+        }
         let session = &mut self.data.sessions[i];
         match kind {
             "status" => {
