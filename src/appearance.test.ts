@@ -29,12 +29,6 @@ describe("local appearance preferences", () => {
       vi.stubGlobal("window", { location: { search: "" } });
       applyAppearance(saved);
       expect(root.dataset).toEqual({ theme: "light", motion: "full" });
-      vi.stubGlobal("window", { location: { search: "?window=agent" } });
-      applyAppearance(saved);
-      expect(root.dataset).toEqual({ gui: "librechat", theme: "light", motion: "full" });
-      vi.stubGlobal("window", { location: { search: "" } });
-      applyAppearance(saved);
-      expect(root.dataset).toEqual({ theme: "light", motion: "full" });
     } finally {
       vi.unstubAllGlobals();
     }
