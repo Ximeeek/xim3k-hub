@@ -21,11 +21,38 @@ export function LibreChatFrame({ store, bridge, onBack, onLoaded }: {
   onLoaded?: () => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
+  const [readyBridge, setReadyBridge] = useState<LibreChatBridge | null>(null);
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    if (!readyBridge) return;
+    const iframe = frame.current!;
+    let observer: MutationObserver | undefined;
+    const loaded = () => {
+      const doc = iframe.contentDocument;
+      if (!doc) return;
+      const check = () => {
+        if (!doc.querySelector('textarea, [contenteditable="true"], [role="alert"]')) return;
+        observer?.disconnect();
+        setReady(true);
+        onLoaded?.();
+      };
+      observer = new MutationObserver(check);
+      observer.observe(doc, { childList: true, subtree: true });
+      check();
+    };
+    iframe.addEventListener("load", loaded);
+    const fallback = window.setTimeout(() => setReady(true), 8000);
+    return () => {
+      observer?.disconnect();
+      iframe.removeEventListener("load", loaded);
+      clearTimeout(fallback);
+    };
+  }, [readyBridge, onLoaded]);
   const back = useRef(onBack);
   back.current = onBack;
   const [graphProject, setGraphProject] = useState<string | null>(null);
   const closeGraph = useCallback(() => setGraphProject(null), []);
-  const [readyBridge, setReadyBridge] = useState<LibreChatBridge | null>(null);
+
 
   useEffect(() => {
     if (!bridge) return;
@@ -106,7 +133,8 @@ export function LibreChatFrame({ store, bridge, onBack, onLoaded }: {
 
   return (
     <section className="librechat-frame" aria-label="Agent workspace">
-      {bridge && bridge === readyBridge && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" onLoad={onLoaded} />}
+      {bridge && bridge === readyBridge && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" data-ready={ready} />}
+      {!ready && <div role="status" className="agent-loading">Opening Agents…</div>}
       {graphProject !== null && <ProjectGraph store={store} initialProjectId={graphProject} onClose={closeGraph} />}
     </section>
   );

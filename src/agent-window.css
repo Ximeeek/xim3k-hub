@@ -1,26 +1,16 @@
-/* The agent window starts hidden; its content eases in once the window is shown. */
-.agent-window {
-  opacity: 0;
+.agent-window, .agent-window .librechat-frame { background: #090a0b; }
+.librechat-frame { position: relative; }
+.librechat-frame iframe[data-ready="false"] { opacity: 0; }
+.agent-loading {
+  position: absolute; inset: 0; display: grid; place-content: center;
+  justify-items: center; gap: 16px; color: #b7bac2; font-size: 13px;
 }
-
-.agent-window-in {
-  opacity: 1;
-  animation: agent-window-in 320ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+.agent-loading::before {
+  content: ""; width: 26px; height: 26px; border-radius: 50%;
+  border: 2px solid #323337; border-top-color: #ff955b;
 }
-
-@keyframes agent-window-in {
-  from {
-    opacity: 0;
-    transform: translateY(12px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+@media (prefers-reduced-motion: no-preference) {
+  .agent-loading::before { animation: agent-spin .85s linear infinite; }
+  .librechat-frame iframe { transition: opacity 200ms ease-out; }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .agent-window-in {
-    animation-duration: 1ms;
-  }
-}
+@keyframes agent-spin { to { transform: rotate(1turn); } }
