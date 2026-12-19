@@ -1,4 +1,5 @@
 //! Native agent orchestration, informed by T3 Code (MIT, see LICENSE-T3CODE.txt).
+const STANDALONE_PROJECT_ID: &str = "00000000-0000-4000-8000-000000000001";
 pub mod adapter;
 pub mod adapters;
 pub mod api;
@@ -1031,7 +1032,9 @@ impl Agent {
         title: Option<&str>,
     ) -> Result<Session, String> {
         let session = self.with(|s| {
-            if project_id == "standalone" && !s.data.projects.iter().any(|p| p.id == project_id) {
+            if project_id == STANDALONE_PROJECT_ID
+                && !s.data.projects.iter().any(|p| p.id == project_id)
+            {
                 let folder = s.dir().join("chats");
                 fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
                 s.data.projects.push(Project {

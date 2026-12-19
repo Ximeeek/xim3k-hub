@@ -1174,10 +1174,12 @@ fn cumulative_token_events_are_replaced_within_a_turn_and_counted_once() {
 fn standalone_chats_survive_restart_without_an_orchestrator() {
     let (dir, agent) = agent();
     let provider = default_provider(&agent);
-    let chat = agent.create_session("standalone", &provider, None).unwrap();
+    let chat = agent
+        .create_session(STANDALONE_PROJECT_ID, &provider, None)
+        .unwrap();
     let reopened = Agent::new(dir.path());
     assert_eq!(
-        reopened.project_path("standalone").unwrap(),
+        reopened.project_path(STANDALONE_PROJECT_ID).unwrap(),
         dir.path().join("agent/chats")
     );
     let projects = reopened.view().projects;

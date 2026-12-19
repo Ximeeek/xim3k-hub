@@ -1,3 +1,4 @@
+const STANDALONE_PROJECT_ID = "00000000-0000-4000-8000-000000000001";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentEnvelope, AgentMessage, AgentSession, AgentState, ProviderUsage } from "./agentModel";
 import { AgentStore } from "./agentStore";
@@ -211,7 +212,7 @@ function createTestFixture(seed?: Partial<AgentState>) {
     if (command === "agent_create_session") {
       const id = `sess-created-${nextId++}`;
       const projectId = String(args?.projectId);
-      if (projectId === "standalone" && !state.projects.some(p => p.id === projectId)) {
+      if (projectId === STANDALONE_PROJECT_ID && !state.projects.some(p => p.id === projectId)) {
         state = { ...state, projects: [...state.projects, { id: projectId, name: "Chats", path: "/chats", createdAt: 1, sessions: [] }] };
       }
       const providerInstanceId = String(args?.providerInstanceId);

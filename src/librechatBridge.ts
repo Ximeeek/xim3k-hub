@@ -1,3 +1,4 @@
+const STANDALONE_PROJECT_ID = "00000000-0000-4000-8000-000000000001";
 import { createXim3kApi, type Xim3kActions } from "./librechatXim3kApi";
 import type {
   AgentMessage,
@@ -424,7 +425,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       model: modelMap.toDisplay(session.model),
       ...(session.effort && !declaresEfforts(provider?.kind) && endpointType === "anthropic" ? { effort: session.effort } : {}),
       ...(session.effort && (endpointType === "openAI" || declaresEfforts(provider?.kind)) ? { reasoning_effort: session.effort } : {}),
-      chatProjectId: project.id === "standalone" ? undefined : ensureProjectHex(project.id),
+      chatProjectId: project.id === STANDALONE_PROJECT_ID ? undefined : ensureProjectHex(project.id),
       user: LOCAL_USER_ID,
       isArchived: false,
       pinned: false,
@@ -1143,7 +1144,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       const requestedProject = typeof body.chatProjectId === "string" ? body.chatProjectId : "";
       const project = resolveProject(requestedProject);
       if (requestedProject && !project) return apiError("Project not found.", 404);
-      const createdId = await store.createSession(project?.id ?? "standalone", provider.id, titleFromPrompt(rawText));
+      const createdId = await store.createSession(project?.id ?? STANDALONE_PROJECT_ID, provider.id, titleFromPrompt(rawText));
       if (!createdId) {
         return apiError(store.getSnapshot().error || "Failed to create chat session.", 400);
       }
@@ -1642,7 +1643,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         if (method === "GET") {
           const snap = store.getSnapshot();
           syncProjectsMap(snap.state.projects);
-          let list = sortProjects(snap.state.projects.filter((p) => p.id !== "standalone")).map(toChatProject);
+          let list = sortProjects(snap.state.projects.filter((p) => p.id !== STANDALONE_PROJECT_ID)).map(toChatProject);
           const search = url.searchParams.get("search")?.trim().toLowerCase();
           if (search) list = list.filter((p) => p.name.toLowerCase().includes(search));
           const sortBy = url.searchParams.get("sortBy");
