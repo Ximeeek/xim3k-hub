@@ -11,7 +11,7 @@ export const tile = card + ' hover:bg-surface-hover focus-visible:outline-2 moti
 export const dropZone = 'border-border-medium bg-surface-secondary rounded-xl border border-dashed motion-safe:transition-colors';
 
 const localMarks: Record<string, LucideIcon> = {
-  cursor: MousePointer, opencode: Code2, pi: Compass, kiro: Layers, fx: Terminal, muse: Feather,
+  api: Terminal, cursor: MousePointer, opencode: Code2, pi: Compass, kiro: Layers, fx: Terminal, muse: Feather,
 };
 
 export function Mark({ kind, size = 20 }: { kind?: string; size?: number }) {

@@ -20,7 +20,15 @@ export default function Providers() {
   const { busy, run } = useOperation();
   const [label, setLabel] = useState('');
   const [kind, setKind] = useState('');
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(true);
+  const [account, setAccount] = useState('');
+  const [base, setBase] = useState('');
+  const [key, setKey] = useState('');
+  const [models, setModels] = useState('');
+  const [waiting, setWaiting] = useState('');
+  const reset = () => {
+    setKind(''); setAccount(''); setLabel(''); setBase(''); setKey(''); setModels('');
+  };
   const { showToast } = useToastContext();
   if (error) return <p role="alert">{error} <Button onClick={reload}>Retry</Button></p>;
   if (!data) return <p role="status">Loading providers…</p>;
@@ -28,20 +36,32 @@ export default function Providers() {
     run(async () => setData(await api<ProviderData>('providers/' + operation, body)));
   const kinds = new Map(data.kinds.map((entry) => [entry.kind, entry]));
 
+  const signIn = (name: string) => void run(async () => {
+    setWaiting(name);
+    try {
+      const result = await api<ProviderData & { id: string }>('providers/sign-in', { kind: name });
+      setData(result);
+      setAccount(result.id);
+      setKind(name);
+      setLabel(name === 'codex' ? 'OpenAI' : 'Claude');
+    } finally { setWaiting(''); }
+  });
+  const apiForm = kind === 'api';
+  const popular = ['codex', 'claude'];
   return <div className="space-y-3">
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
       {data.providers.map((provider) => {
         const { id } = provider;
         const entry = kinds.get(provider.kind);
         const status = data.status[id];
-        const installed = status?.installed ?? entry?.installed;
+        const installed = provider.kind === 'api' || (status?.installed ?? entry?.installed);
         const statusLabel = status?.error || (installed ? status?.version || 'Installed' : 'Not installed');
         const update = installed && status?.outdated && status.latest ? status.latest : '';
         return <article key={id} className={card + ' flex min-w-0 flex-col gap-2'}>
           <div className="flex items-start gap-2">
             <Mark kind={provider.kind} size={26} />
             <div className="min-w-0 flex-1">
-              <h4 className="truncate font-medium">{entry?.label ?? provider.kind}</h4>
+              <h4 className="truncate font-medium">{provider.kind === 'api' ? 'API key' : entry?.label ?? provider.kind}</h4>
               <p className={note + ' truncate'} title={provider.label}>{provider.label}</p>
             </div>
             <span className={'mt-1.5 size-2.5 shrink-0 rounded-full ' +
@@ -55,10 +75,10 @@ export default function Providers() {
               <Switch aria-label={`Allow ${provider.label} as sub-agent`} checked={provider.allowSubAgent} disabled={busy}
                 onCheckedChange={(allow) => void update('sub-agent', { id, allow })} />
             </div>
-            <Action icon={LogIn} label="Log in" disabled={busy} onClick={() => void run(async () => {
+            {provider.kind !== 'api' && <Action icon={LogIn} label="Log in" disabled={busy} onClick={() => void run(async () => {
               await api('providers/login', { id });
               showToast({ message: loginHint[provider.kind] || 'Sign in in the console window.', status: 'success' });
-            })} />
+            })} />}
             {provider.profileDir != null && <Action icon={Trash2} label="Remove account" disabled={busy}
               onClick={() => void update('remove', { id })} />}
           </div>
@@ -68,40 +88,72 @@ export default function Providers() {
           </p>}
         </article>;
       })}
-      <button type="button" className={tile + ' flex min-h-28 flex-col items-center justify-center gap-2 border-dashed'}
-        aria-expanded={adding} disabled={busy} onClick={() => { setAdding(!adding); setKind(''); }}>
-        <Plus size={27} strokeWidth={1.5} aria-hidden="true" />Add account
-      </button>
+      {!adding && <Button variant="outline" onClick={() => setAdding(true)}><Plus size={16} /> Add account</Button>}
     </div>
-    {adding && <section className={card + ' space-y-2'} aria-label="Add account">
-      <header className="flex items-center justify-between gap-2">
-        <h4 className="font-medium">{kind ? kinds.get(kind)?.label : 'Choose provider'}</h4>
-        <Action icon={X} label="Cancel" disabled={busy} onClick={() => setAdding(false)} />
+    {adding && <section className={card + ' xim-panel space-y-3'} aria-label="Add account">
+      <header className="flex items-center justify-between">
+        <h4 className="font-medium">{account ? 'Connected · Name this account' : apiForm ? 'API key' : kind ? kinds.get(kind)?.label : 'Connect a provider'}</h4>
+        <Action icon={X} label="Close" disabled={busy} onClick={() => { reset(); setAdding(false); }} />
       </header>
-      {kind ? <form className="flex flex-wrap gap-2" onSubmit={(event) => {
+      {waiting ? <p role="status" className={note}>Finish signing in in your browser. This window will update automatically.</p>
+      : kind ? <form className="xim-panel space-y-3" onSubmit={(event) => {
         event.preventDefault();
         void run(async () => {
-          setData(await api<ProviderData>('providers/add', { kind, label }));
-          setLabel('');
-          setKind('');
-          setAdding(false);
+          const route = account ? 'rename' : apiForm ? 'api' : 'add';
+          setData(await api<ProviderData>('providers/' + route, apiForm ? { base, key, models, label } : { kind, label, id: account }));
+          reset(); setAdding(false);
+          showToast({ message: 'Account saved. Start a new chat to choose a model.', status: 'success' });
         });
       }}>
-        <input autoFocus className={field + ' min-w-36 flex-1'} aria-label="Account label" placeholder="Account name"
-          maxLength={60} value={label} onChange={(event) => setLabel(event.target.value)} />
-        <Button type="submit" className="min-h-10 gap-2" disabled={busy || !label.trim()}>
-          <Plus size={16} aria-hidden="true" />Add
-        </Button>
-        <Button variant="outline" type="button" disabled={busy} onClick={() => setKind('')}>Back</Button>
-      </form> : <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-        {[...data.kinds].sort((a, b) => Number(b.installed) - Number(a.installed)).map((entry) =>
-          <button key={entry.kind} type="button" className={tile + ' flex min-h-20 flex-col items-center justify-center gap-2 p-2 text-sm ' +
-            (entry.installed ? '' : 'text-text-secondary grayscale')}
-            title={entry.installed ? entry.label : 'Not installed'}
-            aria-label={entry.installed ? entry.label : `${entry.label}, not installed`} onClick={() => setKind(entry.kind)}>
-            <Mark kind={entry.kind} size={25} />{entry.label}
-          </button>)}
-      </div>}
+        <input autoFocus className={field} aria-label="Account name" placeholder="Account name" required
+          maxLength={60} value={label} onChange={(e) => setLabel(e.target.value)} />
+        {apiForm && <>
+          <p className={note}>OpenAI-compatible text chat · Only use endpoints you trust with your key and chat history.</p>
+          <input className={field} type="url" aria-label="Base URL" placeholder="https://example.com/v1" required
+            value={base} onChange={(e) => { setBase(e.target.value); setKey(''); setModels(''); }} />
+          <input className={field} type="password" autoComplete="off" aria-label="API key" placeholder="API key" required
+            value={key} onChange={(e) => setKey(e.target.value)} />
+          <Button type="button" variant="outline" disabled={busy || !key || !base}
+            onClick={() => void run(async () => {
+              const ids = await api<string[]>('providers/discover', { base, key, models: '' });
+              setModels([...new Set(ids)].join('\n'));
+            })}>{busy ? 'Connecting…' : 'Detect models'}</Button>
+          <textarea className={field} rows={4} required aria-label="Model IDs" placeholder="Or enter model IDs, one per line"
+            value={models} onChange={(e) => setModels(e.target.value)} />
+        </>}
+        <div className="flex gap-2">
+          <Button type="submit" disabled={busy || !label.trim()}>Save account</Button>
+          <Button variant="outline" type="button" disabled={busy} onClick={reset}>Back</Button>
+        </div>
+      </form> : <>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {popular.map((name) => {
+            const installed = kinds.get(name)?.installed;
+            return <button key={name} type="button" className={tile + ' flex items-center gap-3 text-left'} disabled={busy || !installed}
+              onClick={() => signIn(name)}>
+              <Mark kind={name} size={30} />
+              <span>{name === 'codex' ? 'OpenAI' : 'Claude'}<small className={note + ' block'}>
+                {installed ? 'Sign in with browser' : 'Requires ' + (name === 'codex' ? 'Codex' : 'Claude Code') + ' CLI'}
+              </small></span>
+            </button>;
+          })}
+        </div>
+        <h5 className={note}>API keys</h5>
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" className={tile + ' flex items-center gap-2'} onClick={() => {
+            setBase('https://api.openai.com/v1'); setLabel('OpenAI API'); setKind('api');
+          }}><Mark kind="codex" />OpenAI API</button>
+          <button type="button" className={tile + ' flex items-center gap-2'} onClick={() => setKind('api')}><Plus size={18} />Custom endpoint</button>
+        </div>
+        <details><summary className="cursor-pointer text-sm">Other CLI providers</summary>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {data.kinds.filter((entry) => !popular.includes(entry.kind) && entry.kind !== 'api').map((entry) =>
+              <button key={entry.kind} type="button" className={tile + ' flex items-center gap-2'} onClick={() => setKind(entry.kind)}>
+                <Mark kind={entry.kind} />{entry.label}{!entry.installed && ' · Install CLI'}
+              </button>)}
+          </div>
+        </details>
+      </>}
     </section>}
   </div>;
 }

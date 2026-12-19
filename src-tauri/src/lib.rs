@@ -398,6 +398,8 @@ pub fn run() {
             agent::agent_interrupt,
             agent::api::agent_api_models,
             agent::api::agent_api_add,
+            agent::agent_sign_in,
+            agent::agent_rename_provider,
             agent::agent_add_provider,
             agent::agent_remove_provider,
             agent::agent_set_provider_sub_agent,

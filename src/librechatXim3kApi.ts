@@ -60,6 +60,7 @@ function settingsFrom(value: unknown, allowedPaths: ReadonlySet<string>): Projec
 }
 
 const routes = {
+  "providers/sign-in": "POST", "providers/rename": "POST",
   "providers/discover": "POST", "providers/api": "POST",
   providers: "GET", "providers/add": "POST", "providers/remove": "POST", "providers/login": "POST",
   "providers/sub-agent": "POST", project: "GET, POST", models: "POST",
@@ -110,6 +111,11 @@ export function createXim3kApi(store: AgentStore, forgetGeneration: (sessionId: 
       switch (route) {
         case "providers":
           await Promise.all(snapshot().state.providers.map(store.refreshProviderStatus));
+          return Response.json(providerData());
+        case "providers/sign-in":
+          return Response.json({ id: await store.signIn(string(body.kind)), ...providerData() });
+        case "providers/rename":
+          await requireSuccess(store.renameProvider(provider().id, string(body.label, 60)));
           return Response.json(providerData());
         case "providers/discover":
         case "providers/api": {
