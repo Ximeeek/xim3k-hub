@@ -58,7 +58,7 @@ export default function Usage() {
     ...p, color: colors[i % colors.length], usage: data.usage[p.id],
     values: days.map(day => daily(data.usage[p.id], day)),
   }));
-  const max = Math.max(1, ...series.flatMap(p => p.values));
+  const max = Math.max(3, ...series.flatMap(p => p.values));
   const parts = tokenSegments(totals);
   const groups = new Map<string, UsageTotals[]>();
   for (const row of rows) {
@@ -88,7 +88,7 @@ export default function Usage() {
           <div className="flex items-center gap-2"><i style={{ background: p.color }} /><Mark kind={p.kind} size={16} />
             <span className="flex-1 truncate" title={p.label}>{p.label}</span>
             <b>{formatTokens(hover == null ? totalTokens(p.usage.totals) : p.values[hover])}</b></div>
-          <p className={note}>{share(totalTokens(p.usage.totals), tokens)} · {formatCost(p.usage.totals.costUsd)}</p>
+          <p className={note}>{new Set(p.usage.history?.map(row => row.sessionId)).size} sessions · {share(totalTokens(p.usage.totals), tokens)} · {formatCost(p.usage.totals.costUsd)}</p>
         </div>)}
       </section>
       <section className="min-w-0">

@@ -147,6 +147,7 @@ function installMock({ appearance, ui }) {
     },
     agent_usage: ({ providerId }) => Object.values(usage).filter((u) => !providerId || u.providerId === providerId),
     agent_git_status: () => git, agent_git_diff: ({ path }) => ({ diff: path && !path.includes("AgentUsage") ? "" : diff, truncated: false, error: "" }),
+    agent_drafts: () => ({}), agent_save_drafts: () => null,
     agent_sign_in: () => "claude-2",
     agent_api_models: () => ["alpha-chat", "beta-reasoning"],
     agent_provider_kinds: () => [
@@ -467,6 +468,8 @@ try {
     const client = page.frameLocator('iframe[title="LibreChat"]');
     await client.getByRole("textbox", { name: "Message input" }).waitFor();
     await page.locator('iframe[data-ready="true"]').waitFor();
+    const frameBox = await page.locator('iframe[title="LibreChat"]').boundingBox();
+    if (!frameBox || frameBox.height < viewport.height - 60) throw new Error("Agents does not fill the hub window");
     await page.waitForTimeout(450);
     try { await steps?.(client, page); }
     catch (error) {

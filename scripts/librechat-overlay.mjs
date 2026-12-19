@@ -150,6 +150,17 @@ export async function applyOverlay(source) {
   ], chat);
   await writeFile(join(nav, "AccountSettings.tsx"),
     "export { default } from './SettingsTabs/Xim3k/WorkspaceActions';\n");
+  const sidebar = join(client, "components", "UnifiedSidebar");
+  await patch("Sidebar.tsx", [
+    ["import ExpandedPanel", "import WorkspaceActions from '../Nav/SettingsTabs/Xim3k/WorkspaceActions';\nimport ExpandedPanel"],
+    ["            <SidePanelNav links={links} />", `            <div className="flex h-full min-h-0 flex-col">
+              <div className="min-h-0 flex-1"><SidePanelNav links={links} /></div>
+              {expanded && <WorkspaceActions />}
+            </div>`],
+  ], sidebar);
+  await patch("ExpandedPanel.tsx", [
+    ["          <AccountSettings collapsed={!showLabels} />", "          {(!expanded || workspace) && <AccountSettings collapsed={!showLabels} />}"],
+  ], sidebar);
   // Remove both the tab and searchable entries for hosted user profiles.
   for (const [file, start, end] of [
     ["types.ts", "  {\n    id: SettingsTabValues.ACCOUNT,", "  {\n    id: SettingsTabValues.ABOUT,"],

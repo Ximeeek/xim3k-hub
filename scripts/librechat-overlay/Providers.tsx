@@ -30,6 +30,7 @@ export default function Providers() {
   const refreshModels = () => {
     void client.invalidateQueries([QueryKeys.endpoints]);
     void client.invalidateQueries([QueryKeys.models]);
+    limits.reload();
   };
   const { busy, run } = useOperation();
   const [label, setLabel] = useState('');
@@ -108,7 +109,7 @@ export default function Providers() {
             const installed = kinds.get(name)?.installed;
             return <button key={name} type="button" className={tile + ' xim-tile flex items-center gap-3 text-left'} disabled={busy || !installed}
               onClick={() => signIn(name)}>
-              <Mark kind={name} size={30} />
+              <span aria-hidden="true"><Mark kind={name} size={30} /></span>
               <span>{names[name]}<small className={note + ' block'}>
                 {installed ? 'Sign in with browser' : 'Requires ' + cliNames[name] + ' CLI'}
               </small></span>
@@ -132,7 +133,11 @@ export default function Providers() {
         </details>
       </>}
     </section>}
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="flex items-center justify-between">
+      <h4 className="font-medium">Connected providers</h4>
+      <button className={note + ' hover:underline'} onClick={limits.reload}>Refresh limits</button>
+    </div>
+    <div className="grid gap-3 sm:grid-cols-2">
       {data.providers.filter((p) => p.profileDir != null || kinds.get(p.kind)?.installed).map((provider) => {
         const { id } = provider;
         const entry = kinds.get(provider.kind);
@@ -140,7 +145,7 @@ export default function Providers() {
         const installed = provider.kind === 'api' || (status?.installed ?? entry?.installed);
         const statusLabel = status?.error || (installed ? status?.version || 'Installed' : 'Not installed');
         const update = installed && status?.outdated && status.latest ? status.latest : '';
-        return <article key={id} className={card + ' flex min-w-0 flex-col gap-2'}>
+        return <article key={id} className={card + ' xim-provider-card flex min-w-0 flex-col gap-2'}>
           <div className="flex items-start gap-2">
             <Mark kind={provider.kind} size={26} />
             <div className="min-w-0 flex-1">
