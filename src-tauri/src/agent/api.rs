@@ -234,3 +234,89 @@ impl Adapter for Chat {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn discovers_and_calls_a_compatible_endpoint() {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1/", socket.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for (method, body) in [
+                ("GET /v1/models ", r#"{"data":[{"id":"test-model"}]}"#),
+                (
+                    "POST /v1/chat/completions ",
+                    r#"{"choices":[{"message":{"content":"pong"}}]}"#,
+                ),
+            ] {
+                let (mut client, _) = socket.accept().unwrap();
+                client
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut request = Vec::new();
+                loop {
+                    let mut buf = [0; 1024];
+                    let n = client.read(&mut buf).unwrap();
+                    assert!(n > 0);
+                    request.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&request);
+                    if text.contains("\r\n\r\n")
+                        && (method.starts_with("GET") || text.ends_with('}'))
+                    {
+                        break;
+                    }
+                }
+                let text = String::from_utf8(request).unwrap();
+                assert!(text.starts_with(method));
+                assert!(text
+                    .to_lowercase()
+                    .contains("authorization: bearer test-only"));
+                if method.starts_with("POST") {
+                    assert!(text.contains("test-model") && text.contains("ping"));
+                }
+                write!(
+                    client,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+        let config = || Connection {
+            base: base.clone(),
+            key: "test-only".into(),
+            models: vec![],
+        };
+        let models = tauri::async_runtime::block_on(agent_api_models(config())).unwrap();
+        assert_eq!(models, ["test-model"]);
+        let (tx, rx) = mpsc::channel();
+        let mut chat = Chat {
+            config: Connection { models, ..config() },
+            emit: Arc::new(move |event| {
+                let _ = tx.send(event);
+            }),
+            instructions: None,
+            task: None,
+        };
+        chat.config.validate().unwrap();
+        chat.send(&Turn {
+            prompt: "ping",
+            images: &[],
+            model: None,
+            effort: None,
+            mode: Mode::Chat,
+        })
+        .unwrap();
+        assert!(
+            matches!(rx.recv_timeout(Duration::from_secs(10)),Ok(Event::Text{delta,..}) if delta=="pong")
+        );
+        server.join().unwrap();
+    }
+}

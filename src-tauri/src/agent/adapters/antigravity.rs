@@ -2540,7 +2540,11 @@ mod tests {
         let list = models(&probe).expect("agy models should succeed");
         assert!(!list.is_empty());
         let lim = usage(&probe).expect("agy usage should succeed");
-        assert!(lim.unavailable.is_none() || !lim.windows.is_empty() ||
-            lim.unavailable.as_deref() == Some("This Antigravity CLI version does not report usage."));
+        assert!(
+            lim.unavailable.is_none()
+                || !lim.windows.is_empty()
+                || lim.unavailable.as_deref()
+                    == Some("This Antigravity CLI version does not report usage.")
+        );
     }
 }
