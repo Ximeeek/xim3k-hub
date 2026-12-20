@@ -6,6 +6,8 @@ mod client_refresh;
 mod client_registry;
 mod client_runtime;
 mod clients;
+#[cfg(windows)]
+mod desktop_context_menu;
 mod git;
 mod health;
 mod install_jobs;
@@ -24,6 +26,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use tauri::Emitter;
+#[cfg(windows)]
+use tauri::Manager as _;
 
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -305,6 +309,14 @@ pub fn run() {
         .manage(agent)
         .setup(move |app| {
             startup.record("webview setup");
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                window.with_webview(|webview| {
+                    if desktop_context_menu::configure(webview).is_err() {
+                        eprintln!("Could not configure the Windows editing menu.");
+                    }
+                })?;
+            }
             let handle = app.handle().clone();
             background.set_reporter(std::sync::Arc::new(move |progress| {
                 let _ = handle.emit("hub:progress", progress);

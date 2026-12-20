@@ -20,6 +20,7 @@
         "center": true,
         "decorations": false,
         "dragDropEnabled": false,
+        "browserAcceleratorKeys": false,
         "shadow": true,
         "backgroundColor": "#090a0b"
       }

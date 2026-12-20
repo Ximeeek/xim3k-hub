@@ -5157,6 +5157,8 @@ dependencies = [
  "tokio",
  "toml_edit 0.22.27",
  "uuid",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.61.2",
  "zip 2.6.1",
 ]
