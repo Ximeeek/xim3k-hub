@@ -31,9 +31,10 @@ export default function TurnRetry({ id }: { id: string }) {
     }
   }, [endpoint, status]);
 
-  const last = getMessages(id)?.at(-1) as ({ messageId: string; xim3kRetryable?: boolean } | undefined);
+  const messages = getMessages(id);
+  const last = messages?.at(-1) as (NonNullable<typeof messages>[number] & { xim3kRetryable?: boolean }) | undefined;
   if (status) return <span className="text-text-secondary truncate text-xs" role="status">{status}</span>;
   if (!isSubmitting && last?.xim3kRetryable) return <Button variant="outline" type="button"
-    onClick={() => regenerate({ messageId: last.messageId })}>Retry</Button>;
+    onClick={() => regenerate(last)}>Retry</Button>;
   return null;
 }

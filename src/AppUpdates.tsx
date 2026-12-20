@@ -105,8 +105,11 @@ export function AppUpdateBanner({ updates, busy }: { updates: AppUpdates; busy: 
   if (!state.version || state.dismissed) return null;
   const ready = state.phase === "ready";
   const available = state.phase === "available";
+  const feedback = state.error && (ready
+    ? "Update paused. Finish active work, then try again."
+    : "Update check failed. Details are available in Settings.");
   return <section className="app-update-banner" aria-label="Application update">
-    <span role="status">{state.error ?? (ready ? `Version ${state.version} is verified and ready.`
+    <span role="status" title={state.error ?? undefined}>{feedback || (ready ? `Version ${state.version} is verified and ready.`
       : available ? `Version ${state.version} is available.`
       : state.phase === "downloading" ? "Downloading update…"
       : state.phase === "verifying" ? "Verifying update…" : "Preparing to install the update…")}</span>

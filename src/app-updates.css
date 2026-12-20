@@ -28,6 +28,7 @@ html[data-motion="reduced"] .app-update-track > span { transition: none; }
   z-index: 4;
   display: flex;
   flex: 0 0 auto;
+  min-block-size: 52px;
   align-items: center;
   justify-content: center;
   gap: .6rem;

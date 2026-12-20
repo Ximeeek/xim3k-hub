@@ -322,6 +322,14 @@ html[data-theme="dark"] .agent-providers small.bad, html[data-theme="dark"] .age
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
 }
+@media (prefers-reduced-motion: no-preference) {
+  html[data-motion="full"] :is(.ag-dialog[open], .librechat-frame .project-graph-dialog[open], .agent-set-page) {
+    animation: agent-view-enter 150ms cubic-bezier(.2,.8,.2,1) backwards;
+  }
+}
+@keyframes agent-view-enter {
+  from { opacity: .8; translate: 0 3px; }
+}
 .ag-dialog:not([open]) { display: none; }
 .ag-dialog::backdrop { background: #0006; backdrop-filter: blur(4px); }
 .ag-dialog.agent-usage-dialog { grid-template-columns: minmax(0, 1fr); width: min(860px, calc(100vw - 40px)); }
