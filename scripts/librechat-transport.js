@@ -197,8 +197,6 @@
     }
   }
   window.XMLHttpRequest = LocalRequest;
-  // All desktop endpoints support switching models and accounts inside a chat.
-  try { localStorage.setItem("modularChat", "true"); } catch { /* Upstream defaults to true. */ }
   if (location.pathname === `${prefix}/index.html`) {
     const conversation = new URLSearchParams(location.search).get("conversation") || "new";
     history.replaceState(null, "", `${prefix}/c/${encodeURIComponent(conversation)}`);
