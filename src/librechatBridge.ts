@@ -1269,7 +1269,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       (typeof body.thinkingLevel === "string" && body.thinkingLevel) ||
       null);
     const effortToSend: Effort | null | undefined =
-      rawEffort === "auto" || rawEffort === "unset" ? null :
+      rawEffort === "" || rawEffort === "auto" || rawEffort === "unset" ? null :
         rawEffort && ["minimal", "low", "medium", "high", "xhigh", "max"].includes(rawEffort) ? rawEffort : undefined;
     const modeToSend = body.mode === "plan" ? ("plan" as const) : undefined;
 

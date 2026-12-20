@@ -950,14 +950,14 @@ describe("librechatBridge", () => {
     for (const [value, expected, marker] of [
       ["minimal", { effort: "minimal" }, undefined],
       ["high", { effort: "high" }, "Thinking: Minimal → High"],
-      ["unset", { clearEffort: true }, "Thinking: High → Default"],
+      ["", { clearEffort: true }, "Thinking: High → Default"],
     ] as const) {
       const start = await f.reqJson("/api/agents/chat/prov-claude", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           conversationId: "sess-older",
-          text: value,
+          text: value || "auto",
           reasoningOverride: { key: "effort", value },
         }),
       });
