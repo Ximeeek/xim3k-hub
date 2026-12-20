@@ -8,8 +8,10 @@ import "./theme.css";
 import "./librechat-theme.css";
 import "./librechat-shell.css";
 import "./librechat-chat.css";
+import { APP_VERSION } from "./version";
 import { initializeAppearance } from "./appearance";
 initializeAppearance();
+document.documentElement.dataset.hubVersion = APP_VERSION;
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <App />

@@ -3,6 +3,14 @@
   const prefix = "/librechat";
   if (window.parent !== window) {
     const root = window.parent.document.documentElement;
+    document.documentElement.dataset.hubVersion = root.dataset.hubVersion;
+    let lastActivity = -Infinity;
+    const activity = () => {
+      if (performance.now() - lastActivity < 10_000) return;
+      lastActivity = performance.now();
+      window.parent.postMessage({ type: "xim3k-user-activity" }, location.origin);
+    };
+    for (const event of ["pointerdown", "keydown"]) window.addEventListener(event, activity, true);
     const preference = matchMedia("(prefers-reduced-motion: reduce)");
     const syncMotion = () => {
       document.documentElement.dataset.motion = root.dataset.motion ?? (preference.matches ? "reduced" : "full");

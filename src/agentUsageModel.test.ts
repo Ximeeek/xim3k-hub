@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderUsage } from "./agentModel";
-import { clampPercent, formatCost, formatDuration, formatRefill, formatResetsIn, formatTokens, formatUpdated, groupWindows, nearLimit, paceOf, peakWindow, tokenSegments, totalTokens, usageLevel, windowSpan } from "./agentUsageModel";
+import { clampPercent, dailyUsage, quotaDeduction, usageDays, formatCost, formatDuration, formatRefill, formatResetsIn, formatTokens, formatUpdated, groupWindows, nearLimit, paceOf, peakWindow, tokenSegments, totalTokens, usageLevel, windowSpan } from "./agentUsageModel";
 
 const NOW = Date.parse("2026-01-01T10:00:00Z");
 const usage = (...percents: number[]): ProviderUsage => ({ providerId: "c", checkedAt: "2026-01-01T10:00:00Z", windows: percents.map((usedPercent, i) => ({ id: String(i), kind: "other", label: `w${i}`, usedPercent })),
@@ -55,4 +55,26 @@ describe("agent usage model", () => {
     expect(tokenSegments(totals)).toEqual([["Input", 1], ["Output", 2], ["Cache read", 30], ["Cache write", 4]]);
     expect([totalTokens(totals), totalTokens(undefined)]).toEqual([37, 0]);
   });
+});
+
+it("plots 30,000 processed tokens on their UTC day and preserves unknown legacy dates", () => {
+  const days = usageDays(Date.parse("2026-12-20T00:02:00Z"));
+  const totals = { runs: 1, inputTokens: 20000, outputTokens: 5000, cacheReadTokens: 3000,
+    cacheWriteTokens: 2000, costUsd: null };
+  const entry = { providerId: "work", checkedAt: "", windows: [], totals };
+  const history = [{ sessionId: "chat", model: "model", totals, days: { "2026-12-19": totals } }];
+  expect(dailyUsage({ ...entry, history }, days)).toEqual({
+    incomplete: false, values: [0, 0, 0, 0, 0, 30000, 0],
+  });
+  expect(dailyUsage(entry, days)).toEqual({
+    incomplete: true, values: [null, null, null, null, null, null, null],
+  });
+});
+
+it("reports deductions only within a known unchanged quota window", () => {
+  const checkedAt = "2026-12-20T00:02:00Z";
+  const before = { id: "weekly", label: "Weekly", kind: "weekly", usedPercent: 32, resetsAt: "2026-12-21T00:00:00Z" } as const;
+  expect(quotaDeduction(before, { ...before, usedPercent: 35 }, checkedAt)).toBe(3);
+  expect(quotaDeduction(before, before, checkedAt)).toBe(0);
+  expect(quotaDeduction(before, { ...before, usedPercent: 35, resetsAt: "2026-12-28T00:00:00Z" }, checkedAt)).toBe(0);
 });

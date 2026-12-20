@@ -110,3 +110,32 @@ export const nearLimit = (usage: ProviderUsage | undefined) => {
   const peak = peakWindow(usage);
   return peak !== null && clampPercent(peak.usedPercent) >= WARN_PERCENT;
 };
+
+/** UTC dates match the keys written when the native usage ledger finalizes a turn. */
+export function usageDays(now: number) {
+  const end = Math.floor(now / DAY) * DAY;
+  return Array.from({ length: 7 }, (_, index) =>
+    new Date(end - (6 - index) * DAY).toISOString().slice(0, 10));
+}
+
+export function dailyUsage(usage: ProviderUsage, days: readonly string[]) {
+  const history = usage.history ?? [];
+  const datedRuns = history.reduce((count, row) =>
+    count + Object.values(row.days).reduce((runs, day) => runs + day.runs, 0), 0);
+  return {
+    incomplete: datedRuns < usage.totals.runs,
+    values: days.map(day => {
+      const entries = history.flatMap(row => row.days[day] ? [row.days[day]] : []);
+      return entries.length || datedRuns >= usage.totals.runs
+        ? entries.reduce((sum, entry) => sum + totalTokens(entry), 0)
+        : null;
+    }),
+  };
+}
+
+/** A reset timestamp identifies the quota window. Unknown boundaries cannot be compared. */
+export function quotaDeduction(previous: UsageWindow, next: UsageWindow, checkedAt: string) {
+  if (previous.id !== next.id || !previous.resetsAt || previous.resetsAt !== next.resetsAt ||
+      !(Date.parse(checkedAt) < Date.parse(next.resetsAt))) return 0;
+  return Math.max(0, clampPercent(next.usedPercent) - clampPercent(previous.usedPercent));
+}

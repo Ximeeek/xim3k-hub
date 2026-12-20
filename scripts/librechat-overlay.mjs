@@ -86,26 +86,83 @@ export async function applyOverlay(source) {
     return () => window.removeEventListener('message', refreshModels);
   }, [queryClient]);`],
   ], client);
+  const split = join(source, "packages", "client", "src", "components");
   await patch("SplitText.tsx", [
-    ["  const [inView, setInView]", `  const root = document.documentElement;
-  const [reduced, setReduced] = useState(root.dataset.motion === 'reduced');
-  useEffect(() => {
-    const observer = new MutationObserver(() => setReduced(root.dataset.motion === 'reduced'));
+    ["useMemo, useRef", "useMemo, useLayoutEffect, useRef"],
+    ["import { useSprings, animated, SpringConfig }", "import type { SpringConfig }"],
+    ["  easing = (t: number) => t,\n", ""],
+    ["  const animatedCount = useRef(0);", "  const announced = useRef(false);"],
+    [`  const [springs] = useSprings(
+    letterCount,
+    (i) => ({
+      from: animationFrom,
+      to: inView
+        ? async (next) => {
+            await next(animationTo);
+            animatedCount.current += 1;
+            if (animatedCount.current === letterCount && onLetterAnimationComplete) {
+              onLetterAnimationComplete();
+            }
+          }
+        : animationFrom,
+      delay: i * delay,
+      config: { easing },
+    }),
+    [inView, text, delay, animationFrom, animationTo, easing, onLetterAnimationComplete],
+  );`, `  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element || !inView || !letterCount) return;
+    const finish = () => {
+      if (announced.current) return;
+      announced.current = true;
+      onLetterAnimationComplete?.();
+    };
+    const root = document.documentElement;
+    const preference = matchMedia('(prefers-reduced-motion: reduce)');
+    const reduced = () => root.dataset.motion === 'reduced' || preference.matches;
+    if (reduced()) { finish(); return; }
+    const letters = element.querySelectorAll<HTMLElement>('.xim-greeting-letter');
+    const stagger = Math.min(delay, 600 / letterCount);
+    const animations = Array.from(letters, (letter, index) => letter.animate(
+      [animationFrom, animationTo],
+      { duration: 360, delay: index * stagger, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards' },
+    ));
+    const change = () => {
+      if (!reduced()) return;
+      for (const animation of animations) animation.cancel();
+      finish();
+    };
+    const observer = new MutationObserver(change);
     observer.observe(root, { attributes: true, attributeFilter: ['data-motion'] });
-    return () => observer.disconnect();
-  }, [root]);
-  useEffect(() => {
-    if (reduced) onLetterAnimationComplete?.();
-  }, [reduced, onLetterAnimationComplete]);
-  const [inView, setInView]`],
-    ["      from: animationFrom,\n      to: inView", "      from: reduced ? animationTo : animationFrom,\n      immediate: reduced,\n      to: reduced ? animationTo : inView"],
-    ["      delay: i * delay,", "      delay: reduced ? 0 : i * delay,"],
-    ["[inView, text, delay, animationFrom, animationTo, easing, onLetterAnimationComplete]", "[inView, text, delay, animationFrom, animationTo, easing, reduced, onLetterAnimationComplete]"],
-  ], join(source, "packages", "client", "src", "components"));
+    preference.addEventListener('change', change);
+    void animations.at(-1)?.finished.then(finish, () => {});
+    return () => {
+      observer.disconnect();
+      preference.removeEventListener('change', change);
+      for (const animation of animations) animation.cancel();
+    };
+  }, [inView, letterCount, delay, animationFrom, animationTo, onLetterAnimationComplete]);`],
+    ["        dir=\"auto\"\n        /* Balanced", "        dir=\"auto\"\n        data-greeting-ready={inView}\n        /* Balanced"],
+    ["<animated.span", "<span"],
+    ["                    style={springs[index]}\n                    className=\"inline-block transform transition-opacity will-change-transform\"", "                    className=\"xim-greeting-letter inline-block\""],
+    ["</animated.span>", "</span>"],
+  ], split);
+  await patch("Landing.tsx", [
+    [".split-parent .will-change-transform", ".split-parent .xim-greeting-letter"],
+    ["pb-16 transition-all duration-200", "pb-16"],
+  ], chat);
   await patch("Settings/Dialog.tsx", [
     ["'flex-1 overflow-y-auto'", "'min-h-0 flex-1 overflow-y-auto overscroll-contain'"],
     ["className=\"border-border-inset flex items-center", "className=\"border-border-inset flex shrink-0 items-center"],
+    ["transition-opacity duration-200", "transition-opacity duration-150"],
+    ["transition-[opacity,scale] duration-200", "transition-[opacity,scale] duration-150"],
+    ["enterFrom=\"opacity-0 motion-safe:scale-95", "enterFrom=\"opacity-0 motion-safe:scale-[.985]"],
+    ["leaveTo=\"opacity-0 motion-safe:scale-95", "leaveTo=\"opacity-0 motion-safe:scale-[.985]"],
+    ["className=\"focus:outline-hidden\"", "key={effectiveTab}\n                          className=\"xim-settings-tab focus:outline-hidden\""],
   ]);
+  await patch("style.css", [
+    ["transition-duration: 280ms;\n  transition-timing-function: cubic-bezier(0.34, 1.36, 0.64, 1);", "transition-duration: 160ms;\n  transition-timing-function: cubic-bezier(.2,.8,.2,1);"],
+  ], join(source, "packages", "chat", "src"));
   await patch("Input/Composer/Thinking.tsx", [
     ["<ThinkingControl\n      index={index}\n      setting={reasoning.setting}",
      "<ThinkingControl\n      index={index}\n      setting={{ ...reasoning.setting, options: reasoning.setting.options?.filter((level) => String(level).toLowerCase() !== 'none') }}"],
@@ -122,6 +179,43 @@ export async function applyOverlay(source) {
       tabs.map(([tab]) => `import ${tab} from '../SettingsTabs/Xim3k/${tab}';`).join("\n") +
       "\n\nexport const registry: SettingEntry[] = [\n" + tabs.map(([tab, , words]) =>
         `  { id: 'xim3k-${tab.toLowerCase()}', tab: '${tab.toLowerCase()}', section: '${tab.toLowerCase()}', labelKey: '${key(tab)}', keywords: ${JSON.stringify(words.split(" "))}, Component: ${tab} },`).join("\n")],
+  ]);
+  // These panels call endpoints the local bridge explicitly marks unsupported.
+  const placeholders = [
+    ["SpeechToTextSwitch", "com_nav_speech_to_text"],
+    ["ImportConversations", "com_ui_settings_label_import", "Import"],
+    ["SharedLinks", "com_ui_settings_label_shared_links", "Manage"],
+    ["ArchiveAllChats", "com_ui_settings_label_archive_all_chats", "Archive"],
+    ["RevokeKeys", "com_ui_settings_label_revoke_keys", "Revoke"],
+    ["ForkSettings", "com_ui_fork_default"],
+    ["DuringRunAction", "com_nav_during_run_action"],
+    ["ClearChats", "com_ui_settings_label_clear_chats", "Delete"],
+  ];
+  await patch("Settings/registry.tsx", [
+    ["export const registry: SettingEntry[]", "import unavailable from '../SettingsTabs/Xim3k/Unavailable';\n\nexport const registry: SettingEntry[]"],
+    ...placeholders.map(([component, ...props]) => [
+      `Component: ${component},`, `Component: unavailable(${props.map(value => JSON.stringify(value)).join(", ")}),`,
+    ]),
+  ]);
+  const registry = join(nav, "Settings", "registry.tsx");
+  const registryText = await readFile(registry, "utf8");
+  const speechControls = registryText.indexOf("  {\n    id: 'engineSTT',");
+  const synthesisControls = registryText.indexOf("  // Speech · Text-to-speech");
+  if (speechControls < 0 || synthesisControls <= speechControls) throw new Error("Missing speech settings boundaries.");
+  const desktopRegistry = registryText.slice(0, speechControls) + registryText.slice(synthesisControls);
+  await writeFile(registry, replaceOnce(desktopRegistry, `    Component: toggleControl({
+      stateAtom: store.defaultTemporaryChat,
+      localizationKey: 'com_nav_default_temporary_chat',
+      switchId: 'defaultTemporaryChat',
+      hoverCardText: 'com_nav_info_default_temporary_chat',
+    }),`, `    Component: unavailable('com_nav_default_temporary_chat'),`, registry));
+  // Browser synthesis uses Windows voices. The embedded WebView's recognition service does not connect.
+  await patch("utils/speech.ts", [
+    ["  if (w.SpeechRecognition", "  if (window.parent !== window || (w.SpeechRecognition"],
+    ["w.webkitSpeechRecognition == null) {", "w.webkitSpeechRecognition == null)) {"],
+  ], client);
+  await patch("SettingsTabs/About/About.tsx", [
+    ["const version: string = Constants.VERSION;", "const version = document.documentElement.dataset.hubVersion ?? Constants.VERSION;"],
   ]);
   await patch("Settings/Sidebar.tsx", [
     ["import * as Tabs", "import { Fragment } from 'react';\nimport * as Tabs"],
@@ -146,7 +240,7 @@ export async function applyOverlay(source) {
     ["        overlap\n", "        overlap={!dropdown}\n"],
   ], chat);
   await patch("Header.tsx", [
-    ["import { useParams }", "import SessionSlot from '../Nav/SettingsTabs/Xim3k/SessionSlot';\nimport '../Nav/SettingsTabs/Xim3k/UsageMeter';\nimport useProjectMenu from '../Nav/SettingsTabs/Xim3k/ProjectMenu';\nimport { projectMenuScope } from '../Nav/SettingsTabs/Xim3k/projectMenuScope';\nimport { useLocation, useParams }"],
+    ["import { useParams }", "import SessionSlot from '../Nav/SettingsTabs/Xim3k/SessionSlot';\nimport TurnRetry from '../Nav/SettingsTabs/Xim3k/TurnRetry';\nimport '../Nav/SettingsTabs/Xim3k/UsageMeter';\nimport useProjectMenu from '../Nav/SettingsTabs/Xim3k/ProjectMenu';\nimport { projectMenuScope } from '../Nav/SettingsTabs/Xim3k/projectMenuScope';\nimport { useLocation, useParams }"],
     ["  const { user } = useAuthContext();", `  const { search } = useLocation();
   const projectMenu = useProjectMenu(projectMenuScope(
     isNewChat ? undefined : routeConversationId,
@@ -155,6 +249,7 @@ export async function applyOverlay(source) {
   ));
 
   const { user } = useAuthContext();`],
+    ["        {!readOnly && <ModelSelector startupConfig={startupConfig} />}", "        {!readOnly && <ModelSelector startupConfig={startupConfig} />}\n        {!readOnly && sessionConversationId && <TurnRetry key={sessionConversationId} id={sessionConversationId} />}"],
     ["          <Session\n", "          <SessionSlot key={sessionConversationId}><Session\n"],
     ["            files={!readOnly}\n          />\n", "            files={!readOnly}\n          /></SessionSlot>\n"],
     ["            startupConfig={startupConfig}", "            projectItems={projectMenu.items}\n            startupConfig={startupConfig}"],
@@ -166,6 +261,18 @@ export async function applyOverlay(source) {
   // The usage meter renders next to the assistant's name; the chat package reaches the client
   // component through this global, which UsageMeter.tsx sets when it loads.
   await patch("MessageRow.tsx", [
+    ["  const isUserSide = isCreatedByUser && !isSystem;", `  const isUserSide = isCreatedByUser && !isSystem;
+  const settingsChanges = isUserSide
+    ? (message as (typeof message & { xim3kChanges?: string[] }))?.xim3kChanges
+    : undefined;`],
+    ["      <div\n        ref={rowRef}", `      {settingsChanges?.length ? (
+        <div role="group" aria-label={'Turn settings changed. ' + settingsChanges.join('. ')}
+          className="text-text-secondary mx-auto mb-2 w-fit max-w-[90%] text-center text-xs">
+          {settingsChanges.join(' · ')}
+        </div>
+      ) : null}
+      <div
+        ref={rowRef}`],
     ["import type { ReactNode, ReactElement } from 'react';", "import type { ReactNode, ReactElement, ComponentType } from 'react';"],
     ["  timestamp,\n  align,\n}: Pick<MessageRowProps, 'icon' | 'label' | 'hoverLabel' | 'headerPrefix' | 'timestamp'> & {\n  align: 'start' | 'end';\n}) {",
       "  timestamp,\n  align,\n  meterMessageId,\n}: Pick<MessageRowProps, 'icon' | 'label' | 'hoverLabel' | 'headerPrefix' | 'timestamp'> & {\n  align: 'start' | 'end';\n  meterMessageId?: string;\n}) {\n  const AuthorMeter = (globalThis as { __xim3kAuthorMeter?: ComponentType<{ messageId: string }> }).__xim3kAuthorMeter;"],
@@ -220,12 +327,12 @@ export async function applyOverlay(source) {
     ["  const { messages, isLoading } = useChatSessionMessages(conversationId, index);",
       `  const { messages, isLoading } = useChatSessionMessages(conversationId, index);
   useWorkspaceTransition(() => {
-    if (routePending || isLoading || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (routePending || isLoading || document.documentElement.dataset.motion === 'reduced' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     const pane = document.querySelector('[data-chat-pane="' + index + '"]');
     const transition = pane?.animate([
-      { opacity: 0.55, transform: 'translate3d(0, 6px, 0)' },
+      { opacity: 0.86, transform: 'translate3d(0, 3px, 0)' },
       { opacity: 1, transform: 'translate3d(0, 0, 0)' },
-    ], { duration: 245, easing: 'cubic-bezier(.16,1,.3,1)' });
+    ], { duration: 145, easing: 'cubic-bezier(.16,1,.3,1)' });
     return () => transition?.cancel();
   }, [conversationId, index, routePending, isLoading]);`],
   ], chat);
