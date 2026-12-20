@@ -64,6 +64,21 @@ export async function applyOverlay(source) {
   useEffect(() => {
     const refreshModels = (event) => {
       if (event.source !== window.parent || event.origin !== location.origin || event.data?.type !== 'xim3k-models-ready') return;
+      const { history } = event.data;
+      if (history) {
+        const { conversationId, previousModel, model } = history;
+        const conversationKey = [QueryKeys.conversation, conversationId];
+        const messagesKey = [QueryKeys.messages, conversationId];
+        const conversation = queryClient.getQueryData(conversationKey);
+        if (conversation?.model === previousModel) {
+          queryClient.setQueryData(conversationKey, { ...conversation, model });
+        }
+        const messages = queryClient.getQueryData(messagesKey);
+        if (Array.isArray(messages)) {
+          queryClient.setQueryData(messagesKey, messages.map((message) =>
+            message.model === previousModel ? { ...message, model } : message));
+        }
+      }
       void queryClient.invalidateQueries([QueryKeys.models]);
       void queryClient.invalidateQueries([QueryKeys.endpoints]);
     };

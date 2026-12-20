@@ -263,7 +263,28 @@ async fn probe_mcp(id: String, manager: tauri::State<'_, Manager>) -> Result<Val
     blocking(move || manager.probe(&id)).await
 }
 
+pub(crate) struct StartupTiming(Option<std::time::Instant>);
+
+impl StartupTiming {
+    pub(crate) fn start() -> Self {
+        Self(
+            (std::env::var("XIM3K_HUB_STARTUP_TIMING").as_deref() == Ok("1"))
+                .then(std::time::Instant::now),
+        )
+    }
+
+    pub(crate) fn record(&self, phase: &str) {
+        if let Some(started) = self.0 {
+            eprintln!(
+                "xim3k startup {phase}: {} ms",
+                started.elapsed().as_millis()
+            );
+        }
+    }
+}
+
 pub fn run() {
+    let startup = StartupTiming::start();
     let manager = match Manager::new() {
         Ok(manager) => manager,
         Err(error) => {
@@ -271,8 +292,10 @@ pub fn run() {
             return;
         }
     };
+    startup.record("manager ready");
     let background = manager.clone();
     let agent = agent::Agent::new(&manager.root);
+    startup.record("agent ready");
     let agent_setup = agent.clone();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -281,6 +304,7 @@ pub fn run() {
         .manage(manager)
         .manage(agent)
         .setup(move |app| {
+            startup.record("webview setup");
             let handle = app.handle().clone();
             background.set_reporter(std::sync::Arc::new(move |progress| {
                 let _ = handle.emit("hub:progress", progress);

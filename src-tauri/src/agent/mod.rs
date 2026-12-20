@@ -459,8 +459,12 @@ impl State {
     }
     fn load(root: &Path) -> Self {
         #[cfg(windows)]
-        if let Err(error) = storage::migrate(&root.join("agent")) {
-            eprintln!("Agent data migration incomplete, will retry on next launch: {error}");
+        {
+            let startup = crate::StartupTiming::start();
+            if let Err(error) = storage::migrate(&root.join("agent")) {
+                eprintln!("Agent data migration incomplete, will retry on next launch: {error}");
+            }
+            startup.record("agent storage migration");
         }
         let mut state = State {
             open_attachments: HashMap::new(),

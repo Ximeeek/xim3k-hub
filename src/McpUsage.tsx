@@ -7,30 +7,40 @@ import type { McpUsageSnapshot } from "./mcpUsageModel";
 import "./mcp-usage.css";
 
 const native = isTauri();
+const initialSnapshot: McpUsageSnapshot = { status: native ? "loading" : "preview", entries: [] };
 
-export function useMcpUsage(): McpUsageSnapshot {
-  const [snapshot, setSnapshot] = useState<McpUsageSnapshot>({
-    status: native ? "loading" : "preview", entries: [],
-  });
+export function useMcpUsage(visible: boolean): McpUsageSnapshot {
+  const [snapshot, setSnapshot] = useState(initialSnapshot);
   useEffect(() => {
     if (!native) return;
+    if (!visible) {
+      setSnapshot(initialSnapshot);
+      return;
+    }
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastReading: string | undefined;
     const poll = async () => {
+      let next: McpUsageSnapshot;
       try {
         const entries = readMcpUsageEntries(await invoke<unknown>("get_mcp_usage"));
-        if (!disposed) setSnapshot({ status: "ready", entries });
+        next = { status: "ready", entries };
       } catch {
         // A failed read must never leave a stale "Using now" indication.
-        if (!disposed) setSnapshot({ status: "unavailable", entries: [] });
-      } finally {
-        // Schedule only after completion: a slow native read cannot overlap.
-        if (!disposed) timer = setTimeout(() => void poll(), 1000);
+        next = { status: "unavailable", entries: [] };
       }
+      if (disposed) return;
+      const reading = JSON.stringify(next);
+      if (reading !== lastReading) {
+        lastReading = reading;
+        setSnapshot(next);
+      }
+      // Schedule only after completion: a slow native read cannot overlap.
+      timer = setTimeout(() => void poll(), 1000);
     };
     void poll();
     return () => { disposed = true; clearTimeout(timer); };
-  }, []);
+  }, [visible]);
   return snapshot;
 }
 

@@ -14,6 +14,7 @@ import {
   ATTACH_LIMITS,
   checkAttachments,
   delegateTask,
+  descendantIds,
   findSession,
   modelChoices,
   projectOf,
@@ -359,6 +360,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
   const stagedFiles = new Map<string, StagedFile>();
   const streamsById = new Map<string, ActiveStream>();
   const latestStreamByConvo = new Map<string, ActiveStream>();
+  const historyRefreshes = new Map<string, Xim3kActions["modelsReady"]>();
   let disposed = false;
 
   const ensureProjectHex = (projectId: string): string => {
@@ -406,42 +408,72 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     };
   };
 
+  const conversationDisplay = (
+    providers: readonly AgentProvider[],
+    modelsByProvider: Readonly<Record<string, ModelsState | undefined>>,
+  ) => {
+    const { idToEndpoint } = buildProviderEndpointMap(providers);
+    const kinds = new Map(providers.map((provider) => [provider.id, provider.kind]));
+    const mappings = new Map<string, ModelMapping>();
+    return {
+      endpoint: (providerId: string) => idToEndpoint.get(providerId) ?? endpointTypeOf(kinds.get(providerId)),
+      project(session: AgentSession, project: AgentProject) {
+        const providerId = session.providerInstanceId;
+        const kind = kinds.get(providerId);
+        const endpointType = endpointTypeOf(kind);
+        let modelMap = mappings.get(providerId);
+        if (!modelMap) {
+          modelMap = buildModelMapping(modelsByProvider[providerId]);
+          mappings.set(providerId, modelMap);
+        }
+        return {
+          conversationId: session.id,
+          title: session.title || "New Chat",
+          titleSetByUser: true,
+          endpoint: idToEndpoint.get(providerId) ?? endpointType,
+          endpointType,
+          model: modelMap.toDisplay(session.model),
+          ...(session.effort && (endpointType === "anthropic" ? { effort: session.effort } : { reasoning_effort: session.effort })),
+          chatProjectId: project.id === STANDALONE_PROJECT_ID ? undefined : ensureProjectHex(project.id),
+          user: LOCAL_USER_ID,
+          isArchived: false,
+          pinned: false,
+          createdAt: toIso(session.createdAt),
+          updatedAt: toIso(session.updatedAt),
+        };
+      },
+    };
+  };
+
   const toConversation = (
     session: AgentSession,
     project: AgentProject,
     providers: readonly AgentProvider[],
     modelsByProvider: Readonly<Record<string, ModelsState | undefined>>,
-  ) => {
-    const { idToEndpoint } = buildProviderEndpointMap(providers);
-    const provider = providers.find((p) => p.id === session.providerInstanceId);
-    const endpointType = endpointTypeOf(provider?.kind);
-    const modelMap = buildModelMapping(modelsByProvider[session.providerInstanceId]);
-    return {
-      conversationId: session.id,
-      title: session.title || "New Chat",
-      titleSetByUser: true,
-      endpoint: idToEndpoint.get(session.providerInstanceId) ?? endpointType,
-      endpointType,
-      model: modelMap.toDisplay(session.model),
-      ...(session.effort && !declaresEfforts(provider?.kind) && endpointType === "anthropic" ? { effort: session.effort } : {}),
-      ...(session.effort && (endpointType === "openAI" || declaresEfforts(provider?.kind)) ? { reasoning_effort: session.effort } : {}),
-      chatProjectId: project.id === STANDALONE_PROJECT_ID ? undefined : ensureProjectHex(project.id),
-      user: LOCAL_USER_ID,
-      isArchived: false,
-      pinned: false,
-      createdAt: toIso(session.createdAt),
-      updatedAt: toIso(session.updatedAt),
-    };
-  };
+  ) => conversationDisplay(providers, modelsByProvider).project(session, project);
 
-  const toMinimalConversation = (
-    session: AgentSession,
-    project: AgentProject,
-    providers: readonly AgentProvider[],
-    modelsByProvider: Readonly<Record<string, ModelsState | undefined>>,
-  ) => ({
-    ...toConversation(session, project, providers, modelsByProvider),
-  });
+  const refreshHistoryModels = (session: AgentSession, modelsReady?: Xim3kActions["modelsReady"]) => {
+    const providerId = session.providerInstanceId;
+    const snap = store.getSnapshot();
+    const current = snap.models[providerId];
+    if (current && !current.error && !current.loading) return;
+    if (!snap.state.providers.some((p) => p.id === providerId)) return;
+    if (historyRefreshes.has(session.id)) {
+      if (modelsReady) historyRefreshes.set(session.id, modelsReady);
+      return;
+    }
+    historyRefreshes.set(session.id, modelsReady);
+    void store.loadModels(providerId, false, true).then(() => {
+      const loaded = store.getSnapshot().models[providerId];
+      if (!disposed && loaded && loaded !== current && !loaded.error && !loaded.loading) {
+        const previousModel = buildModelMapping(current).toDisplay(session.model);
+        const model = buildModelMapping(loaded).toDisplay(session.model);
+        if (previousModel !== model) historyRefreshes.get(session.id)?.({
+          conversationId: session.id, previousModel, model,
+        });
+      }
+    }).catch(() => undefined).finally(() => historyRefreshes.delete(session.id));
+  };
 
   const buildEndpointsPayload = () => {
     const snap = store.getSnapshot();
@@ -1616,7 +1648,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
             timer = setTimeout(() => resolve(false), 120);
           })]);
           clearTimeout(timer);
-          if (!quick) void discovery.then(actions.modelsReady);
+          if (!quick) void discovery.then(() => actions.modelsReady?.());
         } else {
           await discovery;
         }
@@ -1870,15 +1902,17 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
             return json({ conversations: [], nextCursor: null });
           }
           const search = url.searchParams.get("search")?.trim().toLowerCase();
-          const endpointsFilter = url.searchParams.getAll("endpoints");
+          const endpointsFilter = new Set(url.searchParams.getAll("endpoints"));
           const createdAfter = Date.parse(url.searchParams.get("createdAfter") ?? "");
           const updatedAfter = Date.parse(url.searchParams.get("updatedAfter") ?? "");
 
+          const display = conversationDisplay(snap.state.providers, snap.models);
           const rows: { session: AgentSession; project: AgentProject }[] = [];
           for (const project of snap.state.projects) {
             if (resolvedProjectFilter && project.id !== resolvedProjectFilter.id) continue;
             for (const session of project.sessions) {
               if (session.parentSessionId) continue;
+              if (endpointsFilter.size && !endpointsFilter.has(display.endpoint(session.providerInstanceId))) continue;
               if (search && !session.title.toLowerCase().includes(search)) continue;
               if (Number.isFinite(createdAfter) && stampMs(session.createdAt) < createdAfter) continue;
               if (Number.isFinite(updatedAfter) && stampMs(session.updatedAt) < updatedAfter) continue;
@@ -1888,17 +1922,11 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
 
           const sortedSessions = sortSessions(rows.map((r) => r.session));
           const projectBySession = new Map(rows.map((r) => [r.session.id, r.project]));
-          let mapped = sortedSessions.map((s) =>
-            toMinimalConversation(s, projectBySession.get(s.id)!, snap.state.providers, snap.models),
-          );
-          if (endpointsFilter.length > 0) {
-            const set = new Set(endpointsFilter);
-            mapped = mapped.filter((c) => set.has(c.endpoint));
-          }
           const offset = Math.max(0, Number(url.searchParams.get("cursor") ?? 0) || 0);
           const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit") ?? 50) || 50));
-          const page = mapped.slice(offset, offset + limit);
-          const nextCursor = offset + page.length < mapped.length ? String(offset + page.length) : null;
+          const page = sortedSessions.slice(offset, offset + limit)
+            .map((session) => display.project(session, projectBySession.get(session.id)!));
+          const nextCursor = offset + page.length < sortedSessions.length ? String(offset + page.length) : null;
           return json({ conversations: page, nextCursor });
         }
         if (method === "DELETE") {
@@ -1909,12 +1937,17 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
               : body;
           const convoId = typeof arg?.conversationId === "string" ? arg.conversationId : "";
           if (!convoId) return apiError("conversationId is required.", 400);
-          if (!findSession(store.getSnapshot().state, convoId)) {
+          const state = store.getSnapshot().state;
+          if (!findSession(state, convoId)) {
             return apiError("Conversation not found.", 404);
           }
+          const children = descendantIds(state.projects.flatMap((project) => project.sessions), convoId);
           const ok = await store.deleteSession(convoId);
           if (!ok) return apiError(store.getSnapshot().error || "Failed to delete conversation.", 400);
-          latestStreamByConvo.delete(convoId);
+          for (const id of [convoId, ...children]) {
+            bridge.forgetGeneration(id);
+            historyRefreshes.delete(id);
+          }
           return json({ acknowledged: true, deletedCount: 1 });
         }
         return apiError("Method not allowed.", 405);
@@ -1954,7 +1987,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       if (convoByIdMatch) {
         if (method !== "GET") return apiError("Method not allowed.", 405);
         const convoId = decodeURIComponent(convoByIdMatch[1]);
-        let snap = store.getSnapshot();
+        const snap = store.getSnapshot();
         const session = findSession(snap.state, convoId);
         const project = projectOf(snap.state, convoId);
         if (!session || !project) {
@@ -1962,11 +1995,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
             ? new Response(null, { status: 204 })
             : apiError("Conversation not found.", 404);
         }
-        if (snap.state.providers.some(p => p.id === session.providerInstanceId) &&
-            (!snap.models[session.providerInstanceId] || snap.models[session.providerInstanceId]?.error)) {
-          await store.loadModels(session.providerInstanceId);
-          snap = store.getSnapshot();
-        }
+        refreshHistoryModels(session, actions?.modelsReady);
         return json(toConversation(session, project, snap.state.providers, snap.models));
       }
 
@@ -1983,11 +2012,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         if (!store.getSnapshot().transcripts[convoId]) {
           await store.open(convoId);
         }
-        const currentModels = store.getSnapshot().models[initialSession.providerInstanceId];
-        if ((!currentModels || currentModels.error) &&
-            store.getSnapshot().state.providers.some(p => p.id === initialSession.providerInstanceId)) {
-          await store.loadModels(initialSession.providerInstanceId);
-        }
+        refreshHistoryModels(initialSession, actions?.modelsReady);
         const rawMessages = store.getSnapshot().transcripts[convoId]?.messages ?? [];
         return json(convertTranscriptMessages(convoId, rawMessages));
       }

@@ -59,32 +59,46 @@ export function LibreChatFrame({ store, bridge, onBack }: {
   const [draftError, setDraftError] = useState(false);
   const [ready, setReady] = useState(false);
   const readyObserver = useRef<MutationObserver | null>(null);
+  const composerSeen = useRef(false);
+  const markShell = useCallback(() => {
+    if (!performance.getEntriesByName("xim3k:agents:shell-visible").length) {
+      performance.mark("xim3k:agents:shell-visible");
+    }
+    setReady(true);
+  }, []);
   const observeReady = useCallback(() => {
     readyObserver.current?.disconnect();
     const doc = frame.current?.contentDocument;
     if (!doc?.documentElement) return;
     const check = () => {
       const composer = doc.querySelector<HTMLTextAreaElement>('textarea');
-      if ((!composer || composer.disabled) && !doc.querySelector('[contenteditable="true"], [role="alert"]')) return;
-      readyObserver.current?.disconnect();
-      setReady(true);
+      const alternate = doc.querySelector('[contenteditable="true"], [role="alert"]');
+      if (composer && !composer.disabled && composer.getClientRects().length) {
+        if (!composerSeen.current) performance.mark("xim3k:agents:composer-ready");
+        composerSeen.current = true;
+        readyObserver.current?.disconnect();
+      }
+      if (doc.querySelector('[role="alert"]') && !performance.getEntriesByName("xim3k:agents:alert").length) {
+        performance.mark("xim3k:agents:alert");
+      }
+      if ((composer && !composer.disabled) || alternate) markShell();
     };
     readyObserver.current = new MutationObserver(check);
     readyObserver.current.observe(doc.documentElement, {
       childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"],
     });
     check();
-  }, []);
+  }, [markShell]);
   useEffect(() => {
     if (!readyBridge) return;
     // The load event handles normal navigation. This also covers a cached document already loaded.
     observeReady();
-    const fallback = window.setTimeout(() => setReady(true), 8000);
+    const fallback = window.setTimeout(markShell, 8000);
     return () => {
       readyObserver.current?.disconnect();
       clearTimeout(fallback);
     };
-  }, [readyBridge, observeReady]);
+  }, [readyBridge, observeReady, markShell]);
   const back = useRef(onBack);
   back.current = onBack;
   const [graphProject, setGraphProject] = useState<string | null>(null);
@@ -155,14 +169,19 @@ export function LibreChatFrame({ store, bridge, onBack }: {
         },
         openGraph: setGraphProject,
         back: () => back.current(),
-        modelsReady: () => {
-          if (!closed) frame.current?.contentWindow?.postMessage({ type: "xim3k-models-ready" }, window.location.origin);
+        modelsReady: (history) => {
+          if (!closed) frame.current?.contentWindow?.postMessage({ type: "xim3k-models-ready", history }, window.location.origin);
         },
       });
     };
     window.xim3kLibreChatRequest = request;
+    for (const name of ["drafts-start", "drafts-ready", "frame-load", "composer-ready", "shell-visible", "alert"]) {
+      performance.clearMarks("xim3k:agents:" + name);
+    }
+    performance.mark("xim3k:agents:drafts-start");
     void openDrafts().then((drafts) => {
       if (closed) return;
+      performance.mark("xim3k:agents:drafts-ready");
       window.xim3kDrafts = drafts;
       setReadyBridge(bridge);
     }).catch(() => { if (!closed) setDraftError(true); });
@@ -178,7 +197,10 @@ export function LibreChatFrame({ store, bridge, onBack }: {
 
   return (
     <section className="librechat-frame" aria-label="Agent workspace">
-      {bridge && bridge === readyBridge && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" data-ready={ready} onLoad={observeReady} />}
+      {bridge && bridge === readyBridge && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" data-ready={ready} onLoad={() => {
+        performance.mark("xim3k:agents:frame-load");
+        observeReady();
+      }} />}
       {draftError && <p role="alert">Windows could not open your encrypted drafts. Return to the hub and retry. <button onClick={onBack}>Back to hub</button></p>}
       {!ready && !draftError && <div role="status" className="agent-loading"><LoaderCircle size={26} aria-hidden="true" />Opening Agents…</div>}
       {graphProject !== null && <ProjectGraph store={store} initialProjectId={graphProject} onClose={closeGraph} />}

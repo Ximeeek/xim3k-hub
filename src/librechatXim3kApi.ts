@@ -15,7 +15,7 @@ export type Xim3kActions = {
   takeVaultDrop?: (projectId: string, token: string) => string[];
   openGraph: (id: string) => void;
   back: () => void;
-  modelsReady?: () => void;
+  modelsReady?: (history?: { conversationId: string; previousModel: string; model: string }) => void;
 };
 
 class ApiError extends Error {

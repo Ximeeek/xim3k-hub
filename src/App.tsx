@@ -264,7 +264,6 @@ function Modal({
 export default function App() {
   const { appearance, setAppearance } = useAppearance();
   const appUpdates = useAppUpdates();
-  const mcpUsage = useMcpUsage();
   const sidebar = useSidebarController("xim3k-hub:sidebar-expanded:v1");
   const [newChatSignal, setNewChatSignal] = useState(0);
   const [dashboard, setDashboard] = useState<Dashboard>(PREVIEW);
@@ -316,6 +315,13 @@ export default function App() {
   const hackingCount = categoryCatalog(dashboard.catalog, "catalog").length;
   const robloxCount = categoryCatalog(dashboard.catalog, "roblox").length;
   const selected = dashboard.catalog.find((m) => m.id === selectedId);
+  const showsCatalog = ["catalog", "roblox", "installed", "updates"].includes(page);
+  const showsUsage = page !== "agent" && (
+    (showsCatalog && !loading && filtered.some((mcp) => mcp.installed)) ||
+    (page === "workspace" && installed.length > 0) ||
+    Boolean(selected?.installed)
+  );
+  const mcpUsage = useMcpUsage(showsUsage);
   const notify = (text: string, error = false) =>
     setToast({ text: displayLocalPath(text), error });
   const [workspace] = useState(() => new WorkspaceStore({
@@ -914,7 +920,7 @@ export default function App() {
           )}
           {page === "updates" && <AppUpdateSettings updates={appUpdates}
             busy={Boolean(Object.keys(operations).length || dashboard.busy.length)} overview />}
-          {["catalog", "roblox", "installed", "updates"].includes(page) && (
+          {showsCatalog && (
             <>
               <section className="catalog-section" aria-label="MCP catalog">
                 <div className="section-top">

@@ -472,7 +472,23 @@ describe("librechatBridge", () => {
       "sess-older",
     ]);
 
-    // Messages return TMessage[] directly, map backend ids to display names, and lazily open session
+    f.addChildSessionToTree({ ...f.store.getSnapshot().state.projects[0].sessions[1], id: "sess-tied" });
+    await f.store.load();
+    const filter = new URLSearchParams({
+      projectId: hexId, endpoints: "Work (2)", search: "newer",
+      createdAfter: new Date(1_700_000_400_000).toISOString(),
+      updatedAfter: new Date(1_700_000_900_000).toISOString(),
+      limit: "1",
+    });
+    const first = await f.reqJson(`/api/convos?${filter}`);
+    expect(first.data).toMatchObject({ conversations: [{ conversationId: "sess-newer", endpoint: "Work (2)" }], nextCursor: "1" });
+    filter.set("cursor", first.data.nextCursor);
+    const second = await f.reqJson(`/api/convos?${filter}`);
+    expect(second.data).toMatchObject({ conversations: [{ conversationId: "sess-tied", endpoint: "Work (2)" }], nextCursor: null });
+
+    // Messages return TMessage[] directly, map cached model names, and lazily open session.
+    await f.store.loadModels("prov-codex");
+    await f.store.loadModels("prov-claude");
     const msgs = await f.reqJson("/api/messages/sess-newer");
     expect(msgs.status).toBe(200);
     expect(Array.isArray(msgs.data)).toBe(true);
@@ -513,6 +529,38 @@ describe("librechatBridge", () => {
     });
     expect(del.status).toBe(200);
     expect(f.call).toHaveBeenCalledWith("agent_delete_session", { id: "sess-older" });
+  });
+
+  it("serves saved history during discovery and publishes the resolved model label", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+    let finishDiscovery!: () => void;
+    const discovery = new Promise<void>((resolve) => { finishDiscovery = resolve; });
+    const call = f.call.getMockImplementation()!;
+    f.call.mockImplementation(async (command, args) => {
+      if (command === "agent_models") await discovery;
+      return call(command, args);
+    });
+    const modelsReady = vi.fn();
+    const request = (path: string) => f.bridge.request(new Request(`http://localhost${path}`), {
+      sessionId: "", projectId: async () => "", openGraph: () => {}, back: () => {}, modelsReady,
+    });
+    try {
+      const [conversation, messages] = await Promise.all([
+        request("/api/convos/sess-newer").then((response) => response.json()),
+        request("/api/messages/sess-newer").then((response) => response.json()),
+      ]);
+      expect(conversation.model).toBe("gpt-5");
+      expect(messages[0]).toMatchObject({ model: "gpt-5", text: "Investigate bug" });
+      expect(f.call.mock.calls.filter(([command]) => command === "agent_models")).toHaveLength(1);
+      expect(modelsReady).not.toHaveBeenCalled();
+    } finally {
+      finishDiscovery();
+    }
+    await vi.waitFor(() => expect(modelsReady).toHaveBeenCalledExactlyOnceWith({
+      conversationId: "sess-newer", previousModel: "gpt-5", model: "GPT-5",
+    }));
+    expect((await f.reqJson("/api/convos/sess-newer")).data.model).toBe("GPT-5");
   });
 
   it("sends a different provider account in the same LibreChat conversation", async () => {
@@ -694,6 +742,25 @@ describe("librechatBridge", () => {
 
     const statusAfter = await f.reqJson(`/api/agents/chat/status/${conversationId}`);
     expect(statusAfter.data).toMatchObject({ active: false, status: "aborted" });
+
+    f.bridge.forgetGeneration(conversationId);
+    expect((await f.req(`/api/agents/chat/stream/${streamId2}?resume=true`)).status).toBe(404);
+    f.emit({ sessionId: conversationId, event: { kind: "status", status: "idle" } });
+
+    const restarted = await f.reqJson("/api/agents/chat/Work", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId, text: "Start another turn" }),
+    });
+    expect(restarted.status).toBe(200);
+    f.emit({ sessionId: conversationId, event: { kind: "done", durationMs: 42, costUsd: null } });
+    const deleted = await f.reqJson("/api/convos", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId }),
+    });
+    expect(deleted.status).toBe(200);
+    expect((await f.req(`/api/agents/chat/stream/${restarted.data.streamId}?resume=true`)).status).toBe(404);
   });
 
   it("queries direct and nested subagent views, messages, and task content via REST", async () => {
@@ -860,6 +927,7 @@ describe("librechatBridge", () => {
     });
     await f.store.load();
 
+    await f.store.loadModels("prov-claude");
     const convo = await f.reqJson("/api/convos/sess-default");
     expect(convo.status).toBe(200);
     expect(convo.data.model).toBe("Opus 5.5");

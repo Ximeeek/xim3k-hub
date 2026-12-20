@@ -225,7 +225,9 @@ impl Manager {
                 .join("xim3k-hub")
         };
         fs::create_dir_all(&root).map_err(|e| format!("Cannot create application storage: {e}"))?;
+        let startup = crate::StartupTiming::start();
         let available = runtime::discover(&root);
+        startup.record("runtime discovery");
         Ok(Self {
             root,
             client: io::http_client()?,
