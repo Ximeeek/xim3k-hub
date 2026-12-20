@@ -897,6 +897,7 @@ fn supported_thinking_levels(model: &Value) -> Vec<String> {
 
 fn effort_to_pi_thinking(effort: Effort) -> &'static str {
     match effort {
+        Effort::Minimal => "minimal",
         Effort::Low => "low",
         Effort::Medium => "medium",
         Effort::High => "high",

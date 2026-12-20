@@ -277,6 +277,7 @@ fn muse_workspace_root(path: &Path) -> String {
 
 fn effort_name(effort: Effort) -> &'static str {
     match effort {
+        Effort::Minimal => "low",
         Effort::Low => "low",
         Effort::Medium => "medium",
         Effort::High => "high",

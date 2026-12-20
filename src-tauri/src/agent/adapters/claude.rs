@@ -879,6 +879,7 @@ fn mode_str(mode: Mode) -> &'static str {
 
 fn effort_str(effort: Effort) -> &'static str {
     match effort {
+        Effort::Minimal => "low",
         Effort::Low => "low",
         Effort::Medium => "medium",
         Effort::High => "high",

@@ -1270,7 +1270,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       null);
     const effortToSend: Effort | null | undefined =
       rawEffort === "auto" || rawEffort === "unset" ? null :
-        rawEffort && ["low", "medium", "high", "xhigh", "max"].includes(rawEffort) ? rawEffort : undefined;
+        rawEffort && ["minimal", "low", "medium", "high", "xhigh", "max"].includes(rawEffort) ? rawEffort : undefined;
     const modeToSend = body.mode === "plan" ? ("plan" as const) : undefined;
 
     if (prior?.active || findSession(store.getSnapshot().state, session.id)?.status === "running") {

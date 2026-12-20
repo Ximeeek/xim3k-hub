@@ -742,6 +742,7 @@ fn run_worker(
 
 fn effort_to_value(effort: Effort, available: &[String]) -> Option<&'static str> {
     let candidates: &[&str] = match effort {
+        Effort::Minimal => &["minimal", "low"],
         Effort::Low => &["low"],
         Effort::Medium => &["medium"],
         Effort::High => &["high"],
@@ -1706,6 +1707,7 @@ fn level_variant_ids(base: &str, effort: Option<Effort>) -> Vec<String> {
         return Vec::new();
     }
     let wish: &[&str] = match effort {
+        Some(Effort::Minimal) => &["minimal", "low"],
         Some(Effort::Low) => &["low"],
         Some(Effort::Medium) => &["medium", "low"],
         Some(Effort::High) | None => &["high", "medium", "low"],

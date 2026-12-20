@@ -1133,6 +1133,7 @@ fn apply_effort(
     };
     let opt_id = opt.id.clone();
     let aliases: &[&str] = match effort {
+        Effort::Minimal => &["minimal", "low"],
         Effort::Low => &["low", "minimal"],
         Effort::Medium => &["medium", "med", "default"],
         Effort::High => &["high"],

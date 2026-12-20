@@ -1211,6 +1211,7 @@ fn parse_model_slug(slug: &str) -> Result<(&str, &str), String> {
 
 fn effort_variant(effort: Effort) -> &'static str {
     match effort {
+        Effort::Minimal => "minimal",
         Effort::Low => "low",
         Effort::Medium => "medium",
         Effort::High => "high",

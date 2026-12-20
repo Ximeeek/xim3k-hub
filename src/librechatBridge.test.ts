@@ -942,8 +942,8 @@ describe("librechatBridge", () => {
     const f = createTestFixture();
     await f.store.load();
     for (const [value, expected, marker] of [
-      ["low", { effort: "low" }, undefined],
-      ["high", { effort: "high" }, "Thinking: Low → High"],
+      ["minimal", { effort: "minimal" }, undefined],
+      ["high", { effort: "high" }, "Thinking: Minimal → High"],
       ["unset", { clearEffort: true }, "Thinking: High → Default"],
     ] as const) {
       const start = await f.reqJson("/api/agents/chat/prov-claude", {

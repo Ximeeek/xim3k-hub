@@ -322,6 +322,7 @@ fn thread_open_request(launch: &Launch) -> (&'static str, Value) {
 
 fn effort_str(effort: Effort) -> &'static str {
     match effort {
+        Effort::Minimal => "minimal",
         Effort::Low => "low",
         Effort::Medium => "medium",
         Effort::High => "high",
