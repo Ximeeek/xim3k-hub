@@ -1,5 +1,7 @@
 # v0.7.0 — NVD, GitHub Advisories, and OSV.dev
 
+> **Historical evidence.** See the [current guide](APP-UPDATES.md) for supported behavior.
+
 This release adds three existing Ximeeek MCP repositories to the hub's curated
 catalog. All six earlier sources remain available, giving nine total. The new
 sources install immutable GitHub revisions with frozen dependencies and expose

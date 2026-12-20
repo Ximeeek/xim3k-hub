@@ -26,10 +26,10 @@ OpenAI-compatible custom endpoints support text only, without streaming, images 
 
 **Check for updates** checks the [desktop app](docs/APP-UPDATES.md). **Check MCP updates** checks server revisions. Provider CLI updates are separate.
 
-Windows protects Hub-managed chat data and credentials for the current user. Sending a message shares context with the chosen provider or endpoint. External CLIs manage their own histories and logins. See [data and recovery](docs/AI-CLIENTS.md).
+Windows protects Hub-managed chat data and credentials for the current user. Sending a message shares context with the chosen provider or endpoint. External CLIs manage their own histories and logins. See [data and recovery](docs/AGENTS-AND-DATA.md).
 
 ## Documentation and credits
 
-See the [guides](docs/AI-CLIENTS.md) or [contribute](CONTRIBUTING.md). Use Node.js 24 to match CI. The first LibreChat build needs Git on PATH and network access.
+See the [guides](docs/README.md) or [contribute](CONTRIBUTING.md). Use Node.js 24 to match CI. The first LibreChat build needs Git on PATH and network access.
 
 Agents draws on [LibreChat](public/LICENSE-LIBRECHAT.txt) and [T3 Code](src-tauri/src/agent/LICENSE-T3CODE.txt). Their notices cover the upstream work.

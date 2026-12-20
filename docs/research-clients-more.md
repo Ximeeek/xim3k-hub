@@ -1,5 +1,7 @@
 # Additional AI client integration research
 
+> **Historical evidence.** See the [current guide](AI-CLIENTS.md) for supported behavior.
+
 Research date: 2026-12-07. This note records live official documentation and upstream source reads for the hub's client connection work. It does not claim that every client was installed or launched locally. No existing client configuration was modified during this research.
 
 ## Recommended integration targets

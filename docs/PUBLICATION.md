@@ -1,5 +1,7 @@
 # Selected GitHub publication milestones
 
+> **Historical evidence.** See the [current guide](APP-UPDATES.md) for supported behavior.
+
 This page records selected release milestones and compatibility pull requests;
 it is not a complete changelog. See [all published releases](https://github.com/Ximeeek/xim3k-hub/releases)
 for the authoritative release list. Release-specific validation reports retain
@@ -120,7 +122,7 @@ Published on 2026-12-07 to [Ximeeek/xim3k-hub](https://github.com/Ximeeek/xim3k-
 
 ## Windows release
 
-[Release v0.1.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.1.0) provides the tested Windows x64 NSIS installer, SHA-256 checksums, build manifest, validation report and integration evidence. The installer is the locally validated release binary; publication did not change runtime code.
+[Release v0.1.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.1.0) originally provided the tested Windows x64 NSIS installer, SHA-256 checksums, build manifest, validation report and integration evidence. The withdrawn installer was the locally validated release binary; publication did not change runtime code.
 
 Installer: `xim3k-hub_0.1.0_x64-setup.exe` (2,834,372 bytes).
 

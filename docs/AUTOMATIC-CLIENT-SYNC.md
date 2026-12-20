@@ -1,5 +1,7 @@
 # Automatic connection of newly installed MCPs
 
+> **Historical implementation notes.** See the [current guide](AI-CLIENTS.md) for supported behavior.
+
 ## Behavior
 
 A successful **Connect** operation enrolls that concrete AI-client configuration

@@ -1,5 +1,7 @@
 # v0.6.1 — reliable MCP update discovery
 
+> **Historical evidence.** See the [current guide](APP-UPDATES.md) for supported behavior.
+
 ## Problem and change
 
 MCP source discovery previously requested GitHub's REST commits endpoint for

@@ -1,5 +1,7 @@
 # Gemini CLI and Devin CLI: MCP live-refresh research
 
+> **Historical evidence.** See the [current guide](../CLIENT-RESTARTS.md) for supported behavior.
+
 Research date: 2026-12-08  
 Scope: non-destructive, isolated local fixtures on `D:`; no personal AI client was restarted, attached, or edited.
 

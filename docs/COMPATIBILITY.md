@@ -26,6 +26,26 @@ they do not use the original sources' legacy launch fallback. See
 
 Each repository carries `xim3k-hub.json` and `HUB-COMPATIBILITY.md`. The manifest version is independent of the package version. This permits a new package version, dependency change, tool addition, or launch-path change to reach the hub without embedding a new package recipe in the application, provided the manifest still follows the supported schema.
 
+Use [Adding MCPs](ADDING-MCPS.md) for the admission procedure.
+
+## Install, cancel and remove
+
+Downloads can overlap. **Waiting** can indicate a shared worker limit.
+**Cancel** targets only the current install or server update. Wait for
+**Cancelling…** to finish. If cancellation wins before activation, settings
+and the previous active revision survive. Once activation wins, let it finish.
+A failed build or discovery check leaves the previous working revision active.
+
+New sessions use the active revision through the stable launcher. Existing
+processes keep their revision. An open connection alone does not establish
+active work. Finish pending requests before uninstalling. The Hub can retire
+verified idle relays, but active work and unknown legacy sessions can block
+removal. Close those sessions and retry. Uninstall preserves settings, research
+data and client registrations. [Disconnect separately](AI-CLIENTS.md) to remove entries.
+
+See the original [cancellation rules](INSTALL-CANCELLATION.md) and
+[activity measurements](MCP-LIVE-ACTIVITY.md).
+
 ## Schema 1
 
 ```json

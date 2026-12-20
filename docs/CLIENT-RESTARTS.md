@@ -24,14 +24,14 @@ safely. Verified automatic-watcher clients do not get the restart dialog.
 Visible client cards rescan every five seconds and when the hub regains focus.
 **Scan again** requests a manual check. A configured entry is evidence of saved
 configuration only: it is not proof of startup, trust approval, a live transport,
-or an active tool call. Per-client modes and tested versions are in the [refresh
+or an active tool call. The [native policy](../src-tauri/src/client_refresh.rs) selects each mode. For dated observations see the [refresh
 policy research](research/REFRESH-POLICY-DESIGN.md) and its
 [client-specific evidence](research/AI-CLIENT-MCP-HOT-REFRESH-2026-12-08.md).
 
 | Client or integration | Preferred next step |
 | --- | --- |
 | Cline extension, Roo Code extension, Cursor IDE, VS Code editor-managed MCP, Zed | Keep the app open; the verified watcher reconciles its settings. Check the client's MCP controls if the server does not start. A running agent turn may still need a new session. |
-| Codex | Use the owning client's refresh control if available, otherwise start a new session. An external hub cannot send reload to an unrelated stdio session. |
+| Codex | **New session needed**. Use the owning client's refresh control if available, otherwise start a new session. An external hub cannot send reload to an unrelated stdio session. |
 | Claude Code and Claude Desktop | Use the owning session's MCP reconnect/reload control when available; a new conversation or full app reopen may be needed for unsupported surfaces. |
 | Antigravity | Use `/mcp` in CLI or refresh/restart the affected MCP server in the app/IDE. |
 | Windsurf and GitHub Copilot | Use the client's refresh/reconnect control, then start a new agent conversation if its tool list is stale. |

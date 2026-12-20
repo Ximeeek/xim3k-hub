@@ -1,5 +1,7 @@
 # v0.5.5 — persistent app updates and idle MCP maintenance
 
+> **Historical evidence.** See the [current guide](APP-UPDATES.md) for supported behavior.
+
 ## Fixed behavior
 
 Closing the hub after a verified application download no longer discards it.

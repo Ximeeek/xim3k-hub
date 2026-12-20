@@ -1,5 +1,7 @@
 # Motion and setup UX research
 
+> **Historical implementation notes.** See the [current guide](UI-LAYOUT.md) for supported behavior.
+
 Research date: **2026-12-07**. Scope: the existing React 19 / Tauri 2 desktop application, especially automatic client setup, installation feedback, and window chrome. This is a design and engineering reference; the verification checklist below is not a claim that those checks have already passed.
 
 ## Decision

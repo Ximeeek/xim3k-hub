@@ -1,5 +1,7 @@
 ﻿# Claude MCP Live Refresh: Findings and Tests
 
+> **Historical evidence.** See the [current guide](../CLIENT-RESTARTS.md) for supported behavior.
+
 Date: 2026-12-08  
 Scope: Claude Code CLI/IDE and Claude Desktop (Windows Store edition)  
 Purpose: identify supported ways to apply MCP configuration or capability changes without restarting the visible AI client.

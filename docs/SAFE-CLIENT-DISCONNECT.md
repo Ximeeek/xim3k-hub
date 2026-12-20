@@ -1,5 +1,7 @@
 # Safe complete client disconnection
 
+> **Historical implementation notes.** See the [current guide](AI-CLIENTS.md) for supported behavior.
+
 The AI clients screen's **Disconnect hub MCPs** action removes unchanged entries that xim3k hub can prove it added to that exact client destination. It covers successive explicit connections and automatic new-install additions. It does not restore an entire old configuration file, uninstall an MCP, delete the client configuration, or modify another client destination.
 
 ## Ownership and preservation

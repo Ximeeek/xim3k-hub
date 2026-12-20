@@ -1,5 +1,7 @@
 # Claude and Antigravity client configuration research
 
+> **Historical evidence.** See the [current guide](AI-CLIENTS.md) for supported behavior.
+
 Research date: 2026-12-07. Public documentation and published package source were read over HTTPS. Installers and package code were inspected as text; none was executed. No real client configuration was changed for this research.
 
 ## Verified integration targets

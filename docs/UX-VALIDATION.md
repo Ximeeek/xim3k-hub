@@ -1,5 +1,7 @@
 # v0.3.0 UX, parallel installation and lifecycle validation
 
+> **Historical evidence.** See the [current guide](APP-UPDATES.md) for supported behavior.
+
 Date: **2026-12-07**. Platform: Windows x64, packaged Tauri 2 / WebView2 application. Baseline: `5013632`. Application changes are split into `b0c5f6e` (installation/lifecycle), `14e7a98` (automatic connections) and `47a981b` (window chrome, motion and installation controls). Documentation and the final presentation harness follow separately. No history was rewritten.
 
 ## Verdict

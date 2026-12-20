@@ -1,5 +1,7 @@
 # MCP activity and idle-session removal
 
+> **Historical implementation notes.** See the [current guide](COMPATIBILITY.md) for supported behavior.
+
 Status: included in v0.5.1, after the original v0.5.0 release.
 
 ## Reported failure and cause

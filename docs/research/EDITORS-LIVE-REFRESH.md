@@ -1,5 +1,7 @@
 # Editor MCP live-refresh research
 
+> **Historical evidence.** See the [current guide](../CLIENT-RESTARTS.md) for supported behavior.
+
 Date: 2026-12-08
 
 This note covers Cursor 3.27.22, Antigravity App/CLI 2.35.2, and the

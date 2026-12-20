@@ -1,5 +1,7 @@
 # Parallel installation and cancellation
 
+> **Historical implementation notes.** See the [current guide](COMPATIBILITY.md) for supported behavior.
+
 Source archives download concurrently. The hub does not turn five installs into
 one download queue. Two shared worker leases bound extraction, dependency
 installation, builds and health checks, including across hub processes using

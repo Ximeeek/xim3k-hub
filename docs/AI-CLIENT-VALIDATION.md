@@ -1,5 +1,7 @@
 # AI client connection validation — 0.2.0
 
+> **Historical evidence.** See the [current guide](APP-UPDATES.md) for supported behavior.
+
 Date: 2026-12-07. Host/build: Windows x64, MSVC, Tauri 2/WebView2.
 
 ## Results

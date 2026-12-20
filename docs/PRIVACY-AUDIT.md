@@ -1,5 +1,7 @@
 # Privacy and secret-exposure audit
 
+> **Historical evidence.** See the [current guide](AGENTS-AND-DATA.md) for supported behavior.
+
 Date: 2026-12-07. Audited project: Ximeeek/xim3k-hub. Original HEAD: `369e3a03e8ae76b93c70444691aa73ac61be6195`. Corrected application version: **0.2.2**.
 
 ## Verdict

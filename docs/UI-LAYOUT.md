@@ -1,5 +1,21 @@
 # Window layout, text rendering, and client setup
 
+xim3k hub combines the spatial, dotted canvas, oversized typography and orange utility accents of [Vibe coding by Geex Arts](https://dribbble.com/shots/26632068-Vibe-coding) with the compact application navigation and clear local-workspace model of [OpenBot](https://openbot.run/).
+
+This is an original interface, with its own geometric X mark and source identities. Reference artwork, logos, photographs and application source are not redistributed. The core palette pairs near-black charcoal with warm paper in the light theme and uses orange for utility accents. Source cards are functional launch points, installation state comes from the native backend, and no download statistics or successful operations are fabricated.
+
+## Scope and accessibility
+
+The layout sections below govern the Hub shell and client setup. Inside the
+native Agents frame, check the conversation list, transcript and composer
+independently at the minimum window size. Keep the composer reachable and
+return keyboard focus to the trigger when a provider dialog closes.
+
+Honor **Full motion**, **Follow system** and **Reduced motion**. Keep status
+text readable without animation. Preserve focus, expansion and scroll position
+during rescans. Announce progress through a polite status region and reserve
+alerts for actionable failures. See the [original motion research](MOTION-RESEARCH.md).
+
 ## Scroll containment
 
 The document itself does not scroll. The titlebar and workspace header keep their positions; the main content owns page scrolling. The sidebar can scroll independently when its contents exceed the available height. CSS hides the native scrollbar chrome across the application, including dialogs, code blocks, and client setup panes. Wheel, trackpad, touch, and keyboard scrolling remain native.

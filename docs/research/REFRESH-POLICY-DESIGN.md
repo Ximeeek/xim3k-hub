@@ -1,5 +1,7 @@
 # Client refresh policy
 
+> **Historical evidence.** See the [current guide](../CLIENT-RESTARTS.md) for supported behavior.
+
 `src-tauri/src/client_refresh.rs` describes the least disruptive known way to
 apply a saved MCP configuration. It is presentation and runtime policy, not an
 external process controller and not a receipt proving a live tool connection.

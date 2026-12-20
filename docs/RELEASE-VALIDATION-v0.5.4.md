@@ -1,5 +1,7 @@
 # v0.5.4 release verification
 
+> **Historical evidence.** See the [current guide](APP-UPDATES.md) for supported behavior.
+
 Published release: https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.5.4
 
 Tagged source commit: `304080ab95c9fa78de0b263768d791d001362757`.

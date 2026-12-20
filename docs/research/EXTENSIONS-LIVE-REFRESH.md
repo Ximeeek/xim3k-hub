@@ -1,5 +1,7 @@
 # Live MCP Configuration Refresh: Editor and CLI Clients
 
+> **Historical evidence.** See the [current guide](../CLIENT-RESTARTS.md) for supported behavior.
+
 ## Scope and evidence limits
 
 This report covers the clients assigned for source and runtime review: VS Code and VS Code Insiders MCP configuration, GitHub Copilot CLI, Cline CLI and extension, Roo Code extension, Continue, and Zed. It separates three events that products often describe loosely as “refresh”: (1) the host rereads a configuration file, (2) the host starts, stops, or replaces an MCP transport, and (3) the active agent turn makes the resulting tool schema available to the model.

@@ -1,5 +1,14 @@
 # Adding and maintaining an MCP in xim3k hub
 
+## Admission checklist
+
+- Confirm repository ownership, revision, runtime and license.
+- Verify [manifest and lifecycle compatibility](COMPATIBILITY.md), including setup and secret handling.
+- Update native and preview catalogs together. Test install, discovery, failure and recovery.
+- Record limitations in the [catalog](CATALOG.md) and coordinate a desktop release.
+
+Follow the detailed examples below and compare the [three-source admission record](VULNERABILITY-MCPS.md).
+
 This guide covers both sides of an integration: a compatible MCP repository and
 the hub's curated catalog. A new repository containing `xim3k-hub.json` does not
 appear automatically. The current hub accepts only repositories listed in its

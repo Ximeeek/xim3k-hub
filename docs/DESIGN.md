@@ -1,5 +1,7 @@
 # Design direction
 
+> **Historical implementation notes.** See the [current guide](UI-LAYOUT.md) for supported behavior.
+
 xim3k hub combines the spatial, dotted canvas, oversized typography and orange utility accents of [Vibe coding by Geex Arts](https://dribbble.com/shots/26632068-Vibe-coding) with the compact application navigation and clear local-workspace model of [OpenBot](https://openbot.run/).
 
 This is an original interface, with its own geometric X mark and source identities. Reference artwork, logos, photographs and application source are not redistributed. The core palette pairs near-black charcoal with warm paper in the light theme and uses orange for utility accents. Source cards are functional launch points, installation state comes from the native backend, and no download statistics or successful operations are fabricated.

@@ -1,5 +1,7 @@
 # v0.6.0 — personal connection workspace
 
+> **Historical evidence.** See the [current guide](APP-UPDATES.md) for supported behavior.
+
 ## Behavior
 
 Personal workspace now opens an interactive connection map. Source nodes are

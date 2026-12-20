@@ -6,11 +6,33 @@ vendor research and MCP refresh behavior are recorded separately below.
 
 ## Connection behavior
 
+### Discover a destination
+
 Open **AI clients** or an installed MCP's **Connect to your AI** action. The hub inspects known configuration locations, immediate extension directories, and executable candidates on PATH. Detection never executes a client. An existing configuration directory or file is evidence, not proof that its application is currently installed or running. **Details** shows the evidence; local account paths stay hidden by default and can be explicitly revealed for manual setup.
+
+### Save a configuration
 
 Choose **Connect** for one detected destination. The default scope includes all installed hub MCPs; the source-card action includes only its source. The backend resolves the destination from an allowlisted registry rather than accepting a renderer-supplied filesystem path. A client with a shared configuration has one destination and multiple surface badges. This avoids adding the same MCP repeatedly for its CLI, IDE and desktop variants.
 
 The hub writes `xim3k-<source>` entries with the existing stable executable launcher. Successful configuration means the entries were saved, not that every client has started or trusted them. Follow the displayed restart/refresh hint. Existing allow/exclude lists, enterprise restrictions, project overrides, disabled entries and client trust policies remain authoritative.
+
+### Check the running client
+
+Follow the [client refresh policy](CLIENT-RESTARTS.md), then confirm the
+server and tools appear in the intended session. A saved graph edge records
+configuration only. If the tools remain absent, check trust and project scope.
+
+### Manage subsequent installs
+
+Connect can enroll an empty destination before the first install. New installs
+join enrolled clients automatically unless excluded. A no-op keeps the previous
+Undo receipt. **Undo last connection** requires an exact match to the last write.
+If the file changed, keep the backup and review the differences.
+
+**Disconnect hub MCPs** ends enrollment and removes only unchanged entries
+with proof of ownership. Edited and unproven entries stay for manual review.
+Reload running clients after removal. See the original [sync](AUTOMATIC-CLIENT-SYNC.md)
+and [ownership](SAFE-CLIENT-DISCONNECT.md) specifications for edge cases.
 
 ## Supported destinations
 

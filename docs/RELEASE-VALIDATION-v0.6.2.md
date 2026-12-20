@@ -1,5 +1,7 @@
 # v0.6.2 — responsive, movable connection graph
 
+> **Historical evidence.** See the [current guide](APP-UPDATES.md) for supported behavior.
+
 ## Problem and resulting behavior
 
 Editing one connection previously locked every graph control until a native

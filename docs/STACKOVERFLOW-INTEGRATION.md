@@ -1,5 +1,7 @@
 # Stack Overflow catalog admission
 
+> **Historical implementation notes.** See the [current guide](CATALOG.md) for supported behavior.
+
 Status: **In development — May not work as expected**. Catalog admission checks
 installation and MCP startup; they do not establish reliable access to every
 Stack Overflow page or challenge variant. The UI receives `maturity:

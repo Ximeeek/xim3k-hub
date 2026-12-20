@@ -5,7 +5,19 @@ AI client that the user has already connected to this hub. Detecting a client or
 finding an identical launcher in its configuration is not enrollment. Clients
 enter the graph only through the existing explicit Connect/enrollment flow.
 
+## Edit connections
+
+Open **Personal workspace**. Drag an installed MCP output to a connected client
+or select a node and use its switches. Dashed links are pending background
+saves. Review any conflicts before retrying. To disconnect, select the MCP and
+drag the highlighted client input away. Press Esc to cancel the drag.
+
+Use **Fit** to see all nodes. Layout is local. For a saved connection, follow
+the [client refresh instructions](CLIENT-RESTARTS.md) to load it.
+
 ## Native interface
+
+The remaining sections describe the implementation for maintainers.
 
 - `get_workspace_graph()` returns `{ clients: WorkspaceClient[] }`.
 - A client has `id`, `name`, `running`, `restartRequired`, `problem`, and `edges`.

@@ -1,5 +1,7 @@
 # Stable MCP gateway: feasibility and isolated protocol experiment
 
+> **Historical evidence — prototype, not shipped.** See the [current guide](../CLIENT-RESTARTS.md) for supported behavior.
+
 Research date: 2026-12-08. This report describes a tested transport prototype and
 a production design; it does **not** claim that a gateway has shipped in the hub
 or that every supported AI client refreshes its tools dynamically.

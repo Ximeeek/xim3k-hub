@@ -1,5 +1,7 @@
 # Codex live MCP refresh research
 
+> **Historical evidence.** See the [current guide](../CLIENT-RESTARTS.md) for supported behavior.
+
 Date: 2026-12-08  
 Scope: Codex CLI, the Codex IDE extension, and the Codex desktop app.  
 Installed executable inspected: `codex-cli 0.172.0`, SHA-256 `3F42B12274B353ECB3EC555E6C8D0A43F6C6CB29C3A546179BC12DEE4855DEB6`.  
