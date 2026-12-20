@@ -29,13 +29,13 @@ describe("signed application update lifecycle", () => {
     adapter.check = vi.fn(() => wait.promise);
     const first = controller.check();
     await controller.check(true);
-    expect(adapter.check).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(adapter.check).toHaveBeenCalledTimes(1));
     wait.resolve(candidate);
     await first;
-    expect(candidate.download).toHaveBeenCalledTimes(1);
+    expect(candidate.download).not.toHaveBeenCalled();
     expect(candidate.install).not.toHaveBeenCalled();
-    expect(controller.snapshot().phase).toBe("ready");
-    await controller.check(true);
+    expect(controller.snapshot().phase).toBe("available");
+    await controller.check();
     expect(adapter.check).toHaveBeenCalledTimes(1);
   });
   it("keeps completion below 100 until signature verification actually resolves", async () => {
@@ -48,7 +48,8 @@ describe("signed application update lifecycle", () => {
       event({ event: "Finished" });
       await wait.promise;
     }) as typeof candidate.download;
-    const run = controller.check();
+    await controller.check();
+    const run = controller.download();
     await vi.waitFor(() => expect(controller.snapshot()).toMatchObject({ phase: "verifying", progress: null }));
     expect(adapter.prepare).not.toHaveBeenCalled();
     wait.resolve(); await run;
@@ -58,6 +59,7 @@ describe("signed application update lifecycle", () => {
     const { adapter, candidate, controller } = fixture();
     candidate.download.mockRejectedValueOnce(new Error("Invalid signature with a private local path"));
     await controller.check();
+    await controller.download();
     await controller.install(false);
     expect(candidate.close).toHaveBeenCalledTimes(1);
     expect(candidate.install).not.toHaveBeenCalled();
@@ -71,14 +73,14 @@ describe("signed application update lifecycle", () => {
     await controller.check();
     expect(controller.snapshot().phase).toBe("error");
     await controller.check(true);
-    expect(controller.snapshot().phase).toBe("ready");
+    expect(controller.snapshot().phase).toBe("available");
   });
   it("honors automatic opt-out while allowing an explicit manual check", async () => {
     const { adapter, controller } = fixture(false);
     await controller.check();
     expect(adapter.check).not.toHaveBeenCalled();
     await controller.check(true);
-    expect(controller.snapshot().phase).toBe("ready");
+    expect(controller.snapshot().phase).toBe("available");
   });
   it("closes a late automatic response if checking was disabled meanwhile", async () => {
     const { adapter, candidate, controller } = fixture();
@@ -96,6 +98,7 @@ describe("signed application update lifecycle", () => {
   it("blocks restart during frontend operations and active native sessions", async () => {
     const { adapter, candidate, controller } = fixture();
     await controller.check();
+    await controller.download();
     await controller.install(true);
     expect(adapter.prepare).not.toHaveBeenCalled();
     vi.mocked(adapter.prepare).mockRejectedValueOnce(new Error("active MCP"));
@@ -108,6 +111,7 @@ describe("signed application update lifecycle", () => {
     const { adapter, candidate, controller } = fixture();
     candidate.install.mockRejectedValueOnce(new Error("installer could not start"));
     await controller.check();
+    await controller.download();
     await controller.install(false);
     expect(controller.snapshot().phase).toBe("ready");
     expect(adapter.cancel).toHaveBeenCalledTimes(1);
@@ -120,6 +124,7 @@ describe("signed application update lifecycle", () => {
     const wait = deferred<void>();
     adapter.prepare = vi.fn(() => wait.promise);
     await controller.check();
+    await controller.download();
     const run = controller.install(false);
     await controller.install(false);
     expect(adapter.prepare).toHaveBeenCalledTimes(1);
@@ -145,15 +150,37 @@ describe("signed application update lifecycle", () => {
     expect(candidate.download).not.toHaveBeenCalled();
     expect(controller.snapshot().phase).toBe("ready");
   });
+  it("backs off on rate limiting and only dismisses the selected version", async () => {
+    const { adapter, controller } = fixture();
+    let now = 1234;
+    adapter.now = () => now;
+    adapter.saveDismissed = vi.fn();
+    vi.mocked(adapter.check).mockRejectedValueOnce("APP_UPDATE_RATE_LIMIT:120");
+    await controller.check();
+    now += 60_000;
+    await Promise.all([controller.check(), controller.check(true)]);
+    expect(adapter.check).toHaveBeenCalledTimes(1);
+    now += 60_000;
+    await controller.check();
+    expect(controller.snapshot()).toMatchObject({ phase: "available", dismissed: false });
+    controller.dismiss("0.6.0");
+    await controller.check(true);
+    expect(controller.snapshot().dismissed).toBe(true);
+    expect(adapter.saveDismissed).toHaveBeenCalledWith(["0.6.0"]);
+    vi.mocked(adapter.check).mockResolvedValueOnce({ ...await adapter.check(), version: "0.6.1" } as AppUpdatePackage);
+    await controller.check(true);
+    expect(controller.snapshot()).toMatchObject({ version: "0.6.1", dismissed: false });
+  });
   it("permits a fresh check after local cache restoration fails", async () => {
     const { adapter, controller } = fixture();
     vi.mocked(adapter.restore).mockRejectedValueOnce(new Error("private cache path"));
     await controller.check(true);
-    expect(controller.snapshot()).toMatchObject({ phase: "ready", error: null });
+    expect(controller.snapshot()).toMatchObject({ phase: "available", error: null });
   });
   it("releases an invalid cached candidate and permits redownload without restarting", async () => {
     const { adapter, candidate, controller } = fixture();
     await controller.check(true);
+    await controller.download();
     candidate.install.mockRejectedValueOnce("APP_UPDATE_CACHE_INVALID");
     await controller.install(false);
     expect(controller.snapshot()).toMatchObject({ phase: "error", version: null });
@@ -161,6 +188,7 @@ describe("signed application update lifecycle", () => {
     expect(adapter.cancel).toHaveBeenCalledTimes(1);
     expect(adapter.restart).not.toHaveBeenCalled();
     await controller.check(true);
+    await controller.download();
     expect(candidate.download).toHaveBeenCalledTimes(2);
     expect(controller.snapshot().phase).toBe("ready");
   });

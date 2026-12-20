@@ -7,18 +7,23 @@ MCP revision updates remain a separate mechanism.
 
 ## User behavior
 
-Automatic application checks are enabled by default. The hub checks eight seconds
-after opening and every six hours while it remains open. Settings has an
-independent application-update switch and a manual **Check app updates** button.
-Starting with v0.5.1, **Updates** also has an **Application update** panel above
-the separate MCP updates. Downloading, verification, readiness and errors remain
-accessible from the top-bar notice; a pending app update contributes to the
-Updates navigation badge. Both panels share the same download and verified
-candidate. **Check MCP updates** checks repository revisions, while **Check app
-updates** checks published application releases.
-A newer stable Windows x64 release downloads in the background. The native Tauri
-updater must successfully verify its signature before **Restart and update** is
-offered. A download-finished event alone never counts as verified completion.
+Automatic application checks are enabled by default. A single scheduler checks
+at startup and every 45 seconds while the window is active, including in Agents.
+While idle, it checks every five minutes. Focus, resume, and reconnect can bring
+forward the next check, with at least 45 seconds between automatic requests.
+Checks pause while the device reports it is offline and back off after network
+errors or rate limits. The hub conditionally requests the GitHub release manifest
+using its ETag when available. It downloads the installer only after **Update**
+is selected.
+
+A banner appears across the hub when a newer release is found. **Dismiss** hides
+the banner for that version on this device. Both **Settings** and **Updates**
+show application-update status, a manual **Check for updates** action, and the
+verified download when ready. **Check MCP updates** checks repository revisions.
+
+The native Tauri updater must verify the downloaded package before **Restart
+and update** becomes available. A finished download alone does not count
+as verification.
 
 Source commits on `main` do not themselves create an application update. For
 example, if v0.5.0 is installed while v0.5.0 is the latest published release,
@@ -44,7 +49,8 @@ or write a Tauri installer to disk; repeated downloads do not by themselves prov
 that multiple installers accumulated. Installer extraction is a later operation.
 
 Installation requires an explicit restart. It refuses active hub operations,
-configuration writes, unfinished MCP requests, and unmonitored legacy processes.
+configuration writes, active Agents chats and sign-ins, unfinished MCP requests,
+and unmonitored legacy processes.
 Before installation, the updater freezes request/startup gates across all MCPs,
 preflights all sessions, then asks demonstrably idle hub-owned relays to retire
 their own child jobs. It waits up to four seconds for their revision leases.
@@ -67,7 +73,7 @@ was launched; subsequent startup supplies the installed-version evidence.
 The UI distinguishes preparation from installer launch and reserves status,
 progress, feedback, action, and hint space in both update panels. Repeated
 preflight refusals retain the verified candidate. A missing/corrupted candidate
-instead exposes **Check app updates** again, without requiring a hub restart.
+instead exposes **Check for updates** again, without requiring a hub restart.
 
 The fix runs after installing v0.5.5. An already running older hub retains its
 old gate and memory-only download behavior. If that gate is blocked, close the
@@ -145,7 +151,7 @@ launcher paths remain stable across upgrades.
    pull-request CI explicitly disables signed-update artifacts and needs no key.
 7. Verify the public `latest.json`, download URL, signature, and GitHub asset
    hashes. The previously installed production v0.5.0 should discover a newer
-   release automatically, or immediately through **Check app updates**.
+   release automatically, or immediately through **Check for updates**.
 
 The workflow is manually dispatched on purpose: a normal source commit must not
 publish an unreviewed desktop installer. The release installer is current-user

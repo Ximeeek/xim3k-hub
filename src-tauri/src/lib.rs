@@ -52,10 +52,17 @@ async fn get_mcp_usage(
     blocking(move || manager.mcp_usage()).await
 }
 #[tauri::command]
-async fn prepare_app_update(manager: tauri::State<'_, Manager>) -> Result<(), String> {
+async fn prepare_app_update(
+    manager: tauri::State<'_, Manager>,
+    agent: tauri::State<'_, agent::Agent>,
+) -> Result<(), String> {
     let manager = manager.inner().clone();
+    let agent = agent.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        app_updates::prepare(|| manager.app_update_leases())
+        app_updates::prepare(|| {
+            agent.check_update_idle()?;
+            manager.app_update_leases()
+        })
     })
     .await
     .map_err(|_| "The application update could not be prepared.".to_string())?

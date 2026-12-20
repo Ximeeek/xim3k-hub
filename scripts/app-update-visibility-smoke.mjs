@@ -77,14 +77,15 @@ try {
   await check("Updates exposes application updates separately from MCP updates", async () => {
     await page.getByRole("button", { name: "Updates", exact: true }).click();
     const panel = page.getByRole("region", { name: "Application updates", exact: true });
-    await panel.getByRole("button", { name: "Check app updates", exact: true }).waitFor();
+    await panel.getByRole("button", { name: "Check for updates", exact: true }).waitFor();
     assert.match(await panel.innerText(), new RegExp(`Installed v${version.replaceAll(".", "\\.")}`));
     assert.ok(await page.getByRole("button", { name: "Check MCP updates", exact: true }).count());
     assert.equal(await panel.getByRole("switch").count(), 0);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   });
   await check("download remains discoverable across navigation without duplication", async () => {
-    await page.getByRole("button", { name: "Check app updates", exact: true }).click();
+    await page.getByRole("button", { name: "Check for updates", exact: true }).click();
+    await page.getByRole("region", { name: "Application update", exact: true }).getByRole("button", { name: "Update", exact: true }).click();
     await page.getByText("Downloading v9.9.9 · 40%", { exact: true }).waitFor();
     await page.getByRole("button", { name: "Discover", exact: true }).click();
     const notice = page.getByRole("button", { name: "Review application update", exact: true });
@@ -98,7 +99,7 @@ try {
     await page.getByText("Verifying the update signature…", { exact: true }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Restart and update", exact: true }).count(), 0);
     await page.evaluate(() => window.__verifyUpdateDownload());
-    await page.getByRole("button", { name: "Restart and update", exact: true }).waitFor();
+    await page.getByRole("region", { name: "Application updates", exact: true }).getByRole("button", { name: "Restart and update", exact: true }).waitFor();
     assert.match(await page.getByRole("button", { name: "Review application update", exact: true }).innerText(), /App v9.9.9 ready/);
     assert.match(await page.locator(".nav-item").filter({ hasText: "Updates" }).innerText(), /1/);
   });
@@ -135,14 +136,14 @@ try {
   await check("a new frontend session restores a ready candidate without checking or downloading", async () => {
     await page.reload({ waitUntil: "load" });
     await page.getByRole("button", { name: /^Updates(?:\s|$)/ }).click();
-    await page.getByRole("button", { name: "Restart and update", exact: true }).waitFor();
+    await page.getByRole("region", { name: "Application updates", exact: true }).getByRole("button", { name: "Restart and update", exact: true }).waitFor();
     const calls = await page.evaluate(() => window.__updateCalls);
     assert.equal(calls.filter(c => c === "restore_app_update").length, 1);
     assert.ok(!calls.includes("check_app_update"));
     assert.ok(!calls.includes("download_app_update"));
   });
   await check("the installer runs once only after native preparation succeeds", async () => {
-    const action = page.getByRole("button", { name: "Restart and update", exact: true });
+    const action = page.getByRole("region", { name: "Application updates", exact: true }).getByRole("button", { name: "Restart and update", exact: true });
     await action.evaluate(button => { button.click(); button.click(); });
     await page.getByText("Checking unfinished MCP requests before restarting…", { exact: true }).waitFor();
     assert.ok(!(await page.evaluate(() => window.__updateCalls)).includes("install_app_update"));

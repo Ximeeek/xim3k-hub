@@ -198,27 +198,123 @@ pub fn restore(webview: Webview, root: PathBuf) -> Result<Option<Metadata>, Stri
         .map(|(update, _)| metadata(&webview, update, true)))
 }
 
+#[derive(Default)]
+struct ManifestCache {
+    resource: Option<reqwest::Url>,
+    etag: Option<reqwest::header::HeaderValue>,
+    manifest: Option<Value>,
+}
+
+static MANIFEST: std::sync::Mutex<ManifestCache> = std::sync::Mutex::new(ManifestCache {
+    resource: None,
+    etag: None,
+    manifest: None,
+});
+
+fn fetch_manifest(endpoint: &str, cache: &mut ManifestCache) -> Result<Value, String> {
+    use reqwest::{header, StatusCode};
+    const UNAVAILABLE: &str =
+        "The application update could not be checked. Try again when you are online.";
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    if CLIENT.get().is_none() {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(12))
+            .user_agent(concat!("xim3k-hub/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                if attempt.previous().len() >= 5 || !download_host(attempt.url()) {
+                    attempt.error("Unexpected application update redirect")
+                } else {
+                    attempt.follow()
+                }
+            }))
+            .build()
+            .map_err(|_| UNAVAILABLE)?;
+        let _ = CLIENT.set(client);
+    }
+    let mut request = CLIENT
+        .get()
+        .ok_or(UNAVAILABLE)?
+        .get(endpoint)
+        .header(header::ACCEPT, "application/json")
+        .header(header::CACHE_CONTROL, "no-cache");
+    if let Some(etag) = &cache.etag {
+        request = request.header(header::IF_NONE_MATCH, etag);
+    }
+    let response = request.send().map_err(|_| UNAVAILABLE)?;
+    match response.status() {
+        StatusCode::NOT_MODIFIED
+            if cache.resource.as_ref().is_some_and(|url| {
+                // The release asset is served with a new expiring query string on each redirect.
+                url.origin() == response.url().origin() && url.path() == response.url().path()
+            }) =>
+        {
+            return cache.manifest.clone().ok_or_else(|| UNAVAILABLE.to_owned())
+        }
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::FORBIDDEN => {
+            let retry = io::retry_after(response.headers())
+                .map(|delay| delay.as_secs().saturating_add(1))
+                .or_else(|| {
+                    let reset = response
+                        .headers()
+                        .get("x-ratelimit-reset")?
+                        .to_str()
+                        .ok()?
+                        .parse::<u64>()
+                        .ok()?;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()?
+                        .as_secs();
+                    Some(reset.saturating_sub(now))
+                })
+                .unwrap_or(300);
+            return Err(format!("APP_UPDATE_RATE_LIMIT:{retry}"));
+        }
+        StatusCode::OK => {}
+        _ => return Err(UNAVAILABLE.into()),
+    }
+    let mut resource = response.url().clone();
+    resource.set_query(None);
+    let etag = response.headers().get(header::ETAG).cloned();
+    let mut body = Vec::new();
+    response
+        .take(MAX_RECEIPT + 1)
+        .read_to_end(&mut body)
+        .map_err(|_| UNAVAILABLE)?;
+    if body.len() as u64 > MAX_RECEIPT {
+        return Err("The application update manifest is too large.".into());
+    }
+    let manifest: Value =
+        serde_json::from_slice(&body).map_err(|_| "The application update manifest is invalid.")?;
+    *cache = ManifestCache {
+        resource: Some(resource),
+        etag,
+        manifest: Some(manifest.clone()),
+    };
+    Ok(manifest)
+}
+
 pub fn check(webview: Webview, root: PathBuf) -> Result<Option<Metadata>, String> {
     let _operation = crate::app_updates::operation()?;
     let updater = webview
-        .updater_builder()
-        .timeout(Duration::from_secs(30))
-        .build()
+        .updater()
         .map_err(|_| "The application updater is unavailable.")?;
-    let cache = Cache::open(&root)?;
-    if let Some((update, _)) = cache.load(&updater)? {
+    if let Some((update, _)) = Cache::open(&root)?.load(&updater)? {
         return Ok(Some(metadata(&webview, update, true)));
     }
-    let update = tauri::async_runtime::block_on(updater.check()).map_err(|_| {
-        "The application update could not be checked. Try again when you are online."
-    })?;
-    // Require the signed version even for fresh candidates, so cache readiness
-    // has exactly the same trust boundary before and after a process restart.
-    let update = update
-        .map(|update| updater.restore_update(update.raw_json))
-        .transpose()
-        .map_err(|_| "The published application update is not supported.")?
-        .flatten();
+    let configuration = webview.config().plugins.0.get("updater");
+    let endpoint = configuration
+        .and_then(|config| config["endpoints"][0].as_str())
+        .filter(|url| reqwest::Url::parse(url).is_ok_and(|url| download_host(&url)))
+        .ok_or("The application update source is unavailable.")?;
+    let mut cache = MANIFEST
+        .lock()
+        .map_err(|_| "The update cache is unavailable.")?;
+    let manifest = fetch_manifest(endpoint, &mut cache)?;
+    // Use the signed-version-aware restoration path for discovery and all later checks.
+    let update = updater
+        .restore_update(manifest)
+        .map_err(|_| "The published application update is not supported.")?;
     Ok(update.map(|update| metadata(&webview, update, false)))
 }
 

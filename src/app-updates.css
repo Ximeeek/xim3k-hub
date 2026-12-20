@@ -22,3 +22,19 @@
 html[data-theme="dark"] .app-update-actions > span, html[data-theme="dark"] .app-update-panel > .app-update-hint { color: var(--muted); }
 html[data-theme="dark"] .app-update-error { color: #f0a28d; }
 html[data-motion="reduced"] .app-update-track > span { transition: none; }
+
+.app-update-banner {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  gap: .6rem;
+  padding: .35rem .75rem;
+  background: var(--surface-raised);
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+  font-size: .85rem;
+}
+.app-update-banner .button { padding: .3rem .6rem; }

@@ -69,7 +69,7 @@ import { SourceLogo } from "./SourceLogo";
 import { Select } from "./Select";
 import { applySetupProfile, selectedSetupProfile, setupError } from "./setupModel";
 import "./mcp-setup.css";
-import { AppUpdateNotice, AppUpdateScheduler, AppUpdateSettings, useAppUpdates } from "./AppUpdates";
+import { AppUpdateBanner, AppUpdateNotice, AppUpdateScheduler, AppUpdateSettings, useAppUpdates } from "./AppUpdates";
 import type { AppUpdates } from "./AppUpdates";
 import { APP_VERSION } from "./version";
 import { McpUsage, useMcpUsage } from "./McpUsage";
@@ -570,12 +570,16 @@ export default function App() {
   const primaryAction = (m: McpView) =>
     void operate(m.installed ? "update_mcp" : "install_mcp", m.id);
 
+  const updateChrome = <>
+    <AppUpdateScheduler />
+    <Titlebar />
+    <AppUpdateBanner updates={appUpdates} busy={Object.keys(operations).length > 0} />
+  </>;
   // The agent is a full-window app: no hub sidebar or page chrome, only the window titlebar.
   if (page === "agent") {
     return (
       <div className="app-shell">
-        <AppUpdateScheduler />
-        <Titlebar />
+        {updateChrome}
         {native ? (
           <LibreChatFrame store={agent} bridge={libreChatBridge} onBack={() => navigate(hubPage.current)} />
         ) : <Agent
@@ -595,8 +599,7 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <AppUpdateScheduler />
-      <Titlebar />
+      {updateChrome}
       {loading && <StartupScreen error={startupError} onRetry={() => {
         setStartupError("");
         void getDashboard();
