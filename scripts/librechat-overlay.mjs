@@ -228,6 +228,27 @@ export async function applyOverlay(source) {
     ["  if (w.SpeechRecognition", "  if (window.parent !== window || (w.SpeechRecognition"],
     ["w.webkitSpeechRecognition == null) {", "w.webkitSpeechRecognition == null)) {"],
   ], client);
+  // The landing composer can mount after autosave starts, or replace its textarea after model loading.
+  await patch("hooks/Input/useAutoSave.ts", [
+    [`    const eventListener = (e: Event) => {
+      const target = e.target as HTMLTextAreaElement;
+      const value = target.value;`, `    const eventListener = (e: Event) => {
+      const target = textAreaRef?.current;
+      if (!target || e.target !== target) return;
+      const value = target.value;`],
+    [`    const textArea = textAreaRef?.current;
+    if (textArea) {
+      textArea.addEventListener('input', eventListener);
+    }
+
+    return () => {
+      if (textArea) {
+        textArea.removeEventListener('input', eventListener);
+      }`, `    document.addEventListener('input', eventListener);
+
+    return () => {
+      document.removeEventListener('input', eventListener);`],
+  ], client);
   await patch("SettingsTabs/About/About.tsx", [
     ["const version: string = Constants.VERSION;", "const version = document.documentElement.dataset.hubVersion ?? Constants.VERSION;"],
   ]);
