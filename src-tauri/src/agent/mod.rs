@@ -193,7 +193,19 @@ pub struct SendOpts {
     pub mode: Option<Mode>,
     pub attachments: Vec<AttachmentIn>,
     pub steer: bool,
+    pub message_id: Option<String>,
+    pub retry_message_id: Option<String>,
 }
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnConfiguration {
+    provider_id: String,
+    provider_kind: String,
+    account_label: String,
+    model: Option<String>,
+    effort: Option<Effort>,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Message {
@@ -206,6 +218,12 @@ pub struct Message {
     attachments: Option<Vec<AttachmentRef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     child_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_settings: Option<TurnConfiguration>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    error: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    retryable: bool,
     created_at: u64,
 }
 #[derive(Serialize, Deserialize, Default)]
@@ -323,6 +341,10 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
         }
     }
 }
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 fn new_message(id: &str, role: Role, text: &str, tool: Option<ToolCall>) -> Message {
     Message {
         id: id.into(),
@@ -331,6 +353,9 @@ fn new_message(id: &str, role: Role, text: &str, tool: Option<ToolCall>) -> Mess
         tool,
         attachments: None,
         child_session_id: None,
+        turn_settings: None,
+        error: false,
+        retryable: false,
         created_at: now_ms(),
     }
 }
@@ -440,6 +465,7 @@ struct State {
     dirty: HashSet<String>,
     adapter_ids: HashMap<String, u64>,
     updating_providers: HashSet<String>,
+    removing_providers: HashSet<String>,
     active_checkpoints: HashMap<String, checkpoints::Active>,
     rewinding: HashSet<String>,
     workers: HashMap<String, mpsc::Sender<Work>>,
@@ -475,6 +501,7 @@ impl State {
             dirty: HashSet::new(),
             adapter_ids: HashMap::new(),
             updating_providers: HashSet::new(),
+            removing_providers: HashSet::new(),
             active_checkpoints: HashMap::new(),
             rewinding: HashSet::new(),
             workers: HashMap::new(),
@@ -833,6 +860,9 @@ impl State {
             }
             if let Err(error) = fs::remove_dir_all(dir) {
                 if error.kind() != std::io::ErrorKind::NotFound {
+                    if matches!(error.raw_os_error(), Some(32 | 33)) {
+                        return Err("Windows is still using this provider profile. Close the provider console or app, then retry removal.".into());
+                    }
                     return Err(format!("Could not remove the provider profile: {error}"));
                 }
             }
@@ -907,10 +937,11 @@ impl State {
             "error" => {
                 let reason = ev["message"].as_str().unwrap_or("The agent failed.");
                 let text = format!("Error: {}", cap(reason, 2000));
-                self.push(
-                    sid,
-                    new_message(&Uuid::new_v4().to_string(), Role::Assistant, &text, None),
-                );
+                let mut message =
+                    new_message(&Uuid::new_v4().to_string(), Role::Assistant, &text, None);
+                message.error = true;
+                message.retryable = ev["retryable"].as_bool().unwrap_or(false);
+                self.push(sid, message);
             }
             "text" => {
                 let (id, delta) = (ev["messageId"].as_str()?, ev["delta"].as_str()?);
@@ -1139,8 +1170,76 @@ impl Agent {
         self.with(|s| s.set_sub_agent(id, allow))?;
         self.flush()
     }
+    pub(crate) fn check_update_idle(&self) -> Result<(), String> {
+        if self.with(|state| {
+            state
+                .data
+                .sessions
+                .iter()
+                .any(|session| session.status == Status::Running)
+                || !state.updating_providers.is_empty()
+        }) || lock(&self.0.sign_in)
+            .as_ref()
+            .is_some_and(sign_in::Attempt::is_pending)
+        {
+            return Err(
+                "Finish active chats, provider updates, or sign-ins before restarting.".into(),
+            );
+        }
+        Ok(())
+    }
+
     pub fn remove_provider(&self, id: &str) -> Result<(), String> {
-        self.with(|s| s.remove_provider(id))?;
+        let releases = self.with(|state| {
+            let provider = state.provider(id)?;
+            if state.updating_providers.contains(&provider.kind)
+                || state.data.sessions.iter().any(|session| {
+                    session.provider_instance_id == id && session.status == Status::Running
+                })
+            {
+                return Err(
+                    "Finish or stop active work with this provider, then retry removal.".to_owned(),
+                );
+            }
+            if !state.removing_providers.insert(id.to_owned()) {
+                return Err("This provider is already disconnecting.".to_owned());
+            }
+            let sessions = state
+                .data
+                .sessions
+                .iter()
+                .filter(|session| session.provider_instance_id == id)
+                .map(|session| session.id.clone())
+                .collect::<Vec<_>>();
+            Ok(sessions
+                .into_iter()
+                .filter_map(|sid| {
+                    let adapter = state.adapter_ids.remove(&sid)?;
+                    let worker = state.workers.get(&sid)?;
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    worker
+                        .send(Work::ReleaseAdapter(adapter, tx))
+                        .ok()
+                        .map(|_| rx)
+                })
+                .collect::<Vec<_>>())
+        })?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let released = releases.into_iter().all(|rx| {
+            !matches!(
+                rx.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            )
+        });
+        self.with(|state| {
+            state.removing_providers.remove(id);
+            if !released {
+                return Err(
+                    "The provider is still closing. Wait a moment, then retry removal.".into(),
+                );
+            }
+            state.remove_provider(id)
+        })?;
         lock(&self.0.usage).forget(id);
         lock(&self.0.models_cache).remove(id);
         lock(&self.0.status_cache).remove(id);
@@ -1158,9 +1257,12 @@ impl Agent {
 async fn run<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(f)
-        .await
-        .map_err(|e| format!("Agent operation failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _operation = crate::app_updates::operation()?;
+        f()
+    })
+    .await
+    .map_err(|e| format!("Agent operation failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1251,6 +1353,8 @@ pub async fn agent_send(
     attachments: Option<Vec<AttachmentIn>>,
     steer: Option<bool>,
     provider_id: Option<String>,
+    message_id: Option<String>,
+    retry_message_id: Option<String>,
     agent: tauri::State<'_, Agent>,
 ) -> Result<(), String> {
     let agent = agent.inner().clone();
@@ -1261,6 +1365,8 @@ pub async fn agent_send(
         mode,
         attachments: attachments.unwrap_or_default(),
         steer: steer.unwrap_or_default(),
+        message_id,
+        retry_message_id,
     };
     run(move || agent.send(&session_id, &prompt, opts)).await
 }

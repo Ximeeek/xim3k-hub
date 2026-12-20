@@ -1,5 +1,5 @@
 use super::{
-    adapter::{Adapter, Emit, Event, Turn},
+    adapter::{Adapter, Emit, Event, TokenUsage, Turn},
     *,
 };
 use reqwest::{Client, Url};
@@ -59,33 +59,117 @@ impl Connection {
     }
 }
 
-async fn response(request: reqwest::RequestBuilder) -> Result<Value, String> {
+enum ResponseError {
+    Permanent(String),
+    Transient(reqwest::StatusCode, Option<Duration>),
+}
+impl ResponseError {
+    fn message(self) -> String {
+        match self {
+            Self::Permanent(message) => message,
+            Self::Transient(status, _) => format!("API returned HTTP {}", status.as_u16()),
+        }
+    }
+}
+
+async fn read_response(request: reqwest::RequestBuilder) -> Result<Value, ResponseError> {
+    let bad = |message: &str| ResponseError::Permanent(message.into());
     let mut res = request
         .send()
         .await
-        .map_err(|_| "Could not reach API. Check the URL and connection.")?;
-    if !res.status().is_success() {
-        return Err(format!("API returned HTTP {}", res.status().as_u16()));
+        .map_err(|_| bad("Could not reach API. Check the URL and connection."))?;
+    let status = res.status();
+    if matches!(status.as_u16(), 502..=504) {
+        return Err(ResponseError::Transient(
+            status,
+            crate::io::retry_after(res.headers()),
+        ));
+    }
+    if !status.is_success() {
+        return Err(bad(&format!("API returned HTTP {}", status.as_u16())));
     }
     let mut bytes = vec![];
-    while let Some(chunk) = res.chunk().await.map_err(|_| "Incomplete API response")? {
+    while let Some(chunk) = res
+        .chunk()
+        .await
+        .map_err(|_| bad("Incomplete API response"))?
+    {
         if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
-            return Err("API response too large".into());
+            return Err(bad("API response too large"));
         }
         bytes.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&bytes).map_err(|_| "Expected a JSON response".into())
+    serde_json::from_slice(&bytes).map_err(|_| bad("Expected a JSON response"))
+}
+
+const CHAT_ATTEMPTS: u8 = 10;
+const CHAT_RETRY_BUDGET: Duration = Duration::from_secs(60);
+
+async fn chat_response(
+    request: reqwest::RequestBuilder,
+    emit: &Emit,
+    budget: Duration,
+    base: Duration,
+) -> Result<Value, (String, bool)> {
+    let deadline = tokio::time::Instant::now() + budget;
+    let mut last_transient = None;
+    for attempt in 1..=CHAT_ATTEMPTS {
+        let request = request
+            .try_clone()
+            .ok_or_else(|| ("Could not prepare chat request".into(), false))?;
+        let result = tokio::time::timeout_at(deadline, read_response(request)).await;
+        match result {
+            Ok(Ok(response)) => return Ok(response),
+            Ok(Err(ResponseError::Permanent(message))) => return Err((message, false)),
+            Ok(Err(ResponseError::Transient(status, retry_after))) => {
+                last_transient = Some(status);
+                if attempt == CHAT_ATTEMPTS {
+                    break;
+                }
+                let backoff = base
+                    .saturating_mul(2_u32.pow(u32::from(attempt - 1)))
+                    .min(Duration::from_secs(5));
+                let jitter = u64::from(Uuid::new_v4().as_bytes()[0]);
+                let delay =
+                    (backoff + Duration::from_millis(jitter)).max(retry_after.unwrap_or_default());
+                if delay >= deadline.saturating_duration_since(tokio::time::Instant::now()) {
+                    break;
+                }
+                emit(Event::Retrying {
+                    attempt: attempt + 1,
+                    total: CHAT_ATTEMPTS,
+                });
+                tokio::time::sleep(delay).await;
+            }
+            Err(_) => {
+                return Err((
+                    "The provider timed out. Check the connection and try again.".into(),
+                    false,
+                ))
+            }
+        }
+    }
+    Err((
+        format!(
+            "The provider is temporarily unavailable (HTTP {}). Retry when it is back online.",
+            last_transient
+                .unwrap_or(reqwest::StatusCode::SERVICE_UNAVAILABLE)
+                .as_u16()
+        ),
+        true,
+    ))
 }
 
 #[tauri::command]
 pub async fn agent_api_models(mut config: Connection) -> Result<Vec<String>, String> {
     config.validate()?;
-    let data = response(
+    let data = read_response(
         config
             .request(reqwest::Method::GET, "models")?
             .timeout(Duration::from_secs(15)),
     )
-    .await?;
+    .await
+    .map_err(ResponseError::message)?;
     let models: Vec<_> = data["data"]
         .as_array()
         .into_iter()
@@ -201,15 +285,41 @@ impl Adapter for Chat {
         let emit = self.emit.clone();
         self.task = Some(tauri::async_runtime::spawn(async move {
             let start = Instant::now();
-            let result = response(request).await.and_then(|v| {
-                v["choices"][0]["message"]["content"]
+            // This adapter sends a buffered text completion, with no tool definitions or
+            // streaming. Never replay a successful-but-incomplete body or a network timeout.
+            let result = chat_response(
+                request,
+                &emit,
+                CHAT_RETRY_BUDGET,
+                Duration::from_millis(250),
+            )
+            .await
+            .and_then(|v| {
+                let delta = v["choices"][0]["message"]["content"]
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .ok_or_else(|| "No text in API response".into())
+                    .ok_or_else(|| ("No text in API response".into(), false))?
+                    .to_owned();
+                let usage = &v["usage"];
+                let tokens = usage["prompt_tokens"]
+                    .as_u64()
+                    .zip(usage["completion_tokens"].as_u64())
+                    .map(|(input, output)| {
+                        let cached = usage["prompt_tokens_details"]["cached_tokens"]
+                            .as_u64()
+                            .unwrap_or(0)
+                            .min(input);
+                        TokenUsage {
+                            input_tokens: input - cached,
+                            output_tokens: output,
+                            cache_read_tokens: cached,
+                            ..TokenUsage::default()
+                        }
+                    });
+                Ok((delta, tokens))
             });
             match result {
-                Ok(delta) => {
+                Ok((delta, usage)) => {
                     emit(Event::Text {
                         message_id: Uuid::new_v4().to_string(),
                         delta,
@@ -217,18 +327,11 @@ impl Adapter for Chat {
                     emit(Event::Done {
                         duration_ms: start.elapsed().as_millis() as u64,
                         cost_usd: None,
-                        usage: None,
-                    });
-                    emit(Event::Status {
-                        status: Status::Idle,
+                        usage,
                     });
                 }
-                Err(message) => {
-                    emit(Event::Error { message });
-                    emit(Event::Status {
-                        status: Status::Error,
-                    });
-                }
+                Err((message, true)) => emit(Event::RetryExhausted { message }),
+                Err((message, false)) => emit(Event::Error { message }),
             }
         }));
         Ok(())
@@ -242,6 +345,104 @@ mod tests {
         io::{Read, Write},
         net::TcpListener,
     };
+
+    fn completion_fixture(
+        statuses: impl IntoIterator<Item = u16> + Send + 'static,
+    ) -> (reqwest::RequestBuilder, std::thread::JoinHandle<()>) {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", socket.local_addr().unwrap());
+        let request = Connection {
+            base,
+            key: "test-only".into(),
+            models: vec![],
+        }
+        .request(reqwest::Method::POST, "chat/completions")
+        .unwrap()
+        .json(&json!({"model": "fixture", "messages": [{"role": "user", "content": "hi"}]}));
+        let thread = std::thread::spawn(move || {
+            for status in statuses {
+                let (mut client, _) = socket.accept().unwrap();
+                client
+                    .set_read_timeout(Some(Duration::from_secs(3)))
+                    .unwrap();
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"}") {
+                    let mut buf = [0; 1024];
+                    let count = client.read(&mut buf).unwrap();
+                    assert!(count > 0);
+                    bytes.extend_from_slice(&buf[..count]);
+                }
+                let body = if status == 200 {
+                    r#"{"choices":[]}"#
+                } else {
+                    "{}"
+                };
+                write!(client, "HTTP/1.1 {status} Fixture\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            }
+        });
+        (request, thread)
+    }
+
+    #[test]
+    fn retries_only_transient_statuses_and_limits_attempts() {
+        for (statuses, retries, expected) in [
+            (vec![503, 200], 1, Ok(())),
+            (
+                vec![503; usize::from(CHAT_ATTEMPTS)],
+                CHAT_ATTEMPTS - 1,
+                Err(true),
+            ),
+            (vec![401], 0, Err(false)),
+        ] {
+            let (request, server) = completion_fixture(statuses);
+            let (tx, rx) = mpsc::channel();
+            let emit: Emit = Arc::new(move |event| {
+                let _ = tx.send(event);
+            });
+            let result = tauri::async_runtime::block_on(chat_response(
+                request,
+                &emit,
+                Duration::from_secs(10),
+                Duration::ZERO,
+            ));
+            assert_eq!(
+                result.map(|_| ()).map_err(|(_, retryable)| retryable),
+                expected
+            );
+            assert_eq!(
+                rx.try_iter()
+                    .filter(|event| matches!(event, Event::Retrying { .. }))
+                    .count(),
+                usize::from(retries)
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn abort_stops_the_retry_wait() {
+        let (request, server) = completion_fixture([503]);
+        let (tx, rx) = mpsc::channel();
+        let emit: Emit = Arc::new(move |event| {
+            let _ = tx.send(event);
+        });
+        let task = tauri::async_runtime::spawn(async move {
+            chat_response(
+                request,
+                &emit,
+                Duration::from_secs(20),
+                Duration::from_secs(5),
+            )
+            .await
+        });
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(3)),
+            Ok(Event::Retrying { attempt: 2, .. })
+        ));
+        task.abort();
+        assert!(tauri::async_runtime::block_on(task).is_err());
+        server.join().unwrap();
+    }
 
     #[test]
     fn discovers_and_calls_a_compatible_endpoint() {

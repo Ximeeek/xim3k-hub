@@ -2,7 +2,8 @@
 use super::{
     adapter::{self, Adapter, Image, Launch, Turn},
     cap, find, lock, mcp, now_ms, prepare, providers, save_attachments, Agent, AttachmentRef,
-    Effort, Mode, Role, SendOpts, Session, Status, DEFAULT_TITLE, MAX_PROMPT_CHARS,
+    Effort, Mode, Role, SendOpts, Session, Status, TurnConfiguration, DEFAULT_TITLE,
+    MAX_PROMPT_CHARS,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -70,6 +71,7 @@ pub(super) enum Work {
     Send { turn: PendingTurn },
     Interrupt,
     DropAdapter(u64),
+    ReleaseAdapter(u64, mpsc::SyncSender<()>),
     Close,
 }
 
@@ -145,8 +147,31 @@ impl Agent {
                     .as_deref()
                     .unwrap_or(&session.provider_instance_id)
             };
-            let provider_kind = &s.provider(provider)?.kind;
-            if s.updating_providers.contains(provider_kind) {
+            let account = s.provider(provider)?.clone();
+            let ordinal = s
+                .data
+                .providers
+                .iter()
+                .filter(|item| item.kind == account.kind)
+                .position(|item| item.id == account.id)
+                .unwrap_or(0)
+                + 1;
+            let label = account.label.trim();
+            let account_label = if label.is_empty()
+                || label.contains(['@', '/', '\\', ':'])
+                || (!label.contains(' ') && label.chars().count() > 24)
+            {
+                format!("Account {ordinal}")
+            } else {
+                label.to_owned()
+            };
+            if s.removing_providers.contains(&account.id) {
+                return Err(
+                    "This provider is disconnecting. Try the message again when it finishes."
+                        .into(),
+                );
+            }
+            if s.updating_providers.contains(&account.kind) {
                 return Err("Wait for the provider update to finish before sending.".into());
             }
             let switching = provider != session.provider_instance_id;
@@ -168,21 +193,39 @@ impl Agent {
             find(&s.data.projects, &session.project_id, |p| &p.id, "project")?;
 
             let was_running = session.status == Status::Running;
-            let mut message =
-                super::new_message(&Uuid::new_v4().to_string(), Role::User, prompt, None);
-            if !attachments.is_empty() {
-                message.attachments = Some(
-                    attachments
-                        .iter()
-                        .map(|a| AttachmentRef {
-                            name: a.name.clone(),
-                            kind: if a.image { "image" } else { "file" }.into(),
-                        })
-                        .collect(),
-                );
-            }
-            let message_id = message.id.clone();
-            s.push(sid, message);
+            let retry = opts.retry_message_id.is_some();
+            let mut retained_settings = None;
+            let message_id = if let Some(id) = opts.retry_message_id.as_deref() {
+                if was_running || switching || account.kind != "api" || !attachments.is_empty() {
+                    return Err("This response is no longer available to retry.".into());
+                }
+                let messages = s.transcript(sid);
+                let [.., user, failure] = messages.as_slice() else {
+                    return Err("This response is no longer available to retry.".into());
+                };
+                if user.id != id
+                    || user.role != Role::User
+                    || user.text != prompt
+                    || !failure.retryable
+                {
+                    return Err("This response is no longer available to retry.".into());
+                }
+                retained_settings.clone_from(&user.turn_settings);
+                messages.pop();
+                s.touch(sid);
+                id.to_owned()
+            } else {
+                let id = opts
+                    .message_id
+                    .as_deref()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    .unwrap_or_else(Uuid::new_v4)
+                    .to_string();
+                if s.transcript(sid).iter().any(|message| message.id == id) {
+                    return Err("This message has already been submitted.".into());
+                }
+                id
+            };
 
             let has_worker = s.workers.contains_key(sid);
             let Some(session) = s.data.sessions.iter_mut().find(|x| x.id == sid) else {
@@ -191,7 +234,10 @@ impl Agent {
             if session.title == DEFAULT_TITLE && !prompt.trim().is_empty() {
                 session.title = cap(prompt.trim(), 60);
             }
-            if !session.orchestrator {
+            if let Some(config) = retained_settings {
+                session.model = config.model;
+                session.effort = config.effort;
+            } else if !session.orchestrator {
                 if let Some(model) = model {
                     session.model = model;
                 }
@@ -211,6 +257,30 @@ impl Agent {
                 file_paths,
             };
 
+            if !retry {
+                let mut message = super::new_message(&turn.message_id, Role::User, prompt, None);
+                message.turn_settings = Some(TurnConfiguration {
+                    provider_id: account.id,
+                    provider_kind: account.kind,
+                    account_label,
+                    model: turn.model.clone(),
+                    effort: turn.effort,
+                });
+                if !attachments.is_empty() {
+                    message.attachments = Some(
+                        attachments
+                            .iter()
+                            .map(|a| AttachmentRef {
+                                name: a.name.clone(),
+                                kind: if a.image { "image" } else { "file" }.into(),
+                            })
+                            .collect(),
+                    );
+                }
+                s.push(sid, message);
+            }
+
+            let session = s.data.sessions.iter_mut().find(|x| x.id == sid).unwrap();
             if was_running {
                 if opts.steer {
                     session.pending.push_front(turn);
@@ -419,6 +489,20 @@ impl Agent {
                             settings
                         })
                     });
+                    if settings.is_some() {
+                        agent.with(|s| {
+                            if let Some(config) = s
+                                .transcript(sid)
+                                .iter_mut()
+                                .find(|message| message.id == turn.message_id)
+                                .and_then(|message| message.turn_settings.as_mut())
+                            {
+                                config.model.clone_from(&turn.model);
+                                config.effort = turn.effort;
+                                s.touch(sid);
+                            }
+                        });
+                    }
                     if settings != launched_settings {
                         agent.with(|s| s.adapter_ids.remove(sid));
                         live = None;
@@ -528,6 +612,12 @@ impl Agent {
                     if live.as_ref().is_some_and(|(cur, _)| *cur == id) {
                         live = None;
                     }
+                }
+                Work::ReleaseAdapter(id, done) => {
+                    if live.as_ref().is_some_and(|(current, _)| *current == id) {
+                        live = None;
+                    }
+                    let _ = done.send(());
                 }
                 Work::Close => {
                     live = None;
@@ -647,6 +737,21 @@ impl Agent {
             return;
         }
         match ev {
+            adapter::Event::Retrying { attempt, total } => {
+                self.emit(
+                    sid,
+                    json!({"kind": "retrying", "attempt": attempt, "total": total}),
+                );
+                return;
+            }
+            adapter::Event::RetryExhausted { message } => {
+                self.apply_event_value(
+                    sid,
+                    Some(adapter_id),
+                    json!({"kind": "error", "message": message, "retryable": true}),
+                );
+                return;
+            }
             adapter::Event::Usage(limits) => {
                 if let Some(provider) = self.provider_of(sid) {
                     lock(&self.0.usage).set_limits(&provider, limits, now_ms());
@@ -780,7 +885,12 @@ impl Agent {
             let kind = event["kind"].as_str();
             let provider = if matches!(kind, Some("done" | "error")) {
                 let provider = &s.session(sid).ok()?.provider_instance_id;
-                lock(&self.0.usage).finish(sid, provider, &event);
+                let mut usage = lock(&self.0.usage);
+                if event["retryable"] == true {
+                    usage.discard(sid);
+                } else {
+                    usage.finish(sid, provider, &event);
+                }
                 Some(provider.clone())
             } else {
                 None

@@ -901,6 +901,43 @@ describe("librechatBridge", () => {
     });
   });
 
+  it("streams the first response after a failed provider turn and rejects a duplicate send", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+    const send = async (endpoint: string, messageId: string) => f.reqJson("/api/agents/chat/" + endpoint, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId: "sess-older", messageId, text: "hi" }),
+    });
+    const first = await send("prov-claude", "first-hi");
+    f.emit({ sessionId: "sess-older", event: { kind: "error", message: "Claude unavailable" } });
+    const closed = parseSseFrames(await (await f.req(`/api/agents/chat/stream/${first.data.streamId}`)).text());
+    expect(closed.at(-1)).toMatchObject({ terminalStatus: "error", requestMessage: { messageId: "first-hi" } });
+
+    const next = await send("prov-codex", "second-hi");
+    expect(next.status).toBe(200);
+    const status = await f.reqJson("/api/agents/chat/status/sess-older");
+    expect(status.data.active).toBe(true);
+    const response = await f.req(`/api/agents/chat/stream/${next.data.streamId}`);
+    const reader = response.body!.getReader();
+    const read = async () => parseSseFrames(new TextDecoder().decode((await reader.read()).value))[0];
+    expect(await read()).toMatchObject({ created: true, message: { messageId: "second-hi" } });
+    f.emit({ sessionId: "sess-older", event: { kind: "text", messageId: "reply", delta: "OpenAI response" } });
+    expect(await read()).toMatchObject({ event: "on_run_step" });
+    f.emit({ sessionId: "sess-older", event: { kind: "done", durationMs: 1, costUsd: null } });
+    const rest = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      rest.push(...parseSseFrames(new TextDecoder().decode(value)));
+    }
+    expect(rest.at(-1)).toMatchObject({
+      terminalStatus: "complete", requestMessage: { messageId: "second-hi", xim3kChanges: expect.arrayContaining(["Claude → OpenAI"]) },
+      responseMessage: { text: "OpenAI response" },
+    });
+    expect((await send("prov-codex", "second-hi")).status).toBe(409);
+    expect(f.call.mock.calls.filter(([command]) => command === "agent_send")).toHaveLength(2);
+  });
+
   it("displays existing model=null sessions as first model while sending backend default", async () => {
     const f = createTestFixture({
       projects: [

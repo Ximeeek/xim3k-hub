@@ -9,10 +9,12 @@ import type {
   Effort,
   ModelsState,
   ProviderKind,
+  TurnConfiguration,
 } from "./agentModel";
 import {
   ATTACH_LIMITS,
   checkAttachments,
+  configurationChanges,
   delegateTask,
   descendantIds,
   findSession,
@@ -112,6 +114,9 @@ type ActiveStream = {
   startIndex: number;
   endpoint: string;
   model: string;
+  providerId: string;
+  retryStatus?: string;
+  onRetryStatus?: Xim3kActions["retryStatus"];
   active: boolean;
   aborted: boolean;
   terminalStatus?: "complete" | "error" | "aborted";
@@ -514,12 +519,17 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
 
     const out: Record<string, unknown>[] = [];
     let parentId = NO_PARENT;
+    let previousTurn: TurnConfiguration | undefined;
+    let turn: TurnConfiguration | undefined;
+    let turnEndpoint = endpoint;
+    let turnModel = displayModel;
     let pendingAssistantParts: Record<string, unknown>[] = [];
     let pendingTexts: string[] = [];
     let pendingMessageId = "";
     let pendingCreatedAt = BOOT_ISO;
     let pendingUpdatedAt = BOOT_ISO;
     let pendingError = false;
+    let pendingRetryable = false;
     let pendingHasSubagent = false;
 
     const flushAssistant = () => {
@@ -529,9 +539,10 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         conversationId: sessionId,
         parentMessageId: parentId,
         isCreatedByUser: false,
-        sender: provider?.label || providerName(provider?.kind ?? "claude"),
-        endpoint: pendingHasSubagent ? "agents" : endpoint,
-        model: displayModel,
+        sender: turn?.accountLabel ?? (provider?.label || providerName(provider?.kind ?? "claude")),
+        endpoint: pendingHasSubagent ? "agents" : turnEndpoint,
+        model: turnModel,
+        ...(pendingRetryable && { xim3kRetryable: true }),
         text: pendingTexts.join("\n\n"),
         content: pendingAssistantParts,
         unfinished: false,
@@ -545,6 +556,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       pendingTexts = [];
       pendingMessageId = "";
       pendingError = false;
+      pendingRetryable = false;
       pendingHasSubagent = false;
     };
 
@@ -552,14 +564,22 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       const ts = toIso(m.createdAt);
       if (m.role === "user") {
         flushAssistant();
+        turn = m.turnSettings;
+        const changes = configurationChanges(previousTurn, turn);
+        previousTurn = turn;
+        turnEndpoint = turn ? idToEndpoint.get(turn.providerId) ?? kindToEndpoint(turn.providerKind) : endpoint;
+        turnModel = turn
+          ? buildModelMapping(snap.models[turn.providerId]).toDisplay(turn.model)
+          : displayModel;
         const userMsg: Record<string, unknown> = {
           messageId: m.id,
           conversationId: sessionId,
           parentMessageId: parentId,
           isCreatedByUser: true,
           sender: "User",
-          endpoint,
-          model: displayModel,
+          endpoint: turnEndpoint,
+          model: turnModel,
+          ...(changes.length > 0 && { xim3kChanges: changes }),
           text: m.text,
           content: [{ type: "text", text: m.text }],
           ...(m.attachments?.length && {
@@ -587,6 +607,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       if (m.role === "assistant") {
         if (m.error) {
           pendingError = true;
+          pendingRetryable ||= Boolean(m.retryable);
           pendingAssistantParts.push({ type: "error", error: m.text });
         } else {
           pendingAssistantParts.push({ type: "text", text: m.text });
@@ -793,6 +814,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
 
   const closeStream = (stream: ActiveStream) => {
     stream.active = false;
+    if (stream.retryStatus) stream.onRetryStatus?.(stream.sessionId);
+    stream.retryStatus = undefined;
     stream.unsub?.();
     stream.unsub = undefined;
     for (const listener of stream.listeners) listener(null);
@@ -828,6 +851,12 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     const session = findSession(snap.state, stream.sessionId);
     const transcript = snap.transcripts[stream.sessionId];
     if (!transcript) return;
+    const retry = transcript.retry;
+    const retryStatus = retry && `Provider unavailable. Retrying (attempt ${retry.attempt} of ${retry.total})…`;
+    if (stream.retryStatus !== retryStatus) {
+      stream.retryStatus = retryStatus;
+      stream.onRetryStatus?.(stream.sessionId, retryStatus);
+    }
 
     const allSessions = snap.state.projects.flatMap((p) => p.sessions);
     const sessionById = new Map(allSessions.map((s) => [s.id, s]));
@@ -1055,8 +1084,9 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     stream.terminalStatus = terminalStatus;
 
     const allTMessages = convertTranscriptMessages(stream.sessionId, transcript.messages);
+    const userIndex = allTMessages.findIndex(message => message.messageId === msgs.find(m => m.role === "user")?.id);
     const requestMessage =
-      [...allTMessages].reverse().find((m) => m.isCreatedByUser === true) ?? {
+      allTMessages[userIndex] ?? {
         messageId: stream.userMessageId,
         conversationId: stream.conversationId,
         parentMessageId: stream.parentMessageId,
@@ -1067,7 +1097,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         updatedAt: new Date(stream.generationCreatedAt).toISOString(),
       };
     const responseMessage =
-      [...allTMessages].reverse().find((m) => m.isCreatedByUser === false) ?? {
+      (userIndex >= 0 ? allTMessages[userIndex + 1] : undefined) ?? {
         messageId: stream.responseMessageId,
         conversationId: stream.conversationId,
         parentMessageId: String(requestMessage.messageId),
@@ -1110,7 +1140,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     closeStream(stream);
   };
 
-  const handleChatStart = async (endpointParam: string, request: Request) => {
+  const handleChatStart = async (endpointParam: string, request: Request, actions?: Xim3kActions) => {
     const body = await readJsonBody(request);
     if (!body) return apiError("Invalid JSON request body.", 400);
 
@@ -1187,12 +1217,20 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     }
 
     const currentSnap = store.getSnapshot();
-    const startIndex = currentSnap.transcripts[session.id]?.messages.length ?? 0;
+    const history = currentSnap.transcripts[session.id]?.messages ?? [];
+    const intendedRetry = body.isRegenerate === true && !body.isEdited;
+    const retryingUser = intendedRetry && history.at(-1)?.retryable ? history.at(-2) : undefined;
+    if (intendedRetry && (!retryingUser || retryingUser.role !== "user" ||
+        retryingUser.text !== rawText || retryingUser.turnSettings?.providerId !== provider.id || attachments.length)) {
+      return apiError("This response cannot be retried in place. Send a new message with the selected provider.", 409);
+    }
+    const startIndex = retryingUser ? history.length - 2 : history.length;
     // LibreChat keys its active generation and Stop control by conversation ID.
     const streamId = session.id;
-    const generationCreatedAt = Date.now();
-    const userMessageId =
-      typeof body.messageId === "string" && body.messageId ? body.messageId : crypto.randomUUID();
+    const prior = latestStreamByConvo.get(session.id);
+    const generationCreatedAt = Math.max(Date.now(), (prior?.generationCreatedAt ?? 0) + 1);
+    const userMessageId = retryingUser?.id ??
+      (typeof body.messageId === "string" && body.messageId ? body.messageId : crypto.randomUUID());
     const responseMessageId =
       typeof body.responseMessageId === "string" && body.responseMessageId
         ? body.responseMessageId
@@ -1230,10 +1268,24 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       rawEffort && rawEffort.toLowerCase() !== "none" ? rawEffort : undefined;
     const modeToSend = body.mode === "plan" ? ("plan" as const) : undefined;
 
-    const prior = latestStreamByConvo.get(session.id);
-    if (prior?.active || session.status === "running") {
+    if (prior?.active || findSession(store.getSnapshot().state, session.id)?.status === "running") {
       return apiError("This conversation already has a running response.", 409);
     }
+    if (!retryingUser && history.some(message => message.id === userMessageId)) {
+      return apiError("This message has already been submitted.", 409);
+    }
+    const ordinal = currentSnap.state.providers.filter(item => item.kind === provider.kind)
+      .findIndex(item => item.id === provider.id) + 1;
+    const label = provider.label.trim();
+    const accountLabel = !label || /[@/:\\]/.test(label) || (!label.includes(" ") && label.length > 24)
+      ? `Account ${ordinal}` : label;
+    const turnSettings: TurnConfiguration = retryingUser?.turnSettings ?? {
+      providerId: provider.id, providerKind: provider.kind, accountLabel,
+      model: resolvedBackendModel,
+      effort: effortToSend ?? (switchingProvider ? null : session.effort ?? null),
+    };
+    const previous = history.slice(0, startIndex).reverse().find(item => item.role === "user");
+    const changes = configurationChanges(previous?.turnSettings, turnSettings);
     if (prior) streamsById.delete(prior.streamId);
 
     const stream: ActiveStream = {
@@ -1247,6 +1299,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       startIndex,
       endpoint: resolvedEndpoint,
       model: displayModel,
+      providerId: provider.id,
+      onRetryStatus: actions?.retryStatus,
       active: true,
       aborted: false,
       frames: [],
@@ -1273,6 +1327,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       content: [{ type: "text", text: rawText }],
       createdAt: new Date(generationCreatedAt).toISOString(),
       updatedAt: new Date(generationCreatedAt).toISOString(),
+      ...(changes.length > 0 && { xim3kChanges: changes }),
     };
 
     pushFrame(stream, {
@@ -1289,6 +1344,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     for (const id of consumedIds) stagedFiles.delete(id);
 
     void store.send(session.id, rawText, {
+      messageId: userMessageId, turnSettings,
+      ...(retryingUser && { retryMessageId: retryingUser.id }),
       ...(switchingProvider && { providerId: provider.id }),
       ...(modelToSend !== undefined && { model: modelToSend }),
       ...(effortToSend !== undefined && { effort: effortToSend }),
@@ -1498,6 +1555,21 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       const parsed = normalizeApiPath(request.url);
       if (!parsed) return apiError("Not found.", 404);
       const { path, url } = parsed;
+      if (path === "/api/xim3k/retry-status" && method === "GET") {
+        const stream = latestStreamByConvo.get(actions?.sessionId ?? "");
+        return json(stream?.retryStatus ?? null);
+      }
+      if (path === "/api/xim3k/retry-cancel" && method === "POST") {
+        const stream = latestStreamByConvo.get(actions?.sessionId ?? "");
+        const body = await readJsonBody(request);
+        const { endpointToProvider } = buildProviderEndpointMap(store.getSnapshot().state.providers);
+        const provider = typeof body?.endpoint === "string" && endpointToProvider.get(body.endpoint);
+        if (stream?.active && stream.retryStatus && provider && provider.id !== stream.providerId) {
+          stream.aborted = true;
+          await store.interrupt(stream.sessionId);
+        }
+        return json({ ok: true });
+      }
       if (path.startsWith("/api/xim3k/")) return xim3k(path.slice("/api/xim3k/".length), request, actions);
 
       if (path === "/health") {
@@ -1831,7 +1903,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       const chatEndpointMatch = /^\/api\/agents\/chat\/([^/]+)$/.exec(path);
       if (chatEndpointMatch) {
         if (method !== "POST") return apiError("Method not allowed.", 405);
-        return handleChatStart(decodeURIComponent(chatEndpointMatch[1]), request);
+        return handleChatStart(decodeURIComponent(chatEndpointMatch[1]), request, actions);
       }
 
       // ---- Nested subagents (must precede /api/convos/:id) ----

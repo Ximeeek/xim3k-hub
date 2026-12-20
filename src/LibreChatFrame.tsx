@@ -169,6 +169,9 @@ export function LibreChatFrame({ store, bridge, onBack }: {
         },
         openGraph: setGraphProject,
         back: () => back.current(),
+        retryStatus: (sessionId, message) => {
+          if (!closed) frame.current?.contentWindow?.postMessage({ type: "xim3k-retry-status", sessionId, message }, window.location.origin);
+        },
         modelsReady: (history) => {
           if (!closed) frame.current?.contentWindow?.postMessage({ type: "xim3k-models-ready", history }, window.location.origin);
         },

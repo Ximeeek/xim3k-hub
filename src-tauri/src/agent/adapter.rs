@@ -96,6 +96,13 @@ pub enum Event {
     Error {
         message: String,
     },
+    Retrying {
+        attempt: u8,
+        total: u8,
+    },
+    RetryExhausted {
+        message: String,
+    },
     /// The provider process died; the orchestrator drops the adapter so the next send reopens it.
     Exited,
 }

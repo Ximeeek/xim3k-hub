@@ -110,6 +110,30 @@ export interface AgentTool {
   state: "started" | "done" | "error";
   output: string | null;
 }
+export interface TurnConfiguration {
+  providerId: string;
+  providerKind: string;
+  accountLabel: string;
+  model: string | null;
+  effort: Effort | null;
+}
+
+export function configurationChanges(before?: TurnConfiguration, after?: TurnConfiguration): string[] {
+  if (!before || !after) return [];
+  const name = (kind: string) => kind === "codex" ? "OpenAI" : kind === "api" ? "OpenAI-compatible API" : providerName(kind);
+  const label = (value: string | null) => value ? value[0].toUpperCase() + value.slice(1) : "Default";
+  const changes = [];
+  if (before.providerKind !== after.providerKind) {
+    changes.push(name(before.providerKind) + " → " + name(after.providerKind));
+  } else if (before.providerId !== after.providerId) {
+    const next = before.accountLabel === after.accountLabel ? after.accountLabel + " (other profile)" : after.accountLabel;
+    changes.push(before.accountLabel + " → " + next);
+  }
+  if (before.model !== after.model) changes.push("Model: " + (before.model ?? "Default") + " → " + (after.model ?? "Default"));
+  if (before.effort !== after.effort) changes.push("Thinking: " + label(before.effort) + " → " + label(after.effort));
+  return changes;
+}
+
 export interface AgentMessage {
   id: string;
   role: "user" | "assistant" | "tool";
@@ -118,7 +142,9 @@ export interface AgentMessage {
   createdAt: Stamp;
   /** Names only; the bytes are never kept after sending. */
   attachments?: { name: string; kind: string }[];
-  /** Client-only: an inline error row produced by an `error` event. */
+  turnSettings?: TurnConfiguration;
+  retryable?: boolean;
+  /** An inline error row produced by an `error` event. */
   error?: boolean;
   /** Set on a delegation row: the sub-agent session that does the work. */
   childSessionId?: string;
@@ -130,7 +156,8 @@ export type AgentEvent =
   | { kind: "thinking"; messageId: string; delta: string }
   | { kind: "tool"; toolUseId: string; name: string; input: unknown; state: AgentTool["state"]; output: string | null; childSessionId?: string }
   | { kind: "done"; durationMs: number; costUsd: number | null }
-  | { kind: "error"; message: string }
+  | { kind: "error"; message: string; retryable?: boolean }
+  | { kind: "retrying"; attempt: number; total: number }
   | { kind: "tokens"; usage: Omit<UsageTotals, "runs"> }
   | { kind: "usage" }
   | { kind: "exited" };
@@ -138,6 +165,7 @@ export interface AgentEnvelope { sessionId: string; event: AgentEvent }
 export interface Transcript {
   messages: AgentMessage[];
   status: AgentStatus;
+  retry?: { attempt: number; total: number };
   lastRun: { durationMs: number; costUsd: number | null } | null;
 }
 export const EMPTY_STATE: AgentState = { projects: [], providers: [] };
@@ -168,6 +196,7 @@ const replaceAt = (messages: AgentMessage[], index: number, next: AgentMessage) 
 export function applyAgentEvent(transcript: Transcript, event: AgentEvent, now = Date.now()): Transcript {
   const { messages } = transcript;
   switch (event.kind) {
+    case "retrying": return { ...transcript, retry: { attempt: event.attempt, total: event.total } };
     case "status": return { ...transcript, status: event.status };
     case "session":
     case "thinking":
@@ -176,7 +205,7 @@ export function applyAgentEvent(transcript: Transcript, event: AgentEvent, now =
     case "exited": return transcript;
     case "text": {
       const index = lastIndex(messages, (m) => m.id === event.messageId && m.role === "assistant");
-      return { ...transcript, messages: index < 0
+      return { ...transcript, retry: undefined, messages: index < 0
         ? [...messages, { id: event.messageId, role: "assistant", text: event.delta, createdAt: now }]
         : replaceAt(messages, index, { ...messages[index], text: messages[index].text + event.delta }) };
     }
@@ -189,14 +218,14 @@ export function applyAgentEvent(transcript: Transcript, event: AgentEvent, now =
         ? [...messages, { id: `tool:${event.toolUseId}`, role: "tool", text: "", tool, createdAt: now, ...child }]
         : replaceAt(messages, index, { ...messages[index], ...child, tool }) };
     }
-    case "done": return { ...transcript, status: "idle", lastRun: { durationMs: event.durationMs, costUsd: event.costUsd } };
-    case "error": return { ...transcript, status: "error", messages: [...messages,
-      { id: `error:${messages.length}:${now}`, role: "assistant", text: event.message, createdAt: now, error: true }] };
+    case "done": return { ...transcript, status: "idle", retry: undefined, lastRun: { durationMs: event.durationMs, costUsd: event.costUsd } };
+    case "error": return { ...transcript, status: "error", retry: undefined, messages: [...messages,
+      { id: `error:${messages.length}:${now}`, role: "assistant", text: event.message, createdAt: now, error: true, retryable: event.retryable }] };
   }
 }
-export function addUserMessage(transcript: Transcript, text: string, now = Date.now(), attachments?: AgentMessage["attachments"]): Transcript {
+export function addUserMessage(transcript: Transcript, text: string, now = Date.now(), attachments?: AgentMessage["attachments"], metadata?: Pick<AgentMessage, "id" | "turnSettings">): Transcript {
   return { ...transcript, status: "running", lastRun: null,
-    messages: [...transcript.messages, { id: `user:${transcript.messages.length}:${now}`, role: "user", text, createdAt: now,
+    messages: [...transcript.messages, { id: `user:${transcript.messages.length}:${now}`, role: "user", text, createdAt: now, ...metadata,
       ...(attachments?.length && { attachments }) }] };
 }
 

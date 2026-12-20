@@ -4,7 +4,7 @@ import { ProjectActivityStore } from "./projectActivity";
 import { EMPTY_MODELS, EMPTY_STATE, addUserMessage, applyAgentEvent, attachmentKind, descendantIds, emptyTranscript, findSession, newIds, projectOf, sessionSettings, setProviderSubAgent,
   setSessionSettings, setSessionStatus, toAgentState, toGitDiff, toGitStatus, toModelsState, toProviderKinds } from "./agentModel";
 import type { AgentEnvelope, AgentMessage, AgentMode, AgentProvider, AgentSession, AgentState, AttachmentPayload, Effort, GitDiff, GitState,
-  ModelsState, ProviderKind, ProviderKindInfo, ProviderSignIn, ProviderStatus, ProviderUpdate, ProviderUsage, Transcript } from "./agentModel";
+  ModelsState, ProviderKind, ProviderKindInfo, ProviderSignIn, ProviderStatus, ProviderUpdate, ProviderUsage, Transcript, TurnConfiguration } from "./agentModel";
 
 import type { ProjectSettings, VaultScan } from "./agentModel";
 
@@ -29,7 +29,7 @@ export type AgentSnapshot = {
   /** By provider instance id; filled by `refreshUsage` and the `agent-usage` event. */
   usage: Readonly<Record<string, ProviderUsage>>;
 };
-export interface SendOptions { providerId?: string; model?: string | null; effort?: Effort | null; mode?: AgentMode; attachments?: AttachmentPayload[] }
+export interface SendOptions { providerId?: string; model?: string | null; effort?: Effort | null; mode?: AgentMode; attachments?: AttachmentPayload[]; messageId?: string; turnSettings?: TurnConfiguration; retryMessageId?: string }
 
 /** App-owned so sessions keep updating their status dots while another page is open.
  * Checkpoint commands propagate errors to their dialog.
@@ -52,10 +52,6 @@ export class AgentStore {
   private publish(patch: Partial<AgentSnapshot>) {
     this.snapshot = { ...this.snapshot, ...patch };
     for (const listener of this.listeners) listener();
-  }
-  private setTranscript(sessionId: string, update: (current: Transcript) => Transcript) {
-    const current = this.snapshot.transcripts[sessionId] ?? emptyTranscript();
-    this.publish({ transcripts: { ...this.snapshot.transcripts, [sessionId]: update(current) } });
   }
   private fail(failure: unknown) { this.publish({ error: errorText(failure), loading: false }); }
 
@@ -88,11 +84,11 @@ export class AgentStore {
       });
     } catch (failure) { this.fail(failure); }
   };
-  handleEvent = (envelope: AgentEnvelope) => {
+  handleEvent = (envelope: AgentEnvelope, previousState = this.snapshot.state) => {
     this.projectActivity.receive(envelope);
     const { sessionId, event } = envelope;
     const status = event.kind === "status" ? event.status : event.kind === "done" ? "idle" : event.kind === "error" ? "error" : null;
-    let state = status ? setSessionStatus(this.snapshot.state, sessionId, status) : this.snapshot.state;
+    let state = status ? setSessionStatus(previousState, sessionId, status) : previousState;
     if (event.kind === "session" && event.model) state = setSessionSettings(state, sessionId, { model: event.model });
     // A session that was never opened has no transcript; get_session supplies it later.
     const open = this.snapshot.transcripts[sessionId];
@@ -151,15 +147,17 @@ export class AgentStore {
   }
 
   open = async (sessionId: string) => {
+    const before = this.snapshot.transcripts[sessionId];
     try {
       const { session, messages } = await this.transport.call<{ session: AgentSession; messages: AgentMessage[] }>("agent_get_session", { id: sessionId });
+      if (before !== this.snapshot.transcripts[sessionId]) return;
       this.publish({ state: setSessionSettings(setSessionStatus(this.snapshot.state, sessionId, session.status), sessionId, sessionSettings(session)),
         transcripts: { ...this.snapshot.transcripts, [sessionId]: { messages, status: session.status, lastRun: null } } });
     } catch (failure) { this.fail(failure); }
   };
-  send = async (sessionId: string, prompt: string, { providerId, model, effort, mode, attachments }: SendOptions = {}) => {
+  send = async (sessionId: string, prompt: string, { providerId, model, effort, mode, attachments, messageId, turnSettings, retryMessageId }: SendOptions = {}) => {
     const names = attachments?.map((a) => ({ name: a.name, kind: attachmentKind(a.mime) }));
-    this.setTranscript(sessionId, (t) => addUserMessage(t, prompt, Date.now(), names));
+    const transcript = this.snapshot.transcripts[sessionId] ?? emptyTranscript();
     // Optimistic: the backend persists the same values with the turn and a `session` event corrects the model.
     const previous = findSession(this.snapshot.state, sessionId);
     const switching = !!providerId && providerId !== previous?.providerInstanceId;
@@ -169,12 +167,18 @@ export class AgentStore {
       ...(effort !== undefined && { effort }),
       ...(mode && { mode }),
     });
-    this.publish({ state: setSessionStatus(settings, sessionId, "running") });
-    try { await this.transport.call("agent_send", { sessionId, prompt, model: model === null ? "" : model, effort: effort ?? undefined, mode, attachments, ...(providerId && { providerId }) }); }
+    const next = retryMessageId
+      ? { ...transcript, status: "running" as const, retry: undefined, messages: transcript.messages.slice(0, -1) }
+      : addUserMessage(transcript, prompt, Date.now(), names, messageId ? { id: messageId, turnSettings } : undefined);
+    this.publish({
+      state: setSessionStatus(settings, sessionId, "running"),
+      transcripts: { ...this.snapshot.transcripts, [sessionId]: next },
+    });
+    try { await this.transport.call("agent_send", { sessionId, prompt, model: model === null ? "" : model, effort: effort ?? undefined, mode, attachments, messageId, retryMessageId, ...(providerId && { providerId }) }); }
     catch (failure) {
-      if (switching && previous) this.publish({ state: setSessionSettings(this.snapshot.state, sessionId,
-        { ...sessionSettings(previous), providerInstanceId: previous.providerInstanceId }) });
-      this.handleEvent({ sessionId, event: { kind: "error", message: errorText(failure) } });
+      const state = switching && previous ? setSessionSettings(this.snapshot.state, sessionId,
+        { ...sessionSettings(previous), providerInstanceId: previous.providerInstanceId }) : this.snapshot.state;
+      this.handleEvent({ sessionId, event: { kind: "error", message: errorText(failure) } }, state);
     }
   };
   projectSettings = (projectId: string) => this.transport.call<ProjectSettings>("agent_project_settings", { projectId });

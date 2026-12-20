@@ -121,6 +121,7 @@ export function reduceActivity(activity: Activity = EMPTY, event: AgentEvent, ti
     case "session":
     case "usage":
     case "tokens":
+    case "retrying":
       return activity;
   }
 

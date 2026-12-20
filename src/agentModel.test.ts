@@ -1,3 +1,4 @@
+import { configurationChanges, type TurnConfiguration } from "./agentModel";
 import { describe, expect, it, vi } from "vitest";
 import { ATTACH_LIMITS, addUserMessage, applyAgentEvent, checkAttachments, currentChoice, delegateTask, descendantIds, emptyTranscript, filterProjects, groupProviders, lastTextLine,
   loadAgentUi, loadLastSettings, modelChoices, parseAgentUi, parseBlocks, parseDiff, parseInline, parseMarkdown, projectStatus, reconcileEffort, relativeTime, runningChildren,
@@ -205,4 +206,17 @@ describe("agent sub-agents and provider kinds", () => {
     expect(next.providers[0].allowSubAgent).toBe(true);
     expect(state.providers[0].allowSubAgent).toBe(false);
   });
+});
+
+it("combines account, model, and effort changes from adjacent submitted turns", () => {
+  const prior: TurnConfiguration = {
+    providerKind: "codex", providerId: "work", accountLabel: "Work account", model: "gpt-5", effort: "low",
+  };
+  const next = { ...prior, providerId: "personal", accountLabel: "Personal account", model: "gpt-5-mini", effort: "high" };
+  expect(configurationChanges(prior, next)).toEqual([
+    "Work account → Personal account", "Model: gpt-5 → gpt-5-mini", "Thinking: Low → High",
+  ]);
+  expect(configurationChanges(prior, prior)).toEqual([]);
+  expect(configurationChanges(undefined, prior)).toEqual([]);
+  expect(configurationChanges(prior, undefined)).toEqual([]);
 });
