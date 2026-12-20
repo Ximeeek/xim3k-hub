@@ -374,6 +374,12 @@ describe("librechatBridge", () => {
     });
     expect(config.data.interface.defaultModel).toBeUndefined();
 
+    const speech = await f.reqJson("/api/files/speech/config/get");
+    expect(speech.status).toBe(200);
+    expect(speech.data).toEqual({ engineTTS: "browser", ttsExternal: false, speechToText: false, sttExternal: false });
+    expect((await f.req("/api/files/speech/stt", { method: "POST" })).status).toBe(501);
+    expect((await f.req("/api/files/speech/tts", { method: "POST" })).status).toBe(501);
+
     const endpoints = await f.reqJson("/api/endpoints");
     expect(endpoints.status).toBe(200);
     expect(Object.keys(endpoints.data)).toEqual(["Work", "Work (2)"]);

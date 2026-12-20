@@ -1583,6 +1583,11 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           : apiError("Method not allowed.", 405, { allow: "GET" });
       }
 
+      if (path === "/api/files/speech/config/get") {
+        if (method !== "GET") return apiError("Method not allowed.", 405);
+        return json({ engineTTS: "browser", ttsExternal: false, speechToText: false, sttExternal: false });
+      }
+
       const unsupported = isUnsupportedFeaturePath(path);
       if (unsupported) {
         return apiError(`${unsupported} is not supported in the local desktop workspace.`, 501);
