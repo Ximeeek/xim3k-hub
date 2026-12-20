@@ -41,7 +41,8 @@ the maintainers privately through the project on GitHub.
 
 The application currently targets Windows. You will need:
 
-- Node.js 22 or newer (CI currently uses Node.js 24).
+- Node.js 24 recommended to match CI. On Node 22 use at least 22.12.
+- Git on PATH and network access for the first LibreChat build.
 - Rust stable and the Tauri 2 prerequisites.
 - Visual Studio C++ Build Tools and WebView2 on Windows.
 
@@ -73,6 +74,7 @@ cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D w
 npm run desktop:build -- --config src-tauri/tauri.ci.conf.json
 ```
 
+Default Windows bundles go to `src-tauri/target/x86_64-pc-windows-msvc/release/bundle`.
 The desktop build command runs the project's publication checks as well as the
 CI-configured Tauri build. A direct `cargo build` or `tauri build` does not
 replace that check. CI runs on Windows with Node.js 24 and also runs `npm ci`
@@ -92,7 +94,7 @@ MCP source revisions and uses a separate data directory:
 node scripts/desktop-smoke.mjs src-tauri/target/x86_64-pc-windows-msvc/release/xim3k-hub.exe --install
 ```
 
-This test performs MCP discovery; it does not run the sources' research tools or
+Results go to `artifacts/desktop-smoke.json`. This test performs MCP discovery; it does not run the sources' research tools or
 change external accounts. Do not include credentials or private user data in
 test fixtures.
 
@@ -114,6 +116,7 @@ client settings when changing connection behavior.
 Open a pull request against `main`. Explain the user-visible problem and the
 resulting behavior, link any related issue, and include:
 
+- Docs affected: README / canonical guide / N/A
 - A concise description of the change and its scope.
 - Relevant test commands and their results; call out checks you could not run.
 - Screenshots for meaningful visual changes.
@@ -131,5 +134,4 @@ Application releases and signed update artifacts are maintainer-operated. Do not
 add, request, or copy signing keys or release credentials into the repository.
 Coordinate version changes and release-specific work with a maintainer. The
 release workflow requires an existing version-matching tag and must not replace
-artifacts for a published release. See [`docs/APP-UPDATES.md`](docs/APP-UPDATES.md)
-and [`docs/PUBLICATION.md`](docs/PUBLICATION.md) for the current release process.
+artifacts for a published release. See [`docs/APP-UPDATES.md`](docs/APP-UPDATES.md) for the current release process.

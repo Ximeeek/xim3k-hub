@@ -1,9 +1,9 @@
 # Signed application updates
 
-The signed application updater was introduced in **v0.5.0**. Existing v0.4.0
-installations need that one-time installer to enter the signed release channel.
-The current release is [v0.7.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.7.0).
-MCP revision updates remain a separate mechanism.
+Find the [latest installer](https://github.com/Ximeeek/xim3k-hub/releases/latest)
+and [release notes](https://github.com/Ximeeek/xim3k-hub/releases). Versions before
+v0.5.0 need a manual install to enter the signed channel. MCP revisions and
+provider CLI updates have separate checks.
 
 ## User behavior
 
@@ -78,7 +78,7 @@ instead exposes **Check for updates** again, without requiring a hub restart.
 The fix runs after installing v0.5.5. An already running older hub retains its
 old gate and memory-only download behavior. If that gate is blocked, close the
 AI client holding the cached MCP process after finishing its work, or use the
-signed v0.5.5 installer once. MCP packages do not need to be uninstalled.
+latest published installer once. MCP packages do not need to be uninstalled.
 
 ## Trust and keys
 
@@ -122,36 +122,43 @@ The release folder therefore contains the installer, not a misleading portable
 launcher. Keep connecting clients through the installed application so their
 launcher paths remain stable across upgrades.
 
-## Publish the next repair
+## Publish a Windows release
 
-1. Make the repair and keep the normal focused commits.
-2. Run `node scripts/bump-version.mjs 0.5.1` (use the next appropriate version).
-3. Run frontend, Rust, privacy, and relevant packaged checks. Commit the release
-   metadata and push it. Never fabricate commits or rewrite a published tag.
-4. Build locally with:
+1. Run `node scripts/bump-version.mjs X.Y.Z` with the next stable version.
+   Run the [development checks](../CONTRIBUTING.md#run-checks) and relevant
+   packaged tests. Check that the distribution includes the [LibreChat](../public/LICENSE-LIBRECHAT.txt)
+   and [T3 Code](../src-tauri/src/agent/LICENSE-T3CODE.txt) notices. Commit and push reviewed metadata and the matching
+   `vX.Y.Z` tag. Never replace published assets or retarget a published tag.
+2. In Actions run [Publish signed Windows update](../.github/workflows/release.yml)
+   from the tagged revision with that existing tag as input. Confirm the
+   revision before dispatch. The workflow rejects version mismatches and existing
+   releases, runs checks, signs the build, uploads a draft and publishes it as latest.
+3. Verify public `latest.json`, the installer URL, signature and checksums.
+   Test discovery from the previous installed production build, install the
+   update and confirm the version after relaunch. Record any untested steps.
+4. Summarize user-facing changes and link the CI run in GitHub Releases.
+   CI artifacts expire. Preserve a durable report for significant migrations,
+   privacy incidents or hard-to-reproduce results. Include version, platform,
+   scope, results and limitations. Routine patches need only release notes.
 
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/updater-key.ps1 -Mode build
-   node scripts/prepare-release.mjs
-   ```
+### Alternative local build
 
-   `CARGO_TARGET_DIR` may point to an isolated ignored build directory if the
-   ordinary executable is in use. `prepare-release.mjs` checks the production
-   artifact's signature, privacy, version, normalized filename, and hashes before
-   generating `latest.json`. Include any finished validation reports before
-   running it again to regenerate checksums.
+Use the same reviewed tag and checks. Skip workflow dispatch for this route.
+With the original signing identity, run:
 
-5. Upload all prepared files into a draft release for the matching tag. Publish
-   the complete draft as the latest stable release only after verification. Do
-   not replace an existing version's installer or signature.
-6. Alternatively, push the matching version tag and run the repository's
-   **Publish signed Windows update** workflow with that tag. It uses the Actions
-   signing secret, runs checks, builds the signed installer, prepares the manifest,
-   uploads a draft, then publishes it. It refuses an existing release. Ordinary
-   pull-request CI explicitly disables signed-update artifacts and needs no key.
-7. Verify the public `latest.json`, download URL, signature, and GitHub asset
-   hashes. The previously installed production v0.5.0 should discover a newer
-   release automatically, or immediately through **Check for updates**.
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/updater-key.ps1 -Mode build
+node scripts/prepare-release.mjs
+```
+
+`CARGO_TARGET_DIR` may point to an isolated ignored build directory if the
+ordinary executable is in use. `prepare-release.mjs` checks the production
+artifact's signature, privacy, version, normalized filename, and hashes before
+generating `latest.json`. Include any finished validation reports before
+running it again to regenerate checksums.
+
+Upload the prepared files to a new draft for that tag. Verify completeness
+before publishing as latest, then perform steps 3 and 4 above.
 
 The workflow is manually dispatched on purpose: a normal source commit must not
 publish an unreviewed desktop installer. The release installer is current-user
