@@ -1,0 +1,536 @@
+use super::{adapter::Probe, adapters, lock, providers::profile_env, Agent, Provider};
+use crate::io;
+use serde::Serialize;
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{ChildStdin, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+const TIMEOUT: Duration = Duration::from_secs(300);
+
+#[derive(Clone, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum Outcome {
+    Pending,
+    Connected { provider_id: String },
+    Failed { message: String },
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignIn {
+    attempt_id: String,
+    kind: String,
+    needs_code: bool,
+    #[serde(flatten)]
+    outcome: Outcome,
+}
+
+pub(super) struct Attempt {
+    view: SignIn,
+    cancelled: Arc<AtomicBool>,
+    code_login: Arc<Mutex<CodeLogin>>,
+    browser_finished: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct CodeLogin {
+    url: Option<reqwest::Url>,
+    input: Option<ChildStdin>,
+}
+
+#[tauri::command]
+pub fn agent_sign_in(kind: String, agent: tauri::State<'_, Agent>) -> Result<SignIn, String> {
+    let driver = match kind.as_str() {
+        "codex" | "claude" | "gemini" | "grok" => agent.resolve_driver(&kind)?,
+        _ => return Err("Unsupported browser sign-in.".into()),
+    };
+    let cli = agent.cli_for(driver)?;
+    let mut slot = lock(&agent.0.sign_in);
+    if agent.with(|state| state.updating_providers.contains(&kind)) {
+        return Err("Wait for the provider update to finish before signing in.".into());
+    }
+    if slot
+        .as_ref()
+        .is_some_and(|job| matches!(job.view.outcome, Outcome::Pending))
+    {
+        return Err("A sign-in is already in progress.".into());
+    }
+    let view = SignIn {
+        attempt_id: Uuid::new_v4().to_string(),
+        kind,
+        needs_code: false,
+        outcome: Outcome::Pending,
+    };
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let code_login = Arc::new(Mutex::new(CodeLogin::default()));
+    let browser_finished = Arc::new(AtomicBool::new(false));
+    *slot = Some(Attempt {
+        view: view.clone(),
+        cancelled: cancelled.clone(),
+        code_login: code_login.clone(),
+        browser_finished: browser_finished.clone(),
+    });
+    let worker = agent.inner().clone();
+    let attempt = view.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        worker.finish_sign_in(
+            attempt,
+            cli,
+            driver,
+            cancelled,
+            code_login,
+            BrowserCompletion(browser_finished),
+        )
+    });
+    Ok(view)
+}
+
+#[tauri::command]
+pub fn agent_sign_in_status(agent: tauri::State<'_, Agent>) -> Option<SignIn> {
+    lock(&agent.0.sign_in).as_ref().map(|job| {
+        let mut view = job.view.clone();
+        let code = lock(&job.code_login);
+        view.needs_code =
+            matches!(view.outcome, Outcome::Pending) && code.url.is_some() && code.input.is_some();
+        view
+    })
+}
+
+impl Attempt {
+    pub(super) fn pending_for(&self, kind: &str) -> bool {
+        self.view.kind == kind && matches!(self.view.outcome, Outcome::Pending)
+    }
+}
+
+#[tauri::command]
+pub async fn agent_sign_in_close(
+    attempt_id: String,
+    agent: tauri::State<'_, Agent>,
+) -> Result<(), String> {
+    let agent = agent.inner().clone();
+    super::run(move || {
+        let finished = {
+            let mut slot = lock(&agent.0.sign_in);
+            let Some(job) = slot
+                .as_ref()
+                .filter(|job| job.view.attempt_id == attempt_id)
+            else {
+                return Ok(());
+            };
+            if !matches!(job.view.outcome, Outcome::Pending) {
+                *slot = None;
+                return Ok(());
+            }
+            job.cancelled.store(true, Ordering::Release);
+            job.browser_finished.clone()
+        };
+        // Codex can bind a fixed callback port. Let the cancelled process release it before retry.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !finished.load(Ordering::Acquire) {
+            if Instant::now() >= deadline {
+                return Err("The provider is still closing sign-in.".into());
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        let mut slot = lock(&agent.0.sign_in);
+        if slot
+            .as_ref()
+            .is_some_and(|job| job.view.attempt_id == attempt_id)
+        {
+            *slot = None;
+        }
+        Ok(())
+    })
+    .await
+}
+
+struct BrowserCompletion(Arc<AtomicBool>);
+
+impl Drop for BrowserCompletion {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+#[tauri::command]
+pub fn agent_open_sign_in(
+    attempt_id: String,
+    agent: tauri::State<'_, Agent>,
+) -> Result<(), String> {
+    let url = lock(&agent.0.sign_in)
+        .as_ref()
+        .filter(|job| job.view.attempt_id == attempt_id && job.pending_for("gemini"))
+        .and_then(|job| lock(&job.code_login).url.clone())
+        .ok_or("The Google sign-in link has expired. Start sign-in again.")?;
+    open::that(url.as_str()).map_err(|_| "Could not open the Google sign-in page.".into())
+}
+
+#[tauri::command]
+pub fn agent_submit_sign_in(
+    attempt_id: String,
+    code: String,
+    agent: tauri::State<'_, Agent>,
+) -> Result<(), String> {
+    let code = code.trim();
+    if code.is_empty()
+        || code.len() > 1024
+        || code.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("Enter the authorization code from Google.".into());
+    }
+    let slot = lock(&agent.0.sign_in);
+    let job = slot
+        .as_ref()
+        .filter(|job| job.view.attempt_id == attempt_id && job.pending_for("gemini"))
+        .ok_or("This sign-in attempt has already ended.")?;
+    let mut login = lock(&job.code_login);
+    if login.url.is_none() {
+        return Err("Wait for the Google sign-in page.".into());
+    }
+    let mut input = login
+        .input
+        .take()
+        .ok_or("This sign-in code was already submitted.")?;
+    writeln!(input, "{code}")
+        .map_err(|_| "The provider stopped accepting the authorization code.".into())
+}
+
+fn google_sign_in_url(line: &str) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(line.trim()).ok()?;
+    (url.scheme() == "https"
+        && url.host_str() == Some("accounts.google.com")
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path().starts_with("/o/oauth2/"))
+    .then_some(url)
+}
+
+fn normalized_email(email: &str) -> Option<String> {
+    let email = email.trim();
+    let (name, domain) = email.split_once('@')?;
+    (!name.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && email.len() <= 254
+        && !email.chars().any(|c| c.is_whitespace() || c.is_control()))
+    .then(|| email.to_owned())
+}
+
+fn account_email(kind: &str, cli: &Path, env: &[(String, String)]) -> Option<String> {
+    let email = match kind {
+        "codex" => adapters::codex::account_email(&Probe {
+            cli: cli.to_owned(),
+            env: env.to_vec(),
+        }),
+        "claude" => {
+            let mut command = io::command(cli);
+            command
+                .args(["auth", "status", "--json"])
+                .envs(env.iter().map(|(k, v)| (k, v)));
+            let output = io::run_process(command, Duration::from_secs(8)).ok()?;
+            let account: serde_json::Value = serde_json::from_str(&output).ok()?;
+            account["email"].as_str().map(str::to_owned)
+        }
+        "gemini" => {
+            let profile = env
+                .iter()
+                .find(|(key, _)| key == "GEMINI_HOME")
+                .map(|(_, value)| Path::new(value));
+            adapters::antigravity::account_email(profile)
+        }
+        _ => None,
+    }?;
+    normalized_email(&email)
+}
+
+#[tauri::command]
+pub async fn agent_account_email(
+    id: String,
+    agent: tauri::State<'_, Agent>,
+) -> Result<Option<String>, String> {
+    let agent = agent.inner().clone();
+    super::run(move || {
+        let (kind, profile) = agent.provider_profile(&id)?;
+        if !matches!(kind.as_str(), "codex" | "claude" | "gemini") {
+            return Ok(None);
+        }
+        let stored = agent.with(|state| state.provider(&id).ok().and_then(|p| p.email.clone()));
+        if stored.is_some() {
+            return Ok(stored);
+        }
+        let driver = agent.resolve_driver(&kind)?;
+        let Ok(cli) = agent.cli_for(driver) else {
+            return Ok(None);
+        };
+        let email = account_email(&kind, &cli, &profile_env(driver, profile.as_deref()));
+        if let Some(email) = &email {
+            agent.with(|state| {
+                if let Some(provider) = state
+                    .data
+                    .providers
+                    .iter_mut()
+                    .find(|p| p.id == id && p.profile_dir == profile)
+                {
+                    provider.email = Some(email.clone());
+                    state.dirty_data = true;
+                }
+            });
+            agent.flush_soon();
+        }
+        Ok(email)
+    })
+    .await
+}
+
+fn wait_for_browser(
+    cli: &Path,
+    args: &[&str],
+    env: &[(String, String)],
+    cancelled: &AtomicBool,
+    code_login: Option<Arc<Mutex<CodeLogin>>>,
+) -> Result<(), String> {
+    let mut child = io::command(cli)
+        .args(args)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(if code_login.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(if code_login.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "Could not start the provider CLI.")?;
+    let job = io::ProcessJob::attach(&child).inspect_err(|_| {
+        let _ = child.kill();
+        let _ = child.wait();
+    })?;
+    if let Some(code_login) = &code_login {
+        lock(code_login).input = child.stdin.take();
+        if let Some(stdout) = child.stdout.take() {
+            let code_login = code_login.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if let Some(url) = google_sign_in_url(&line) {
+                        let mut login = lock(&code_login);
+                        if login.url.is_none() {
+                            login.url = Some(url);
+                        }
+                    }
+                }
+            });
+        }
+    }
+    let started = Instant::now();
+    let result = loop {
+        if cancelled.load(Ordering::Acquire) {
+            break Err("Sign-in cancelled.");
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break Ok(()),
+            Ok(Some(_)) => {
+                break Err("The provider ended sign-in. Check the browser or CLI and retry.")
+            }
+            Err(_) => break Err("Could not check the provider sign-in."),
+            Ok(None) => {}
+        }
+        if started.elapsed() >= TIMEOUT {
+            break Err("Sign-in timed out.");
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    drop(job);
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if let Some(code_login) = code_login {
+        lock(&code_login).input.take();
+    }
+    result.map_err(str::to_owned)
+}
+
+impl Agent {
+    fn finish_sign_in(
+        &self,
+        attempt: SignIn,
+        cli: PathBuf,
+        driver: &'static super::adapter::Driver,
+        cancelled: Arc<AtomicBool>,
+        code_login: Arc<Mutex<CodeLogin>>,
+        browser_completion: BrowserCompletion,
+    ) {
+        let login = || -> Result<_, String> {
+            let browser_completion = browser_completion;
+            if cancelled.load(Ordering::Acquire) {
+                return Err("Sign-in cancelled.".into());
+            }
+            let root = self.with(|s| s.dir().join("profiles"));
+            fs::create_dir_all(&root)
+                .map_err(|_| "Could not create the provider profile folder.")?;
+            let temp = tempfile::Builder::new()
+                .prefix(".sign-in-")
+                .tempdir_in(root)
+                .map_err(|_| "Could not create the sign-in profile.")?;
+            if driver.kind == "codex" {
+                fs::write(
+                    temp.path().join("config.toml"),
+                    "cli_auth_credentials_store = \"file\"\n",
+                )
+                .map_err(|_| "Could not configure the sign-in profile.")?;
+            }
+            let env = profile_env(driver, temp.path().to_str());
+            let args: &[&str] = match driver.kind {
+                "codex" => &["login"],
+                "claude" => &["auth", "login"],
+                _ => driver.login_args,
+            };
+            let needs_code = (driver.kind == "gemini").then_some(code_login);
+            let result = wait_for_browser(&cli, args, &env, &cancelled, needs_code);
+            drop(browser_completion);
+            result?;
+            if cancelled.load(Ordering::Acquire) {
+                return Err("Sign-in cancelled.".into());
+            }
+            if driver.kind == "gemini" && !adapters::antigravity::has_account_token(temp.path()) {
+                return Err(
+                    "Antigravity did not save a sign-in to this profile. Update the CLI and retry."
+                        .into(),
+                );
+            }
+            let email = account_email(driver.kind, &cli, &env);
+            // Older profiles have no stored email. Probe only the same provider, using
+            // the CLI's account response. Keep its credentials in the original profile.
+            let legacy = if email.is_some() {
+                self.with(|s| {
+                    s.data
+                        .providers
+                        .iter()
+                        .filter(|p| p.kind == driver.kind && p.email.is_none())
+                        .map(|p| (p.id.clone(), p.profile_dir.clone()))
+                        .collect::<Vec<_>>()
+                })
+            } else {
+                Vec::new()
+            };
+            let identities = thread::scope(|scope| {
+                let jobs = legacy
+                    .into_iter()
+                    .map(|(id, profile)| {
+                        let cli = &cli;
+                        scope.spawn(move || {
+                            (
+                                id,
+                                account_email(
+                                    driver.kind,
+                                    cli,
+                                    &profile_env(driver, profile.as_deref()),
+                                ),
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                jobs.into_iter()
+                    .filter_map(|job| job.join().ok())
+                    .collect::<Vec<_>>()
+            });
+            Ok((temp, email, identities))
+        };
+        let login = login();
+        let mut slot = lock(&self.0.sign_in);
+        let Some(job) = slot
+            .as_mut()
+            .filter(|job| job.view.attempt_id == attempt.attempt_id)
+        else {
+            return;
+        };
+        if cancelled.load(Ordering::Acquire) {
+            *slot = None;
+            return;
+        }
+        let result = login.and_then(|(temp, email, identities)| {
+            self.with(|state| {
+                let mut duplicate = false;
+                for provider in &mut state.data.providers {
+                    if provider.kind != driver.kind {
+                        continue;
+                    }
+                    if provider.email.is_none() {
+                        provider.email = identities
+                            .iter()
+                            .find(|(id, _)| id == &provider.id)
+                            .and_then(|(_, email)| email.clone());
+                        state.dirty_data |= provider.email.is_some();
+                    }
+                    duplicate |= provider.email.as_deref().zip(email.as_deref()).is_some_and(
+                        |(existing, incoming)| existing.eq_ignore_ascii_case(incoming),
+                    );
+                }
+                if duplicate {
+                    state.flush()?;
+                    return Err("This account is already connected.".into());
+                }
+                let mut provider = Provider::default_for(driver.kind, driver.label);
+                provider.email = email;
+                if driver.home_env.is_some() {
+                    let dir = state.dir().join("profiles").join(&provider.id);
+                    fs::rename(temp.path(), &dir)
+                        .map_err(|_| "Could not save the sign-in profile.")?;
+                    provider.profile_dir = Some(dir.to_string_lossy().into_owned());
+                } else if let Some(existing) = state
+                    .data
+                    .providers
+                    .iter()
+                    .find(|p| p.kind == driver.kind && p.profile_dir.is_none())
+                {
+                    return Ok(existing.id.clone());
+                }
+                let id = provider.id.clone();
+                state.data.providers.push(provider);
+                state.dirty_data = true;
+                if let Err(error) = state.flush() {
+                    // A failed state write must not advertise a new account.
+                    let _ = state.remove_provider(&id);
+                    return Err(error);
+                }
+                if driver.home_env.is_none() {
+                    state.data.dismissed_defaults.remove(driver.kind);
+                }
+                state.dirty_data |= state.ensure_orchestrators();
+                Ok(id)
+            })
+        });
+        let connected = result.as_ref().ok().cloned();
+        job.view.outcome = match result {
+            Ok(provider_id) => Outcome::Connected { provider_id },
+            Err(message) => Outcome::Failed { message },
+        };
+        drop(slot);
+        self.emit_state();
+        if let Some(id) = connected {
+            self.flush_soon();
+            if self.usage_inner(Some(&id), false).is_ok() {
+                self.emit_usage(&id);
+            }
+        }
+    }
+}

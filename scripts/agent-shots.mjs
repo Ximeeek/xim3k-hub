@@ -162,7 +162,16 @@ function installMock({ appearance, ui }) {
       if (index < 0) throw new Error("Missing provider");
       providers.splice(index, 1);
     },
-    agent_sign_in: () => "claude-2",
+    agent_sign_in: () => ({ attemptId: "fixture", kind: "claude", state: "pending" }),
+    agent_sign_in_status: () => null,
+    agent_sign_in_close: () => null,
+    agent_provider_update_status: ({ kind }) => ({
+      installed: kind === "codex" ? "0.171.0" : null,
+      available: kind === "codex" ? "0.177.3" : null,
+      canUpdate: kind === "codex",
+      outdated: kind === "codex",
+      instructions: true,
+    }),
     agent_api_models: () => ["alpha-chat", "beta-reasoning"],
     agent_provider_kinds: () => [
       { kind: "claude", label: "Claude", installed: true },
@@ -416,7 +425,7 @@ const shots = [
     }],
     [`provider-cards-${theme}`, patch, async (client) => {
       const dialog = await openSettings(client, "Providers");
-      await dialog.getByText("Update available: 0.177.3", { exact: false }).waitFor();
+      await dialog.getByText("Available 0.177.3", { exact: false }).waitFor();
       const warnings = await dialog.getByText("Update available", { exact: false }).count();
       if (warnings !== 1) throw new Error("Expected exactly one outdated-CLI warning, found " + warnings + ".");
       await dialog.getByRole("button", { name: "Custom endpoint" }).waitFor();

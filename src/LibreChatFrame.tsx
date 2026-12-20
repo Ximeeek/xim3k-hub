@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { SkillSuggestProgress } from "./agentModel";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentStore } from "./agentStore";
 import type { LibreChatBridge } from "./librechatBridge";
@@ -57,30 +58,33 @@ export function LibreChatFrame({ store, bridge, onBack }: {
   const [readyBridge, setReadyBridge] = useState<LibreChatBridge | null>(null);
   const [draftError, setDraftError] = useState(false);
   const [ready, setReady] = useState(false);
+  const readyObserver = useRef<MutationObserver | null>(null);
+  const observeReady = useCallback(() => {
+    readyObserver.current?.disconnect();
+    const doc = frame.current?.contentDocument;
+    if (!doc?.documentElement) return;
+    const check = () => {
+      const composer = doc.querySelector<HTMLTextAreaElement>('textarea');
+      if ((!composer || composer.disabled) && !doc.querySelector('[contenteditable="true"], [role="alert"]')) return;
+      readyObserver.current?.disconnect();
+      setReady(true);
+    };
+    readyObserver.current = new MutationObserver(check);
+    readyObserver.current.observe(doc.documentElement, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ["disabled"],
+    });
+    check();
+  }, []);
   useEffect(() => {
     if (!readyBridge) return;
-    const iframe = frame.current!;
-    let observer: MutationObserver | undefined;
-    const loaded = () => {
-      const doc = iframe.contentDocument;
-      if (!doc) return;
-      const check = () => {
-        if (!doc.querySelector('textarea, [contenteditable="true"], [role="alert"]')) return;
-        observer?.disconnect();
-        setReady(true);
-      };
-      observer = new MutationObserver(check);
-      observer.observe(doc, { childList: true, subtree: true });
-      check();
-    };
-    iframe.addEventListener("load", loaded);
+    // The load event handles normal navigation. This also covers a cached document already loaded.
+    observeReady();
     const fallback = window.setTimeout(() => setReady(true), 8000);
     return () => {
-      observer?.disconnect();
-      iframe.removeEventListener("load", loaded);
+      readyObserver.current?.disconnect();
       clearTimeout(fallback);
     };
-  }, [readyBridge]);
+  }, [readyBridge, observeReady]);
   const back = useRef(onBack);
   back.current = onBack;
   const [graphProject, setGraphProject] = useState<string | null>(null);
@@ -151,6 +155,9 @@ export function LibreChatFrame({ store, bridge, onBack }: {
         },
         openGraph: setGraphProject,
         back: () => back.current(),
+        modelsReady: () => {
+          if (!closed) frame.current?.contentWindow?.postMessage({ type: "xim3k-models-ready" }, window.location.origin);
+        },
       });
     };
     window.xim3kLibreChatRequest = request;
@@ -171,9 +178,9 @@ export function LibreChatFrame({ store, bridge, onBack }: {
 
   return (
     <section className="librechat-frame" aria-label="Agent workspace">
-      {bridge && bridge === readyBridge && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" data-ready={ready} />}
+      {bridge && bridge === readyBridge && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" data-ready={ready} onLoad={observeReady} />}
       {draftError && <p role="alert">Windows could not open your encrypted drafts. Return to the hub and retry. <button onClick={onBack}>Back to hub</button></p>}
-      {!ready && !draftError && <div role="status" className="agent-loading">Opening Agents…</div>}
+      {!ready && !draftError && <div role="status" className="agent-loading"><LoaderCircle size={26} aria-hidden="true" />Opening Agents…</div>}
       {graphProject !== null && <ProjectGraph store={store} initialProjectId={graphProject} onClose={closeGraph} />}
     </section>
   );

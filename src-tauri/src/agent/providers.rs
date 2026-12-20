@@ -29,10 +29,22 @@ pub struct ProviderKindInfo {
 
 /// Env that points a provider CLI at an isolated profile directory; empty for default login.
 pub(super) fn profile_env(driver: &Driver, profile_dir: Option<&str>) -> Vec<(String, String)> {
-    match (driver.home_env, profile_dir) {
-        (Some(var), Some(dir)) => vec![(var.to_owned(), dir.to_owned())],
-        _ => Vec::new(),
+    let mut env = super::updates::probe_env(driver.kind);
+    if let (Some(var), Some(dir)) = (driver.home_env, profile_dir) {
+        env.push((var.to_owned(), dir.to_owned()));
+        if driver.kind == "gemini" {
+            env.extend([
+                ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".into(), "1".into()),
+                ("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()),
+                (
+                    "SSH_CONNECTION".into(),
+                    std::env::var("SSH_CONNECTION")
+                        .unwrap_or_else(|_| "127.0.0.1 0 127.0.0.1 0".into()),
+                ),
+            ]);
+        }
     }
+    env
 }
 
 fn cli_search_dirs() -> Vec<PathBuf> {
@@ -136,7 +148,7 @@ fn run_with_timeout<T: Send + 'static>(
         .map_err(|_| timeout_msg.to_owned())?
 }
 
-fn probe_version(
+pub(super) fn probe_version(
     cli: &Path,
     env: &[(String, String)],
     timeout: Duration,
@@ -232,21 +244,19 @@ fn probe_version(
     Ok(cap(&text, 120))
 }
 
-/// npm package that publishes a provider's CLI. Providers without a public version feed
-/// (Antigravity, Cursor, Kiro, fx, Muse), or an ambiguous one (Grok), return `None` and are never
-/// reported as outdated.
+/// Official npm package that publishes a provider CLI.
 fn npm_package(kind: &str) -> Option<&'static str> {
     Some(match kind {
         "claude" => "@anthropic-ai/claude-code",
         "codex" => "@openai/codex",
         "opencode" => "opencode-ai",
-        "pi" => "@mariozechner/pi-coding-agent",
+        "pi" => "@earendil-works/pi-coding-agent",
         _ => return None,
     })
 }
 
 /// Leading numeric components of the first version-like token ("codex-cli 0.167.0" -> [0, 167, 0]).
-fn parse_version(text: &str) -> Option<Vec<u64>> {
+pub(super) fn parse_version(text: &str) -> Option<Vec<u64>> {
     let token = text
         .split_whitespace()
         .map(|t| t.trim_start_matches('v'))
@@ -272,14 +282,13 @@ type LatestEntry = (&'static str, Instant, Option<String>);
 static LATEST_CACHE: Mutex<Vec<LatestEntry>> = Mutex::new(Vec::new());
 
 /// Newest published version of the provider's CLI, cached; `None` when unknown or offline.
-fn latest_cli_version(kind: &str) -> Option<String> {
+pub(super) fn latest_cli_version(kind: &'static str) -> Option<String> {
     if cfg!(test) {
         return None;
     }
-    let package = npm_package(kind)?;
     let cached = lock(&LATEST_CACHE)
         .iter()
-        .find(|(name, ..)| *name == package)
+        .find(|(name, ..)| *name == kind)
         .map(|(_, at, version)| (at.elapsed(), version.clone()));
     if let Some((age, version)) = cached {
         let ttl = if version.is_some() {
@@ -291,10 +300,14 @@ fn latest_cli_version(kind: &str) -> Option<String> {
             return version;
         }
     }
-    let version = fetch_latest(package);
+    let version = match npm_package(kind) {
+        Some(package) => fetch_latest(package),
+        None => super::updates::version_feed(kind),
+    }
+    .filter(|value| parse_version(value).is_some());
     let mut cache = lock(&LATEST_CACHE);
-    cache.retain(|(name, ..)| *name != package);
-    cache.push((package, Instant::now(), version.clone()));
+    cache.retain(|(name, ..)| *name != kind);
+    cache.push((kind, Instant::now(), version.clone()));
     version
 }
 
@@ -356,14 +369,14 @@ impl Agent {
     }
 
     pub(super) fn cli_for(&self, driver: &Driver) -> Result<PathBuf, String> {
-        if let Some(path) = find_cli(driver.binaries) {
-            return Ok(path);
-        }
         #[cfg(test)]
         if self.0.test_driver.get().is_some() {
             return Ok(PathBuf::from(
                 driver.binaries.first().copied().unwrap_or(driver.kind),
             ));
+        }
+        if let Some(path) = find_cli(driver.binaries) {
+            return Ok(path);
         }
         let bin = driver.binaries.first().copied().unwrap_or(driver.kind);
         Err(format!(
@@ -474,6 +487,14 @@ impl Agent {
 
     /// Plan limits and token totals per provider instance (all when `provider_id` is None).
     pub fn usage(&self, provider_id: Option<&str>) -> Result<Vec<ProviderUsage>, String> {
+        self.usage_inner(provider_id, false)
+    }
+
+    pub(super) fn usage_inner(
+        &self,
+        provider_id: Option<&str>,
+        force: bool,
+    ) -> Result<Vec<ProviderUsage>, String> {
         let all = self.with(|s| {
             let target = |p: &Provider| (p.id.clone(), p.kind.clone(), p.profile_dir.clone());
             match provider_id {
@@ -483,8 +504,19 @@ impl Agent {
         })?;
         thread::scope(|scope| {
             for (id, kind, profile) in &all {
-                if kind != "api" && lock(&self.0.usage).is_stale(id, now_ms()) {
+                if kind != "api" {
                     scope.spawn(move || {
+                        let check = lock(&self.0.quota_checks)
+                            .entry(id.clone())
+                            .or_default()
+                            .clone();
+                        let _guard = lock(&check);
+                        if !force && !lock(&self.0.usage).is_stale(id, now_ms()) {
+                            return;
+                        }
+                        if self.with(|state| state.updating_providers.contains(kind)) {
+                            return;
+                        }
                         let read = (|| {
                             let driver = self.resolve_driver(kind)?;
                             let cli = self.cli_for(driver)?;
@@ -496,11 +528,20 @@ impl Agent {
                                 move || (driver.usage)(&probe),
                             )
                         })();
-                        let mut usage = lock(&self.0.usage);
-                        match read {
-                            Ok(limits) => usage.set_limits(id, limits, now_ms()),
-                            Err(error) => usage.set_failed(id, cap(&error, 500), now_ms()),
-                        }
+                        self.with(|state| {
+                            if state.provider(id).is_err() {
+                                return;
+                            }
+                            let mut usage = lock(&self.0.usage);
+                            match read {
+                                Ok(limits) => usage.set_limits(id, limits, now_ms()),
+                                Err(_) => usage.set_failed(
+                                    id,
+                                    "Could not read quota from this provider.".into(),
+                                    now_ms(),
+                                ),
+                            }
+                        });
                     });
                 }
             }
@@ -512,6 +553,9 @@ impl Agent {
 
     pub fn provider_login(&self, id: &str) -> Result<(), String> {
         let (kind, profile) = self.provider_profile(id)?;
+        if self.with(|state| state.updating_providers.contains(&kind)) {
+            return Err("Wait for the provider update to finish before signing in.".into());
+        }
         if !cfg!(windows) {
             return Err("Opening a login terminal is not supported on this platform yet.".into());
         }
@@ -562,7 +606,7 @@ mod version_tests {
     }
 
     #[test]
-    fn only_providers_with_a_public_feed_are_checked() {
+    fn recognizes_official_npm_packages() {
         assert_eq!(npm_package("codex"), Some("@openai/codex"));
         assert_eq!(npm_package("claude"), Some("@anthropic-ai/claude-code"));
         assert_eq!(npm_package("gemini"), None);

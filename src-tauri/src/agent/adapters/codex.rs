@@ -236,6 +236,24 @@ fn models(probe: &Probe) -> Result<Vec<ModelInfo>, String> {
 }
 
 fn usage(probe: &Probe) -> Result<Limits, String> {
+    let rpc = account_rpc(probe)?;
+    let resp = rpc.call("account/rateLimits/read", json!({}), PROBE_TIMEOUT)?;
+    Ok(parse_rate_limits(&resp))
+}
+
+pub(in crate::agent) fn account_email(probe: &Probe) -> Option<String> {
+    let rpc = account_rpc(probe).ok()?;
+    let response = rpc
+        .call(
+            "account/read",
+            json!({ "refreshToken": false }),
+            PROBE_TIMEOUT,
+        )
+        .ok()?;
+    response["account"]["email"].as_str().map(str::to_owned)
+}
+
+fn account_rpc(probe: &Probe) -> Result<Rpc, String> {
     let rpc = Rpc::spawn(
         &probe.cli,
         &["app-server"],
@@ -248,8 +266,7 @@ fn usage(probe: &Probe) -> Result<Limits, String> {
         },
     )?;
     handshake(&rpc, INIT_TIMEOUT)?;
-    let resp = rpc.call("account/rateLimits/read", json!({}), PROBE_TIMEOUT)?;
-    Ok(parse_rate_limits(&resp))
+    Ok(rpc)
 }
 
 fn handshake(rpc: &Rpc, timeout: Duration) -> Result<(), String> {

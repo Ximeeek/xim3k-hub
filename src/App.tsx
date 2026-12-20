@@ -327,7 +327,7 @@ export default function App() {
   const [agent] = useState(() => new AgentStore({
     call: <T,>(command: string, args?: Record<string, unknown>) => invoke<T>(command, args),
     listen: (handler) => listen<AgentEnvelope>("agent-event", (e) => handler(e.payload)),
-    usage: (providerId) => invoke<ProviderUsage[]>("agent_usage", { providerId }),
+    usage: (providerId, force) => invoke<ProviderUsage[]>("agent_usage", { providerId, force }),
     listenUsage: (handler) => listen<ProviderUsage>("agent-usage", (e) => handler(e.payload)),
   }));
   useEffect(() => (native ? agent.start() : undefined), [agent]);

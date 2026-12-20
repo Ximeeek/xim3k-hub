@@ -1,6 +1,21 @@
 // Loaded before LibreChat so its normal Axios and SSE clients can call the local AgentStore.
 (() => {
   const prefix = "/librechat";
+  if (window.parent !== window) {
+    const root = window.parent.document.documentElement;
+    const preference = matchMedia("(prefers-reduced-motion: reduce)");
+    const syncMotion = () => {
+      document.documentElement.dataset.motion = root.dataset.motion ?? (preference.matches ? "reduced" : "full");
+    };
+    syncMotion();
+    const motion = new MutationObserver(syncMotion);
+    motion.observe(root, { attributes: true, attributeFilter: ["data-motion"] });
+    preference.addEventListener("change", syncMotion);
+    window.addEventListener("pagehide", () => {
+      motion.disconnect();
+      preference.removeEventListener("change", syncMotion);
+    }, { once: true });
+  }
   // LibreChat expects synchronous draft storage. Only intercept its composer keys in this frame.
   const drafts = window.parent.xim3kDrafts;
   if (drafts) {

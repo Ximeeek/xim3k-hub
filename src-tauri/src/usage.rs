@@ -92,6 +92,8 @@ pub struct ProviderUsage {
     #[serde(skip_serializing_if = "Option::is_none")]
     unavailable: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     rate: Option<Rate>,
     totals: UsageTotals,
     history: Vec<HistoryRow>,
@@ -108,6 +110,7 @@ struct HistoryRow {
 
 struct Cached {
     limits: Limits,
+    error: Option<String>,
     /// When `limits` were read (shown to the UI).
     checked_ms: u64,
     /// Last read attempt, successful or not (drives staleness).
@@ -357,6 +360,7 @@ impl Usage {
     pub fn set_limits(&mut self, id: &str, limits: Limits, now: u64) {
         let cached = Cached {
             limits,
+            error: None,
             checked_ms: now,
             tried_ms: now,
         };
@@ -366,11 +370,12 @@ impl Usage {
     pub fn set_failed(&mut self, id: &str, error: String, now: u64) {
         let cached = self.cached.entry(id.into()).or_insert_with(|| Cached {
             limits: Limits::default(),
+            error: None,
             checked_ms: now,
             tried_ms: now,
         });
         cached.tried_ms = now;
-        cached.limits.unavailable = Some(error);
+        cached.error = Some(error);
     }
     pub fn is_stale(&self, id: &str, now: u64) -> bool {
         self.cached
@@ -391,6 +396,7 @@ impl Usage {
             checked_at: iso(cached.map_or(now, |c| c.checked_ms)),
             plan: limits.plan,
             windows: limits.windows,
+            error: cached.and_then(|entry| entry.error.clone()),
             unavailable: limits.unavailable,
             rate: self.rate.clone(),
             totals: self.totals.get(id).cloned().unwrap_or_default(),
@@ -562,16 +568,13 @@ mod tests {
         usage.set_failed("p", "offline".into(), 100_000);
         assert!(!usage.is_stale("p", 100_000 + STALE_MS)); // a failure is not retried at once
         let v = serde_json::to_value(usage.snapshot("p", 200_000)).unwrap();
-        assert_eq!(v["unavailable"], "offline");
+        assert_eq!(v["error"], "offline");
         assert_eq!(v["windows"].as_array().unwrap().len(), 1);
         assert_eq!(v["checkedAt"], iso(1_000)); // the age of the kept windows stays visible
         usage.set_failed("q", "none yet".into(), 5);
         let q = serde_json::to_value(usage.snapshot("q", 9)).unwrap();
         assert_eq!(
-            (
-                q["unavailable"].as_str(),
-                q["windows"].as_array().map(Vec::len)
-            ),
+            (q["error"].as_str(), q["windows"].as_array().map(Vec::len)),
             (Some("none yet"), Some(0))
         );
     }

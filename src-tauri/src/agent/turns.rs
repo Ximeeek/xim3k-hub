@@ -145,7 +145,10 @@ impl Agent {
                     .as_deref()
                     .unwrap_or(&session.provider_instance_id)
             };
-            s.provider(provider)?;
+            let provider_kind = &s.provider(provider)?.kind;
+            if s.updating_providers.contains(provider_kind) {
+                return Err("Wait for the provider update to finish before sending.".into());
+            }
             let switching = provider != session.provider_instance_id;
             if switching && session.status == Status::Running {
                 return Err("Wait for this chat to finish before switching providers.".into());

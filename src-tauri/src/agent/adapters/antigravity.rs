@@ -1752,74 +1752,116 @@ fn parse_models_tsv(stdout: &str) -> Vec<ModelInfo> {
     out
 }
 
+const LEGACY_TOKEN: &str = "antigravity-oauth-token";
+const UNIFIED_TOKEN: &str = "antigravity-oauth-token-unified";
+const UNIFIED_SESSION: &str = "antigravity-oauth-token-unified-session";
+
+fn active_token(profile: &Path) -> Option<PathBuf> {
+    let unified = std::env::var("AGY_UNIFIED_LOGIN").unwrap_or_default();
+    let allow_unified = matches!(
+        unified.trim().to_ascii_lowercase().as_str(),
+        "" | "1" | "true" | "on"
+    );
+    let dirs = [
+        profile.join("antigravity-acp"),
+        profile.join("antigravity-cli"),
+    ];
+    if allow_unified {
+        if let Some(dir) = dirs.iter().find(|dir| dir.join(UNIFIED_SESSION).is_file()) {
+            let token = dir.join(UNIFIED_TOKEN);
+            return token.is_file().then_some(token);
+        }
+    }
+    dirs.iter()
+        .map(|dir| dir.join(LEGACY_TOKEN))
+        .find(|token| token.is_file())
+}
+
+pub(in crate::agent) fn has_account_token(profile: &Path) -> bool {
+    active_token(profile).is_some()
+}
+
+pub(in crate::agent) fn account_email(profile: Option<&Path>) -> Option<String> {
+    let default_home;
+    let profile = match profile {
+        Some(profile) => profile,
+        None => {
+            default_home = dirs::home_dir()?.join(".gemini");
+            &default_home
+        }
+    };
+    let token = fs::read(active_token(profile)?).ok()?;
+    let fields: Value = serde_json::from_slice(&token).ok()?;
+    fields["id_token_email"].as_str().map(str::to_owned)
+}
+
 fn usage(probe: &Probe) -> Result<Limits, String> {
     let mut env = build_env(&probe.env);
-    let temporary_home;
-    // `agy usage` reads `$HOME/.gemini/antigravity-cli/antigravity-oauth-token` and ignores `GEMINI_HOME`.
-    if let Some(gemini_home) = env_val(&probe.env, "GEMINI_HOME") {
-        let profile = Path::new(gemini_home);
-        temporary_home = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let usage_home = temporary_home.path();
-        let token_dst = usage_home
-            .join(".gemini")
-            .join("antigravity-cli")
-            .join("antigravity-oauth-token");
-        let token_src = [
-            profile
-                .join("antigravity-cli")
-                .join("antigravity-oauth-token"),
-            profile
-                .join("antigravity-acp")
-                .join("antigravity-oauth-token"),
-        ]
-        .into_iter()
-        .find(|p| p.is_file());
-        let Some(token_src) = token_src else {
-            let _ = fs::remove_file(&token_dst);
+    let work =
+        tempfile::tempdir().map_err(|_| "Could not create an Antigravity quota directory.")?;
+    // The quota command uses HOME/.gemini independently of the ACP profile.
+    if let Some(profile) = env_val(&env, "GEMINI_HOME") {
+        let Some(token) = active_token(Path::new(profile)) else {
             return Ok(Limits {
-                plan: None,
-                windows: Vec::new(),
                 unavailable: Some("Sign in with Google to see Antigravity limits.".into()),
+                ..Default::default()
             });
         };
-        if let Some(parent) = token_dst.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let dir = work.path().join(".gemini").join("antigravity-cli");
+        let file = token
+            .file_name()
+            .ok_or("Antigravity account token is unavailable.")?;
+        fs::create_dir_all(&dir).map_err(|_| "Could not prepare the Antigravity quota profile.")?;
+        fs::copy(&token, dir.join(file))
+            .map_err(|_| "Could not prepare the Antigravity quota profile.")?;
+        if file == UNIFIED_TOKEN {
+            fs::write(dir.join(UNIFIED_SESSION), b"")
+                .map_err(|_| "Could not select the Antigravity account.")?;
         }
-        fs::copy(&token_src, &token_dst).map_err(|e| e.to_string())?;
-        let home_str = usage_home.to_string_lossy().into_owned();
-        env.retain(|(k, _)| {
-            !k.eq_ignore_ascii_case("HOME") && !k.eq_ignore_ascii_case("USERPROFILE")
+        let home = work.path().to_string_lossy().into_owned();
+        env.retain(|(key, _)| {
+            !["HOME", "USERPROFILE"]
+                .iter()
+                .any(|name| key.eq_ignore_ascii_case(name))
         });
-        env.push(("HOME".into(), home_str.clone()));
-        env.push(("USERPROFILE".into(), home_str));
+        env.push(("HOME".into(), home.clone()));
+        env.push(("USERPROFILE".into(), home));
     }
 
-    let (stdout, stderr) = run_oneshot(&probe.cli, &["usage", "--json"], &env, PROBE_TIMEOUT)?;
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        let lower = stderr.to_ascii_lowercase();
-        if lower.contains("unexpected argument \"usage\"") {
-            return Ok(Limits {
-                plan: None,
-                windows: Vec::new(),
-                unavailable: Some("This Antigravity CLI version does not report usage.".into()),
-            });
-        }
-        if lower.contains("please sign in") {
-            return Ok(Limits {
-                plan: None,
-                windows: Vec::new(),
-                unavailable: Some("Sign in with Google to see Antigravity limits.".into()),
-            });
-        }
-        let msg = stderr.trim();
-        return Err(if msg.is_empty() {
-            "Antigravity printed no usage.".into()
-        } else {
-            msg.to_owned()
+    let log_file = work.path().join("agy.log");
+    let log_file = log_file
+        .to_str()
+        .ok_or("Invalid Antigravity quota directory.")?;
+    let (stdout, stderr) = run_oneshot(
+        &probe.cli,
+        &["--log-file", log_file, "usage", "--json"],
+        &env,
+        PROBE_TIMEOUT,
+    )?;
+    let text = stdout.trim();
+    let diagnostic = format!("{text}\n{stderr}").to_ascii_lowercase();
+    let unavailable = if diagnostic.contains("unexpected argument \"usage\"")
+        || diagnostic.contains("unknown command \"usage\"")
+    {
+        Some("Update Antigravity to 1.5.22 or newer to see limits.")
+    } else if diagnostic.contains("please sign in") {
+        Some("Sign in with Google to see Antigravity limits.")
+    } else {
+        None
+    };
+    if let Some(message) = unavailable {
+        return Ok(Limits {
+            unavailable: Some(message.into()),
+            ..Default::default()
         });
     }
-    Ok(parse_usage_output(trimmed))
+    if text.is_empty()
+        || serde_json::from_str::<Value>(text)
+            .is_ok_and(|value| value["status"].as_str() != Some("SUCCESS"))
+    {
+        return Err("Antigravity could not read quota.".into());
+    }
+    Ok(parse_usage_output(text))
 }
 
 fn slug(raw: &str) -> String {
@@ -2552,7 +2594,7 @@ mod tests {
             lim.unavailable.is_none()
                 || !lim.windows.is_empty()
                 || lim.unavailable.as_deref()
-                    == Some("This Antigravity CLI version does not report usage.")
+                    == Some("Update Antigravity to 1.5.22 or newer to see limits.")
         );
     }
 }

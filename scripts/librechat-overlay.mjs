@@ -57,13 +57,40 @@ export async function applyOverlay(source) {
     await writeFile(path, content);
   };
   const chat = join(client, "components", "Chat");
-  const landing = join(chat, "Landing.tsx");
-  const heading = (await readFile(landing, "utf8"))
-    .replace("TooltipAnchor, SplitText,", "TooltipAnchor,")
-    .replace("import { easings } from '@react-spring/web';", "import SplitText from '../Nav/SettingsTabs/Xim3k/Greeting';")
-    .replace(/^const greetingAnimation.*$/gm, "")
-    .replace(/^ +(?:delay|textAlign|animationFrom|animationTo|easing|threshold|rootMargin)=.*$/gm, "");
-  await writeFile(landing, heading);
+  await patch("App.jsx", [
+    ["import { useEffect } from 'react';", "import { useEffect } from 'react';\nimport { QueryKeys } from 'librechat-data-provider';"],
+    ["    initializeFontSize();\n  }, []);", `    initializeFontSize();
+  }, []);
+  useEffect(() => {
+    const refreshModels = (event) => {
+      if (event.source !== window.parent || event.origin !== location.origin || event.data?.type !== 'xim3k-models-ready') return;
+      void queryClient.invalidateQueries([QueryKeys.models]);
+      void queryClient.invalidateQueries([QueryKeys.endpoints]);
+    };
+    window.addEventListener('message', refreshModels);
+    return () => window.removeEventListener('message', refreshModels);
+  }, [queryClient]);`],
+  ], client);
+  await patch("SplitText.tsx", [
+    ["  const [inView, setInView]", `  const root = document.documentElement;
+  const [reduced, setReduced] = useState(root.dataset.motion === 'reduced');
+  useEffect(() => {
+    const observer = new MutationObserver(() => setReduced(root.dataset.motion === 'reduced'));
+    observer.observe(root, { attributes: true, attributeFilter: ['data-motion'] });
+    return () => observer.disconnect();
+  }, [root]);
+  useEffect(() => {
+    if (reduced) onLetterAnimationComplete?.();
+  }, [reduced, onLetterAnimationComplete]);
+  const [inView, setInView]`],
+    ["      from: animationFrom,\n      to: inView", "      from: reduced ? animationTo : animationFrom,\n      immediate: reduced,\n      to: reduced ? animationTo : inView"],
+    ["      delay: i * delay,", "      delay: reduced ? 0 : i * delay,"],
+    ["[inView, text, delay, animationFrom, animationTo, easing, onLetterAnimationComplete]", "[inView, text, delay, animationFrom, animationTo, easing, reduced, onLetterAnimationComplete]"],
+  ], join(source, "packages", "client", "src", "components"));
+  await patch("Settings/Dialog.tsx", [
+    ["'flex-1 overflow-y-auto'", "'min-h-0 flex-1 overflow-y-auto overscroll-contain'"],
+    ["className=\"border-border-inset flex items-center", "className=\"border-border-inset flex shrink-0 items-center"],
+  ]);
   await patch("Input/Composer/Thinking.tsx", [
     ["<ThinkingControl\n      index={index}\n      setting={reasoning.setting}",
      "<ThinkingControl\n      index={index}\n      setting={{ ...reasoning.setting, options: reasoning.setting.options?.filter((level) => String(level).toLowerCase() !== 'none') }}"],

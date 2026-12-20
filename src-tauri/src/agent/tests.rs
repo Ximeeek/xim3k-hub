@@ -334,7 +334,7 @@ static FAKE_DRIVER: Driver = Driver {
     login_args: &[],
     open: |_| unreachable!("test factory handles adapter creation"),
     models: |probe| {
-        if !probe.env.is_empty() {
+        if probe.env.iter().any(|(key, _)| key == "CLAUDE_CONFIG_DIR") {
             thread::sleep(Duration::from_millis(100));
         }
         Ok(vec![serde_json::from_value(
@@ -344,7 +344,7 @@ static FAKE_DRIVER: Driver = Driver {
         .unwrap()])
     },
     usage: |probe: &Probe| {
-        if !probe.env.is_empty() {
+        if probe.env.iter().any(|(key, _)| key == "CLAUDE_CONFIG_DIR") {
             return Err("unavailable".into());
         }
         Ok(serde_json::from_value(json!({"plan":"pro","windows":[]})).unwrap())
@@ -572,10 +572,10 @@ fn models_cache_timeout_and_usage_failures_are_isolated() {
     assert!(agent.models_within("nope", Duration::ZERO).is_err());
     let usage = serde_json::to_value(agent.usage(None).unwrap()).unwrap();
     assert_eq!(usage[0]["plan"], "pro");
-    assert!(usage[1]["unavailable"]
-        .as_str()
-        .unwrap()
-        .contains("unavailable"));
+    assert_eq!(
+        usage[1]["error"],
+        "Could not read quota from this provider."
+    );
 }
 
 fn delegating() -> (tempfile::TempDir, Agent, mpsc::Receiver<Call>, String) {

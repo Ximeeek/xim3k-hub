@@ -15,6 +15,7 @@ export type Xim3kActions = {
   takeVaultDrop?: (projectId: string, token: string) => string[];
   openGraph: (id: string) => void;
   back: () => void;
+  modelsReady?: () => void;
 };
 
 class ApiError extends Error {
@@ -60,7 +61,9 @@ function settingsFrom(value: unknown, allowedPaths: ReadonlySet<string>): Projec
 }
 
 const routes = {
-  "providers/sign-in": "POST", "providers/rename": "POST",
+  "providers/sign-in": "GET, POST", "providers/sign-in/close": "POST", "providers/rename": "POST",
+  "providers/sign-in/open": "POST", "providers/sign-in/code": "POST", "providers/email": "POST",
+  "providers/quota": "POST", "providers/update-status": "POST", "providers/update": "POST", "providers/instructions": "POST",
   "providers/discover": "POST", "providers/api": "POST",
   providers: "GET", "providers/add": "POST", "providers/remove": "POST", "providers/login": "POST",
   "providers/sub-agent": "POST", project: "GET, POST", models: "POST",
@@ -110,14 +113,35 @@ export function createXim3kApi(store: AgentStore, forgetGeneration: (sessionId: 
 
       switch (route) {
         case "providers":
-          // A slow CLI or npm version lookup must not block the connection picker.
-          await Promise.race([
-            Promise.all(snapshot().state.providers.map(store.refreshProviderStatus)),
-            new Promise(resolve => setTimeout(resolve, 450)),
-          ]);
           return Response.json(providerData());
-        case "providers/sign-in":
-          return Response.json({ id: await store.signIn(string(body.kind)), ...providerData() });
+        case "providers/sign-in": {
+          const signIn = request.method === "POST" ? await store.signIn(string(body.kind)) : await store.signInStatus();
+          if (signIn?.state === "connected" && !snapshot().state.providers.some((p) => p.id === signIn.providerId)) await store.load();
+          return Response.json({ signIn, ...providerData() });
+        }
+        case "providers/sign-in/close":
+          await store.closeSignIn(string(body.attemptId));
+          break;
+        case "providers/sign-in/open":
+          await store.openSignIn(string(body.attemptId));
+          break;
+        case "providers/sign-in/code":
+          await store.submitSignIn(string(body.attemptId), string(body.code, 1024));
+          break;
+        case "providers/email":
+          return Response.json(await store.accountEmail(provider().id));
+        case "providers/quota": {
+          const account = provider();
+          await store.refreshUsage(account.id, true, body.force === true);
+          return Response.json(snapshot().usage[account.id] ?? null);
+        }
+        case "providers/update-status":
+          return Response.json(await store.checkProviderUpdate(string(body.kind)));
+        case "providers/update":
+          return Response.json(await store.updateProvider(string(body.kind)));
+        case "providers/instructions":
+          await store.openProviderInstructions(string(body.kind));
+          break;
         case "providers/rename":
           await requireSuccess(store.renameProvider(provider().id, string(body.label, 60)));
           return Response.json(providerData());
@@ -126,16 +150,18 @@ export function createXim3kApi(store: AgentStore, forgetGeneration: (sessionId: 
           const config = { base: string(body.base), key: string(body.key),
             models: string(body.models, 100000, true).split(/[,\n]/).map(s => s.trim()).filter(Boolean) };
           if (route === "providers/discover") return Response.json(await store.discoverModels(config));
+          const before = new Set(snapshot().state.providers.map(({ id }) => id));
           await requireSuccess(store.addApi(config, string(body.label, 60)));
-          return Response.json(providerData());
+          return Response.json({ ...providerData(), id: snapshot().state.providers.find(({ id }) => !before.has(id))?.id });
         }
         case "providers/add": {
           const kind = string(body.kind);
           if (!providerData().kinds.some((item) => item.kind === kind)) throw new ApiError("Unknown provider type.");
+          const before = new Set(snapshot().state.providers.map(({ id }) => id));
           await requireSuccess(store.addProvider(kind, string(body.label, 60).trim()));
-          const added = snapshot().state.providers.filter((item) => item.kind === kind && !snapshot().providerStatus[item.id]);
-          await Promise.all(added.map(store.refreshProviderStatus));
-          return Response.json(providerData());
+          const added = snapshot().state.providers.find((item) => item.kind === kind && !before.has(item.id));
+          if (added) void store.refreshProviderStatus(added);
+          return Response.json({ ...providerData(), id: added?.id });
         }
         case "providers/remove": {
           const account = provider();

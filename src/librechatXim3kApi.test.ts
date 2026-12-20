@@ -19,6 +19,8 @@ async function fixture() {
     ] }],
   };
   let settings = baseSettings;
+  const attempt = { attemptId: "attempt", kind: "claude" };
+  let pending = false;
   const call = vi.fn(async (command: string, args?: Record<string, unknown>) => {
     switch (command) {
       case "agent_state": return state;
@@ -42,7 +44,14 @@ async function fixture() {
       case "plugin:agent-checkpoints|diff": return { files: "file.ts", patch: "+line" };
       case "agent_meter": return { chat: [], project: [], active: false, rate: null };
       case "agent_get_session": return { session: state.projects[0].sessions[0], messages: [] };
-      case "agent_sign_in": return "account";
+      case "agent_sign_in":
+        pending = true;
+        return { ...attempt, state: "pending" };
+      case "agent_sign_in_status":
+        return pending ? { ...attempt, state: "connected", providerId: "account" } : null;
+      case "agent_sign_in_close":
+        pending = false;
+        return null;
       case "agent_api_models": return ["model-a", "model-b"];
       case "agent_rename_provider":
       case "agent_api_add": return null;
@@ -83,15 +92,20 @@ describe("LibreChat Agent settings API", () => {
     expect(call).toHaveBeenCalledWith("agent_api_add", {
       label: input.label, config: { base: input.base, key: input.key, models: ["model-a", "model-b"] },
     });
-    const signed = await request("providers/sign-in", { kind: "claude" });
-    expect((await request("providers/rename", { id: signed.data.id, label: "Home" })).status).toBe(200);
+    const started = await request("providers/sign-in", { kind: "claude" });
+    expect(started.data.signIn).toMatchObject({ attemptId: "attempt", state: "pending" });
+    const signed = await request("providers/sign-in");
+    expect(signed.data.signIn).toMatchObject({ state: "connected", providerId: "account" });
+    expect((await request("providers/rename", { id: signed.data.signIn.providerId, label: "Home" })).status).toBe(200);
+    await request("providers/sign-in/close", { attemptId: "attempt" });
+    expect((await request("providers/sign-in")).data.signIn).toBeNull();
   });
 
   it("lists providers and handles each account action", async () => {
     const { request, call } = await fixture();
     const { data } = await request("providers");
     expect(data.kinds[0].installed).toBe(false);
-    expect(data.status.account.installed).toBe(false);
+    expect(data.providers[0].id).toBe("account");
     expect((await request("providers/add", { kind: "claude", label: " Personal " })).status).toBe(200);
     expect(call).toHaveBeenCalledWith("agent_add_provider", { kind: "claude", label: "Personal" });
     expect((await request("providers/sub-agent", { id: "account", allow: true })).data.providers[0].allowSubAgent).toBe(true);
@@ -99,6 +113,13 @@ describe("LibreChat Agent settings API", () => {
     expect(call).toHaveBeenCalledWith("agent_provider_login", { id: "account" });
     expect((await request("providers/remove", { id: "account" })).status).toBe(200);
     expect(call).toHaveBeenCalledWith("agent_remove_provider", { id: "account" });
+  });
+
+  it("retries quota for just the requested account", async () => {
+    const { request, usage } = await fixture();
+    expect((await request("providers/quota", { id: "account", force: true })).status).toBe(200);
+    expect(usage).toHaveBeenCalledExactlyOnceWith("account", true);
+    expect((await request("providers/quota", { id: "missing" })).status).toBe(404);
   });
 
   it("reads usage for the iframe's current chat only", async () => {

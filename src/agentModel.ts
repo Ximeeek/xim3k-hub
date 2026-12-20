@@ -96,9 +96,13 @@ export function resolveProviderKinds(kinds: readonly ProviderKindInfo[], provide
   }
   return base;
 }
-export interface AgentProvider { id: string; kind: ProviderKind; label: string; profileDir: string | null; allowSubAgent: boolean; createdAt: Stamp }
+export interface AgentProvider { id: string; kind: ProviderKind; label: string; profileDir: string | null; allowSubAgent: boolean; createdAt: Stamp; email?: string | null }
+export type ProviderSignIn = { attemptId: string; kind: string } & (
+  { state: "pending"; needsCode?: boolean } | { state: "connected"; providerId: string } | { state: "failed"; message: string }
+);
 export interface AgentState { projects: AgentProject[]; providers: AgentProvider[] }
 export interface ProviderStatus { installed: boolean; version: string | null; error: string | null; latest?: string | null; outdated?: boolean }
+export interface ProviderUpdate { installed: string | null; available: string | null; outdated: boolean; canUpdate: boolean; instructions: boolean; error?: string | null }
 export interface AgentTool {
   toolUseId: string;
   name: string;
@@ -502,5 +506,6 @@ export interface ProviderUsage {
   windows: UsageWindow[];
   /** Why there are no windows, e.g. "Not exposed by Gemini" or "API key: no plan limits". */
   unavailable?: string;
+  error?: string;
   totals: UsageTotals;
 }

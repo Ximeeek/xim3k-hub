@@ -4,7 +4,7 @@ import { ProjectActivityStore } from "./projectActivity";
 import { EMPTY_MODELS, EMPTY_STATE, addUserMessage, applyAgentEvent, attachmentKind, descendantIds, emptyTranscript, findSession, newIds, projectOf, sessionSettings, setProviderSubAgent,
   setSessionSettings, setSessionStatus, toAgentState, toGitDiff, toGitStatus, toModelsState, toProviderKinds } from "./agentModel";
 import type { AgentEnvelope, AgentMessage, AgentMode, AgentProvider, AgentSession, AgentState, AttachmentPayload, Effort, GitDiff, GitState,
-  ModelsState, ProviderKind, ProviderKindInfo, ProviderStatus, ProviderUsage, Transcript } from "./agentModel";
+  ModelsState, ProviderKind, ProviderKindInfo, ProviderSignIn, ProviderStatus, ProviderUpdate, ProviderUsage, Transcript } from "./agentModel";
 
 import type { ProjectSettings, VaultScan } from "./agentModel";
 
@@ -12,7 +12,7 @@ type Transport = {
   call: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
   listen: (handler: (envelope: AgentEnvelope) => void) => Promise<() => void>;
   /** Limit windows and token totals; all provider instances when `providerId` is null. */
-  usage: (providerId: string | null) => Promise<ProviderUsage[]>;
+  usage: (providerId: string | null, force?: boolean) => Promise<ProviderUsage[]>;
   listenUsage: (handler: (usage: ProviderUsage) => void) => Promise<() => void>;
 };
 export type AgentSnapshot = {
@@ -40,6 +40,7 @@ export class AgentStore {
   private listeners = new Set<() => void>();
   private gitRequest = new Map<string, number>();
   private modelLoads = new Map<string, Promise<void>>();
+  private modelFailures = new Map<string, number>();
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   constructor(private transport: Transport) {}
 
@@ -202,11 +203,15 @@ export class AgentStore {
     catch (failure) { this.fail(failure); }
   };
 
-  signIn = async (kind: string) => {
-    const id = await this.transport.call<string>("agent_sign_in", { kind });
-    await this.load();
-    return id;
-  };
+  signIn = (kind: string) => this.transport.call<ProviderSignIn>("agent_sign_in", { kind });
+  signInStatus = () => this.transport.call<ProviderSignIn | null>("agent_sign_in_status");
+  closeSignIn = (attemptId: string) => this.transport.call<void>("agent_sign_in_close", { attemptId });
+  openSignIn = (attemptId: string) => this.transport.call<void>("agent_open_sign_in", { attemptId });
+  submitSignIn = (attemptId: string, code: string) => this.transport.call<void>("agent_submit_sign_in", { attemptId, code });
+  accountEmail = (id: string) => this.transport.call<string | null>("agent_account_email", { id });
+  checkProviderUpdate = (kind: string) => this.transport.call<ProviderUpdate>("agent_provider_update_status", { kind });
+  updateProvider = (kind: string) => this.transport.call<ProviderUpdate>("agent_update_provider", { kind });
+  openProviderInstructions = (kind: string) => this.transport.call<void>("agent_open_provider_instructions", { kind });
   renameProvider = (id: string, label: string) => this.run("agent_rename_provider", { id, label });
   discoverModels = (config: object) => this.transport.call<string[]>("agent_api_models", { config });
   addApi = (config: object, label: string) => this.run("agent_api_add", { config, label });
@@ -235,13 +240,19 @@ export class AgentStore {
     this.publish({ providerStatus: { ...this.snapshot.providerStatus, [provider.id]: status } });
   };
 
-  /** Cached per provider; a failed load is retried on the next call. */
-  loadModels = (providerId: string, force = false): Promise<void> => {
+  /** Failed discovery backs off during background catalog refreshes. */
+  loadModels = (providerId: string, force = false, background = false): Promise<void> => {
     const existing = this.modelLoads.get(providerId);
-    if (existing && !force) return existing;
+    if (existing) return existing;
     const current = this.snapshot.models[providerId];
-    if (current && !force && !current.error) return Promise.resolve();
-    const put = (next: ModelsState) => this.publish({ models: { ...this.snapshot.models, [providerId]: next } });
+    if (current && !force && (!current.error || (background && (this.modelFailures.get(providerId) ?? 0) > Date.now()))) return Promise.resolve();
+    const put = (next: ModelsState) => {
+      if (!next.loading) {
+        if (next.error) this.modelFailures.set(providerId, Date.now() + 30_000);
+        else this.modelFailures.delete(providerId);
+      }
+      this.publish({ models: { ...this.snapshot.models, [providerId]: next } });
+    };
     put({ ...(current ?? EMPTY_MODELS), loading: true });
     const run = this.transport.call("agent_models", { providerInstanceId: providerId })
       .then((raw) => put(toModelsState(raw)), (failure) => put({ ...EMPTY_MODELS, error: errorText(failure) }))
@@ -266,8 +277,12 @@ export class AgentStore {
   meter(sessionId: string) {
     return this.transport.call<import("./agentMeterModel").AgentMeter>("agent_meter", { sessionId });
   }
-  refreshUsage = async (providerId?: string, propagateError = false) => {
-    try { this.putUsage(await this.transport.usage(providerId ?? null)); }
+  refreshUsage = async (providerId?: string, propagateError = false, force?: boolean) => {
+    try {
+      const id = providerId ?? null;
+      const result = force ? await this.transport.usage(id, true) : await this.transport.usage(id);
+      this.putUsage(result);
+    }
     catch (failure) {
       this.fail(failure);
       if (propagateError) throw failure;

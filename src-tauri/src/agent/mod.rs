@@ -11,13 +11,15 @@ pub(crate) mod orchestrator;
 pub(crate) mod pricing;
 pub mod process;
 mod providers;
+pub mod sign_in;
 pub(crate) mod skill_suggest;
 pub(crate) mod storage;
 mod turns;
+pub mod updates;
 mod vaults;
 
 use crate::{
-    git, io,
+    git,
     usage::{self, ProviderUsage},
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -56,6 +58,8 @@ pub struct Provider {
     kind: String,
     label: String,
     profile_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    email: Option<String>,
     #[serde(default = "yes")]
     allow_sub_agent: bool,
     created_at: u64,
@@ -67,6 +71,7 @@ impl Provider {
             kind: kind.into(),
             label: label.into(),
             profile_dir: None,
+            email: None,
             allow_sub_agent: true,
             created_at: now_ms(),
         }
@@ -434,6 +439,7 @@ struct State {
     dirty_data: bool,
     dirty: HashSet<String>,
     adapter_ids: HashMap<String, u64>,
+    updating_providers: HashSet<String>,
     active_checkpoints: HashMap<String, checkpoints::Active>,
     rewinding: HashSet<String>,
     workers: HashMap<String, mpsc::Sender<Work>>,
@@ -464,6 +470,7 @@ impl State {
             dirty_data: false,
             dirty: HashSet::new(),
             adapter_ids: HashMap::new(),
+            updating_providers: HashSet::new(),
             active_checkpoints: HashMap::new(),
             rewinding: HashSet::new(),
             workers: HashMap::new(),
@@ -794,6 +801,7 @@ impl State {
             kind: kind.into(),
             label,
             profile_dir: Some(dir.to_string_lossy().into_owned()),
+            email: None,
             allow_sub_agent: kind != "api",
             created_at: now_ms(),
         };
@@ -954,6 +962,7 @@ type TestOpen =
 
 struct Inner {
     state: Mutex<State>,
+    sign_in: Mutex<Option<sign_in::Attempt>>,
     skill_jobs: Mutex<skill_suggest::Jobs>,
     checkpoint_io: Mutex<()>,
     deleg: Mutex<Delegations>,
@@ -962,6 +971,7 @@ struct Inner {
     models_cache: Mutex<HashMap<String, (Instant, Vec<ModelInfo>)>>,
     status_cache: Mutex<HashMap<String, (Instant, ProviderStatus)>>,
     usage: Mutex<usage::Usage>,
+    quota_checks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     flush_pending: AtomicBool,
     emitter: OnceLock<Emitter>,
     #[cfg(test)]
@@ -979,6 +989,7 @@ impl Agent {
         let usage = usage::Usage::load(&state.dir());
         Agent(Arc::new(Inner {
             state: Mutex::new(state),
+            sign_in: Mutex::default(),
             skill_jobs: Mutex::default(),
             checkpoint_io: Mutex::new(()),
             deleg: Mutex::new(Delegations::default()),
@@ -987,6 +998,7 @@ impl Agent {
             models_cache: Mutex::new(HashMap::new()),
             status_cache: Mutex::new(HashMap::new()),
             usage: Mutex::new(usage),
+            quota_checks: Mutex::default(),
             flush_pending: AtomicBool::new(false),
             emitter: OnceLock::new(),
             #[cfg(test)]
@@ -1128,6 +1140,7 @@ impl Agent {
         lock(&self.0.usage).forget(id);
         lock(&self.0.models_cache).remove(id);
         lock(&self.0.status_cache).remove(id);
+        lock(&self.0.quota_checks).remove(id);
         self.flush()
     }
     fn project_path(&self, id: &str) -> Result<PathBuf, String> {
@@ -1256,83 +1269,6 @@ pub async fn agent_interrupt(
     run(move || agent.interrupt(&session_id)).await
 }
 #[tauri::command]
-pub async fn agent_sign_in(kind: String, agent: tauri::State<'_, Agent>) -> Result<String, String> {
-    let agent = agent.inner().clone();
-    run(move || {
-        let args: &[&str] = match kind.as_str() {
-            "codex" => &["login"],
-            "claude" => &["auth", "login"],
-            "gemini" | "grok" => agent.resolve_driver(&kind)?.login_args,
-            _ => return Err("Unsupported browser sign-in".into()),
-        };
-        let driver = agent.resolve_driver(&kind)?;
-        let cli = agent.cli_for(driver)?;
-        let root = agent.with(|s| s.dir().join("profiles"));
-        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-        let temp = tempfile::tempdir_in(root).map_err(|e| e.to_string())?;
-        let mut child = io::command(cli)
-            .args(args)
-            .envs(providers::profile_env(driver, temp.path().to_str()))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        let _job = io::ProcessJob::attach(&child).inspect_err(|_| {
-            let _ = child.kill();
-            let _ = child.wait();
-        })?;
-        let start = Instant::now();
-        loop {
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                if !status.success() {
-                    return Err("Sign-in failed. Check your CLI version and retry.".into());
-                }
-                break;
-            }
-            if start.elapsed() > Duration::from_secs(300) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("Sign-in timed out.".into());
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        let id = agent.with(|s| {
-            // Grok stores its login globally. Reuse that identity across reconnects.
-            if driver.home_env.is_none() {
-                if let Some(p) = s
-                    .data
-                    .providers
-                    .iter()
-                    .find(|p| p.kind == kind && p.profile_dir.is_none())
-                {
-                    return Ok(p.id.clone());
-                }
-                let provider = Provider::default_for(&kind, driver.label);
-                s.data.dismissed_defaults.remove(&kind);
-                s.data.providers.push(provider.clone());
-                s.ensure_orchestrators();
-                s.dirty_data = true;
-                return Ok(provider.id);
-            }
-            let p = s.add_provider(&kind, driver.label)?;
-            let dir = Path::new(p.profile_dir.as_deref().unwrap());
-            if fs::remove_dir(dir)
-                .and_then(|_| fs::rename(temp.path(), dir))
-                .is_err()
-            {
-                s.remove_provider(&p.id)?;
-                return Err("Could not save login.".to_string());
-            }
-            Ok(p.id)
-        })?;
-        agent.flush()?;
-        Ok(id)
-    })
-    .await
-}
-
-#[tauri::command]
 pub async fn agent_rename_provider(
     id: String,
     label: String,
@@ -1399,10 +1335,18 @@ pub async fn agent_models(
 #[tauri::command(rename_all = "camelCase")]
 pub async fn agent_usage(
     provider_id: Option<String>,
+    force: Option<bool>,
     agent: tauri::State<'_, Agent>,
 ) -> Result<Vec<ProviderUsage>, String> {
     let agent = agent.inner().clone();
-    run(move || agent.usage(provider_id.as_deref())).await
+    run(move || {
+        if force.unwrap_or(false) {
+            agent.usage_inner(provider_id.as_deref(), true)
+        } else {
+            agent.usage(provider_id.as_deref())
+        }
+    })
+    .await
 }
 #[tauri::command(rename_all = "camelCase")]
 pub async fn agent_meter(

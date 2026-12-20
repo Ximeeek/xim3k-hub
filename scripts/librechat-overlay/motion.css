@@ -1,6 +1,4 @@
-.xim-word { display: inline-block; }
 @media (prefers-reduced-motion: no-preference) {
-  .xim-word { animation: xim-rise 540ms cubic-bezier(.16,1,.3,1) backwards; }
   .animate-composer-popover[data-state="open"], .xim-panel {
     animation: xim-rise 240ms cubic-bezier(.16,1,.3,1) backwards;
   }
@@ -50,3 +48,15 @@
 }
 @keyframes xim-reveal { from { opacity: 0; } }
 @keyframes xim-meter { from { transform: scaleX(0); } }
+
+.xim-account-email {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  filter: blur(5px);
+  user-select: none;
+}
+.xim-account-email:hover {
+  filter: none;
+  user-select: text;
+}

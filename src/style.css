@@ -85,10 +85,16 @@ svg {
   flex-shrink: 0;
 }
 .app-shell {
+  display: flex;
+  flex-direction: column;
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
   padding-top: var(--titlebar-height, 40px);
+}
+.lc-shell-frame {
+  flex: 1;
+  min-height: 0;
 }
 .sidebar {
   width: 216px;

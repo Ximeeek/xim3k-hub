@@ -1,10 +1,12 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { QueryKeys } from 'librechat-data-provider';
 import { Bot, LogIn, Plus, Trash2, X } from 'lucide-react';
 import { Button, Switch, useToastContext } from '@librechat/client';
-import type { AgentProvider, ProviderKindInfo, ProviderStatus } from './agentModel';
+import type { AgentProvider, ProviderKindInfo, ProviderSignIn, ProviderStatus } from './agentModel';
 import { Limits } from './Usage';
+import ProviderUpdates from './ProviderUpdates';
+import './motion.css';
 import type { ProviderUsage } from './agentModel';
 import { Action, Mark, api, card, field, note, tile, useData, useOperation } from './shared';
 
@@ -22,29 +24,127 @@ const loginHint: Record<string, string> = {
 const names: Record<string, string> = { codex: 'OpenAI', claude: 'Claude', gemini: 'Antigravity', grok: 'Grok' };
 const cliNames: Record<string, string> = { codex: 'Codex', claude: 'Claude Code', gemini: 'agy', grok: 'Grok' };
 
+type SignInData = ProviderData & { signIn: ProviderSignIn | null };
+
+function AccountEmail({ provider }: { provider: AgentProvider }) {
+  const { id, kind, email } = provider;
+  const [discovered, setDiscovered] = useState<string | null>(null);
+  useEffect(() => {
+    if (email || !['codex', 'claude', 'gemini'].includes(kind)) return;
+    let active = true;
+    void api<string | null>('providers/email', { id }).then(value => {
+      if (active) setDiscovered(value);
+    }, () => {});
+    return () => { active = false; };
+  }, [email, id, kind]);
+  const address = email || discovered;
+  return address ? <p className={note}><span className="xim-account-email">{address}</span></p> : null;
+}
+
+function AccountQuota({ id, refresh }: { id: string; refresh: number }) {
+  const [usage, setUsage] = useState<ProviderUsage>();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const previous = useRef({ refresh, retry });
+
+  useEffect(() => {
+    let current = true;
+    const force = previous.current.refresh !== refresh || previous.current.retry !== retry;
+    previous.current = { refresh, retry };
+    setLoading(true);
+    setError('');
+    void api<ProviderUsage | null>('providers/quota', { id, force }).then(result => {
+      if (!current) return;
+      setUsage(result ?? undefined);
+      setError(result?.error ?? '');
+    }, () => {
+      if (current) setError('Could not read quota from this provider.');
+    }).finally(() => {
+      if (current) setLoading(false);
+    });
+    return () => { current = false; };
+  }, [id, refresh, retry]);
+
+  if (loading) return <p role="status" className={note}>Loading quota…</p>;
+  return <>
+    <Limits usage={usage} />
+    {error ? <div role="alert" className={note}>
+      {error} <button type="button" className="underline" onClick={() => setRetry(n => n + 1)}>Retry quota</button>
+    </div> : !usage?.windows.length && <p className={note}>{usage?.unavailable ?? 'Quota unavailable.'}</p>}
+  </>;
+}
+
 export default function Providers() {
-  const limits = useData<{ usage: Record<string, ProviderUsage> }>('usage');
+  const [quotaRefresh, setQuotaRefresh] = useState(0);
   const [removing, setRemoving] = useState('');
   const { data, setData, error, reload } = useData<ProviderData>('providers');
   const client = useQueryClient();
   const refreshModels = () => {
     void client.invalidateQueries([QueryKeys.endpoints]);
     void client.invalidateQueries([QueryKeys.models]);
-    limits.reload();
   };
   const { busy, run } = useOperation();
   const [label, setLabel] = useState('');
   const [kind, setKind] = useState('');
-  const [adding, setAdding] = useState(true);
   const [account, setAccount] = useState('');
   const [base, setBase] = useState('');
   const [key, setKey] = useState('');
   const [models, setModels] = useState('');
-  const [waiting, setWaiting] = useState('');
+  const [attempt, setAttempt] = useState<ProviderSignIn | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [signInError, setSignInError] = useState('');
+  const [signInCode, setSignInCode] = useState('');
+  const mutating = useRef(false);
   const reset = () => {
     setKind(''); setAccount(''); setLabel(''); setBase(''); setKey(''); setModels('');
   };
   const { showToast } = useToastContext();
+
+  useEffect(() => {
+    let mounted = true;
+    let checking = false;
+    const recheck = async () => {
+      if (checking || mutating.current) return;
+      checking = true;
+      try {
+        const { signIn, ...next } = await api<SignInData>('providers/sign-in');
+        if (!mounted || mutating.current) return;
+        if (signIn?.state === 'pending') {
+          setAttempt(current => current?.state === 'pending' &&
+            current.attemptId === signIn.attemptId && current.needsCode === signIn.needsCode ? current : signIn);
+          return;
+        }
+        setAttempt(null);
+        if (!signIn) return;
+        if (signIn.state === 'connected') {
+          const provider = next.providers.find(p => p.id === signIn.providerId);
+          setData(next);
+          setAccount(signIn.providerId);
+          setKind(signIn.kind);
+          setLabel(provider?.label || names[signIn.kind]);
+          void client.invalidateQueries([QueryKeys.endpoints]);
+          void client.invalidateQueries([QueryKeys.models]);
+        } else {
+          setSignInError(signIn.message);
+        }
+        await api('providers/sign-in/close', { attemptId: signIn.attemptId });
+      } catch {
+        if (mounted) setSignInError('Could not check sign-in. Return to Providers or try again.');
+      } finally { checking = false; }
+    };
+    void recheck();
+    const poll = attempt?.state === 'pending' ? setInterval(recheck, 750) : undefined;
+    window.addEventListener('focus', recheck);
+    if (window.parent !== window) window.parent.addEventListener('focus', recheck);
+    return () => {
+      mounted = false;
+      clearInterval(poll);
+      window.removeEventListener('focus', recheck);
+      if (window.parent !== window) window.parent.removeEventListener('focus', recheck);
+    };
+  }, [attempt?.state, client, setData]);
+
   if (error) return <p role="alert">{error} <Button onClick={reload}>Retry</Button></p>;
   if (!data) return <p role="status">Loading providers…</p>;
   const changeAccount = (operation: string, body: object) =>
@@ -54,35 +154,72 @@ export default function Providers() {
     });
   const kinds = new Map(data.kinds.map((entry) => [entry.kind, entry]));
 
-  const signIn = (name: string) => void run(async () => {
-    setWaiting(name);
+  const signIn = async (name: string) => {
+    if (mutating.current) return;
+    mutating.current = true;
+    setStarting(true);
+    setSignInError('');
+    setSignInCode('');
     try {
-      const result = await api<ProviderData & { id: string }>('providers/sign-in', { kind: name });
-      setData(result);
-      setAccount(result.id);
-      setKind(name);
-      setLabel(names[name]);
-    } finally { setWaiting(''); }
-  });
+      const result = await api<SignInData>('providers/sign-in', { kind: name });
+      setAttempt(result.signIn);
+    } catch (failure) {
+      setSignInError(failure instanceof Error ? failure.message : 'Could not start sign-in.');
+    } finally {
+      mutating.current = false;
+      setStarting(false);
+    }
+  };
+
+  const cancel = async () => {
+    if (!attempt || mutating.current) return;
+    mutating.current = true;
+    try {
+      await api('providers/sign-in/close', { attemptId: attempt.attemptId });
+      setAttempt(null);
+      setSignInCode('');
+    } catch {
+      setSignInError('Could not cancel sign-in. Try again.');
+    } finally { mutating.current = false; }
+  };
   const apiForm = kind === 'api';
   const popular = Object.keys(names);
   return <div className="space-y-3">
-    {adding && <section className={card + ' xim-panel space-y-3'} aria-label="Add account">
+    <section className={card + ' xim-panel space-y-3'} aria-label="Add account">
       <header className="flex items-center justify-between">
-        <h4 className="font-medium">{account ? 'Connected · Name this account' : apiForm ? 'API key' : kind ? kinds.get(kind)?.label : 'Connect a provider'}</h4>
-        <Action icon={X} label="Close" disabled={busy} onClick={() => { reset(); setAdding(false); }} />
+        <h4 className="font-medium">Connect Provider</h4>
+        {(attempt || kind) && <Action icon={X} label={attempt ? 'Cancel sign-in' : 'Close account form'} disabled={busy}
+          onClick={() => attempt ? void cancel() : reset()} />}
       </header>
-      {waiting ? <p role="status" className={note}>Finish signing in in your browser. This window will update automatically.</p>
+      {signInError && <p role="alert" className={note}>{signInError}</p>}
+      {attempt?.state === 'pending' && attempt.needsCode ? <form className="space-y-2" onSubmit={event => {
+        event.preventDefault();
+        void run(async () => {
+          await api('providers/sign-in/code', { attemptId: attempt.attemptId, code: signInCode });
+          setSignInCode('');
+          setSignInError('');
+        });
+      }}>
+        <Button type="button" variant="outline" onClick={() => void run(async () => {
+          await api('providers/sign-in/open', { attemptId: attempt.attemptId });
+        })}>Open Google sign-in</Button>
+        <input className={field} type="password" autoComplete="off" maxLength={1024}
+          aria-label="Google authorization code" placeholder="Google authorization code"
+          value={signInCode} onChange={event => setSignInCode(event.target.value)} />
+        <Button type="submit" disabled={busy || !signInCode.trim()}>Finish sign-in</Button>
+      </form> : starting || attempt ?
+        <p role="status" className={note}>Finish signing in in your browser. You can return here while sign-in is pending.</p>
       : kind ? <form className="xim-panel space-y-3" onSubmit={(event) => {
         event.preventDefault();
         void run(async () => {
           const route = account ? 'rename' : apiForm ? 'api' : 'add';
           setData(await api<ProviderData>('providers/' + route, apiForm ? { base, key, models, label } : { kind, label, id: account }));
           refreshModels();
-          reset(); setAdding(false);
+          reset();
           showToast({ message: 'Account saved. Start a new chat to choose a model.', status: 'success' });
         });
       }}>
+        <p className={note}>{account ? 'Connected. Name this account.' : apiForm ? 'API key' : kinds.get(kind)?.label}</p>
         <input autoFocus className={field} aria-label="Account name" placeholder="Account name" required
           maxLength={60} value={label} onChange={(e) => setLabel(e.target.value)} />
         {apiForm && <>
@@ -108,7 +245,7 @@ export default function Providers() {
           {popular.map((name) => {
             const installed = kinds.get(name)?.installed;
             return <button key={name} type="button" className={tile + ' xim-tile flex items-center gap-3 text-left'} disabled={busy || !installed}
-              onClick={() => signIn(name)}>
+              onClick={() => void signIn(name)}>
               <span aria-hidden="true"><Mark kind={name} size={30} /></span>
               <span>{names[name]}<small className={note + ' block'}>
                 {installed ? 'Sign in with browser' : 'Requires ' + cliNames[name] + ' CLI'}
@@ -132,10 +269,10 @@ export default function Providers() {
           </div>
         </details>
       </>}
-    </section>}
+    </section>
     <div className="flex items-center justify-between">
       <h4 className="font-medium">Connected providers</h4>
-      <button className={note + ' hover:underline'} onClick={limits.reload}>Refresh limits</button>
+      <button className={note + ' hover:underline'} onClick={() => setQuotaRefresh(n => n + 1)}>Refresh limits</button>
     </div>
     <div className="grid gap-3 sm:grid-cols-2">
       {data.providers.filter((p) => p.profileDir != null || kinds.get(p.kind)?.installed).map((provider) => {
@@ -144,18 +281,17 @@ export default function Providers() {
         const status = data.status[id];
         const installed = provider.kind === 'api' || (status?.installed ?? entry?.installed);
         const statusLabel = status?.error || (installed ? status?.version || 'Installed' : 'Not installed');
-        const update = installed && status?.outdated && status.latest ? status.latest : '';
         return <article key={id} className={card + ' xim-provider-card flex min-w-0 flex-col gap-2'}>
           <div className="flex items-start gap-2">
             <Mark kind={provider.kind} size={26} />
             <div className="min-w-0 flex-1">
               <h4 className="truncate font-medium">{provider.kind === 'api' ? 'API key' : entry?.label ?? provider.kind}</h4>
               <p className={note + ' truncate'} title={provider.label}>{provider.label}</p>
+              <AccountEmail provider={provider} />
             </div>
             <span className={'mt-1.5 size-2.5 shrink-0 rounded-full ' +
-              (status?.error ? 'bg-status-error' : update ? 'bg-yellow-500' : installed ? 'bg-status-success' : 'bg-text-tertiary')}
-              role="img" aria-label={update ? `${statusLabel}, update ${update} available` : statusLabel}
-              title={update ? `${statusLabel} · update ${update} available` : statusLabel} />
+              (status?.error ? 'bg-status-error' : installed ? 'bg-status-success' : 'bg-text-tertiary')}
+              role="img" aria-label={statusLabel} title={statusLabel} />
           </div>
           <div className="flex flex-wrap items-center gap-1">
             <div className="flex min-h-10 items-center gap-1 rounded-lg" title="Allow as sub-agent">
@@ -177,14 +313,11 @@ export default function Providers() {
               <Button variant="outline" disabled={busy} onClick={() => setRemoving('')}>Cancel</Button>
             </div>
           </div>}
-          <Limits usage={limits.data?.usage[id]} />
+          <AccountQuota id={id} refresh={quotaRefresh} />
           {status?.error && <p role="alert" className={note + ' break-words'}>{status.error}</p>}
-          {update && <p role="status" className={note + ' break-words text-yellow-600 dark:text-yellow-400'}>
-            ⚠ Update available: {update} (installed {status?.version}). Update the CLI to get the latest models and fixes.
-          </p>}
         </article>;
       })}
-      {!adding && <Button variant="outline" onClick={() => setAdding(true)}><Plus size={16} /> Add account</Button>}
     </div>
+    <ProviderUpdates kinds={data.kinds.filter(entry => entry.kind !== 'api')} />
   </div>;
 }

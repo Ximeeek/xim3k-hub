@@ -1592,7 +1592,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       // ---- Endpoints, models, agents ----
       if (path === "/api/endpoints") {
         if (method !== "GET") return apiError("Method not allowed.", 405);
-        await Promise.allSettled(
+        // The model catalog refresh also refreshes this endpoint's effort metadata.
+        if (!actions?.modelsReady) await Promise.allSettled(
           store.getSnapshot().state.providers.filter((p) => declaresEfforts(p.kind)).map((p) => store.loadModels(p.id)),
         );
         return json(buildEndpointsPayload());
@@ -1606,7 +1607,19 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           ? ([endpointToProvider.get(requestedEndpoint)].filter(Boolean) as AgentProvider[])
           : snap.state.providers;
 
-        await Promise.allSettled(targets.map((p) => store.loadModels(p.id)));
+        const background = !!actions?.modelsReady && !requestedEndpoint;
+        const discovery = Promise.allSettled(targets.map((p) => store.loadModels(p.id, false, background)));
+        if (actions?.modelsReady && !requestedEndpoint) {
+          // Return the cached catalog promptly, then refresh it as each slow CLI answers.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const quick = await Promise.race([discovery.then(() => true), new Promise<false>((resolve) => {
+            timer = setTimeout(() => resolve(false), 120);
+          })]);
+          clearTimeout(timer);
+          if (!quick) void discovery.then(actions.modelsReady);
+        } else {
+          await discovery;
+        }
         const after = store.getSnapshot();
         const out: Record<string, string[]> = {};
         for (const p of targets) {
