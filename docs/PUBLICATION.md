@@ -108,15 +108,15 @@ The original v0.1.0, v0.2.0 and v0.2.1 installer assets were withdrawn because t
 
 [Release v0.2.1](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.2.1) replaces placeholder client symbols with 13 locally bundled product marks styled for the hub. Cline and Roo use their own marks in editor hosts, and VS Code is visually distinct from Copilot. Source URLs, attribution notices and the scope of validation are recorded in [CLIENT-LOGOS.md](CLIENT-LOGOS.md).
 
-The release contains the Windows x64 installer, SHA-256 checksums, a build manifest, new screenshots and WebView logo-loading evidence. The v0.2.0 release and earlier commits remain available.
+The release originally included the Windows x64 installer, SHA-256 checksums, a build manifest, new screenshots and WebView logo-loading evidence. The installer was later withdrawn.
 
 ## v0.2.0 — AI client connections
 
 [Release v0.2.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.2.0) adds detected local AI-client destinations, additive one-click MCP connection and guarded Undo. Native configuration handling and the interface are separate commits, followed by documentation and repeatable integration checks. No existing commits were rewritten.
 
-Installer: `xim3k-hub_0.2.0_x64-setup.exe` (2,968,729 bytes). SHA-256: `ce68687ebc055aa958bfbdfc6d677a16d0978b633c803540e23a37f940a37d24`.
+Withdrawn installer: `xim3k-hub_0.2.0_x64-setup.exe` (2,968,729 bytes). SHA-256: `ce68687ebc055aa958bfbdfc6d677a16d0978b633c803540e23a37f940a37d24`.
 
-The release includes checksums, a build manifest, the feature validation report, executable/UI evidence and screenshots. See [AI client validation](AI-CLIENT-VALIDATION.md) for the exact coverage and its limits. The earlier MCP compatibility PRs below remain a separate publication and were not modified by this feature.
+The release originally included checksums, a build manifest, the feature validation report, executable/UI evidence and screenshots. The installer and screenshot ZIP were later withdrawn. See [AI client validation](AI-CLIENT-VALIDATION.md) for the exact coverage and its limits. The earlier MCP compatibility PRs below remain a separate publication and were not modified by this feature.
 
 Published on 2026-12-07 to [Ximeeek/xim3k-hub](https://github.com/Ximeeek/xim3k-hub), a public repository. The initial implementation commit is `cfd2246395206924f61b7c585d57945368c7bbeb`. Commits were created from the actual local changes using the configured Git identity and current timestamps.
 
@@ -124,7 +124,7 @@ Published on 2026-12-07 to [Ximeeek/xim3k-hub](https://github.com/Ximeeek/xim3k-
 
 [Release v0.1.0](https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.1.0) originally provided the tested Windows x64 NSIS installer, SHA-256 checksums, build manifest, validation report and integration evidence. The withdrawn installer was the locally validated release binary; publication did not change runtime code.
 
-Installer: `xim3k-hub_0.1.0_x64-setup.exe` (2,834,372 bytes).
+Withdrawn installer: `xim3k-hub_0.1.0_x64-setup.exe` (2,834,372 bytes).
 
 SHA-256: `d47deefba6f14e1fad2e6152c69e448036c97f918c4a2ec64aa76458cab014c0`.
 
