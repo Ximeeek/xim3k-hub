@@ -151,6 +151,43 @@ export async function applyOverlay(source) {
     [".split-parent .will-change-transform", ".split-parent .xim-greeting-letter"],
     ["pb-16 transition-all duration-200", "pb-16"],
   ], chat);
+  // The Hub list already includes standalone sessions. "unassigned" is not a project ID.
+  await patch("../UnifiedSidebar/ConversationsSection.tsx", [
+    ["      projectId: scopeToUnassigned ? 'unassigned' : undefined,", "      projectId: undefined,"],
+    ["accountHasProjects={scopeToUnassigned && hasProjects}", "accountHasProjects={false}"],
+  ]);
+  await patch("../Conversations/Convo.tsx", [
+    ["      {!workspace && leading}", ""],
+    ["      {workspace && leading}", "      {leading}"],
+  ]);
+  await patch("../Conversations/ProjectBadge.tsx", [
+    ["me-1 flex shrink-0 items-center", "me-1 flex min-w-0 max-w-[42%] items-center gap-1 text-xs"],
+    ['<span id={labelId} className="sr-only">', '<span className="truncate" aria-hidden="true">{name}</span><span id={labelId} className="sr-only">'],
+  ]);
+  await patch("../Conversations/ProjectsSection.tsx", [
+    ["          onPointerEnter={(event) => {", `          onContextMenu={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setReached(true);
+            setIsMenuOpen(true);
+          }}
+          onPointerEnter={(event) => {`],
+  ]);
+  await patch("../Projects/ProjectRow.tsx", [
+    ["    <div\n      className={cn(", `    <div
+      onContextMenu={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        setMenuOpen(true);
+      }}
+      className={cn(`],
+    ["onOpenChange={setMenuOpen}", "controlledOpen={menuOpen} onOpenChange={setMenuOpen}"],
+  ]);
+  await patch("../Projects/ProjectActions.tsx", [
+    ["  reveal = false,", "  controlledOpen,\n  reveal = false,"],
+    ["  reveal?: boolean;", "  controlledOpen?: boolean;\n  reveal?: boolean;"],
+    ["const [open, setOpenState] = useState(false);", "const [internalOpen, setOpenState] = useState(false);\n  const open = controlledOpen ?? internalOpen;"],
+  ]);
   await patch("Settings/Dialog.tsx", [
     ["'flex-1 overflow-y-auto'", "'min-h-0 flex-1 overflow-y-auto overscroll-contain'"],
     ["className=\"border-border-inset flex items-center", "className=\"border-border-inset flex shrink-0 items-center"],
