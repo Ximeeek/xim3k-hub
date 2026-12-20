@@ -938,6 +938,33 @@ describe("librechatBridge", () => {
     expect(f.call.mock.calls.filter(([command]) => command === "agent_send")).toHaveLength(2);
   });
 
+  it("uses the composer's per-turn effort and clears it when Auto is submitted", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+    for (const [value, expected, marker] of [
+      ["low", { effort: "low" }, undefined],
+      ["high", { effort: "high" }, "Thinking: Low → High"],
+      ["unset", { clearEffort: true }, "Thinking: High → Default"],
+    ] as const) {
+      const start = await f.reqJson("/api/agents/chat/prov-claude", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          conversationId: "sess-older",
+          text: value,
+          reasoningOverride: { key: "effort", value },
+        }),
+      });
+      expect(start.status).toBe(200);
+      expect(f.call).toHaveBeenLastCalledWith("agent_send", expect.objectContaining(expected));
+      f.emit({ sessionId: "sess-older", event: { kind: "done", durationMs: 1, costUsd: null } });
+      const response = await f.req(`/api/agents/chat/stream/${start.data.streamId}`);
+      if (marker) {
+        expect(parseSseFrames(await response.text()).at(-1)?.requestMessage.xim3kChanges).toEqual([marker]);
+      }
+    }
+  });
+
   it("displays existing model=null sessions as first model while sending backend default", async () => {
     const f = createTestFixture({
       projects: [

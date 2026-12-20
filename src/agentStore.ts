@@ -174,7 +174,13 @@ export class AgentStore {
       state: setSessionStatus(settings, sessionId, "running"),
       transcripts: { ...this.snapshot.transcripts, [sessionId]: next },
     });
-    try { await this.transport.call("agent_send", { sessionId, prompt, model: model === null ? "" : model, effort: effort ?? undefined, mode, attachments, messageId, retryMessageId, ...(providerId && { providerId }) }); }
+    try {
+      await this.transport.call("agent_send", {
+        sessionId, prompt, model: model === null ? "" : model, effort: effort ?? undefined,
+        ...(effort === null && { clearEffort: true }),
+        mode, attachments, messageId, retryMessageId, ...(providerId && { providerId }),
+      });
+    }
     catch (failure) {
       const state = switching && previous ? setSessionSettings(this.snapshot.state, sessionId,
         { ...sessionSettings(previous), providerInstanceId: previous.providerInstanceId }) : this.snapshot.state;

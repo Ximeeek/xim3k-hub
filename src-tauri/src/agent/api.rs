@@ -278,10 +278,14 @@ impl Adapter for Chat {
             messages.push(json!({"role":"system","content":text}));
         }
         messages.push(json!({"role":"user","content":turn.prompt}));
+        let mut payload = json!({"model":model,"messages":messages});
+        if let Some(effort) = turn.effort {
+            payload["reasoning_effort"] = json!(effort);
+        }
         let request = self
             .config
             .request(reqwest::Method::POST, "chat/completions")?
-            .json(&json!({"model":model,"messages":messages}));
+            .json(&payload);
         let emit = self.emit.clone();
         self.task = Some(tauri::async_runtime::spawn(async move {
             let start = Instant::now();

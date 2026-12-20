@@ -241,7 +241,11 @@ impl Agent {
                 if let Some(model) = model {
                     session.model = model;
                 }
-                session.effort = opts.effort.or(session.effort);
+                session.effort = if opts.clear_effort {
+                    None
+                } else {
+                    opts.effort.or(session.effort)
+                };
             }
             session.mode = opts.mode.unwrap_or(session.mode);
             session.updated_at = now_ms();

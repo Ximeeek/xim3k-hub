@@ -1259,13 +1259,18 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     }
     const resolvedBackendModel = modelToSend === undefined ? (session.model ?? null) : modelToSend;
     const displayModel = modelMap.toDisplay(resolvedBackendModel);
-    const rawEffort =
+    const override = body.reasoningOverride as { key?: unknown; value?: unknown } | undefined;
+    const composerEffort = override &&
+      (override.key === "reasoning_effort" || override.key === "effort" || override.key === "thinkingLevel") &&
+      typeof override.value === "string" ? override.value : undefined;
+    const rawEffort = composerEffort ?? (
       (typeof body.effort === "string" && body.effort) ||
       (typeof body.reasoning_effort === "string" && body.reasoning_effort) ||
       (typeof body.thinkingLevel === "string" && body.thinkingLevel) ||
-      null;
+      null);
     const effortToSend: Effort | null | undefined =
-      rawEffort && rawEffort.toLowerCase() !== "none" ? rawEffort : undefined;
+      rawEffort === "auto" || rawEffort === "unset" ? null :
+        rawEffort && ["low", "medium", "high", "xhigh", "max"].includes(rawEffort) ? rawEffort : undefined;
     const modeToSend = body.mode === "plan" ? ("plan" as const) : undefined;
 
     if (prior?.active || findSession(store.getSnapshot().state, session.id)?.status === "running") {
@@ -1282,7 +1287,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     const turnSettings: TurnConfiguration = retryingUser?.turnSettings ?? {
       providerId: provider.id, providerKind: provider.kind, accountLabel,
       model: resolvedBackendModel,
-      effort: effortToSend ?? (switchingProvider ? null : session.effort ?? null),
+      effort: effortToSend === undefined ? (switchingProvider ? null : session.effort ?? null) : effortToSend,
     };
     const previous = history.slice(0, startIndex).reverse().find(item => item.role === "user");
     const changes = configurationChanges(previous?.turnSettings, turnSettings);

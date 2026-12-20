@@ -121,7 +121,7 @@ export interface TurnConfiguration {
 export function configurationChanges(before?: TurnConfiguration, after?: TurnConfiguration): string[] {
   if (!before || !after) return [];
   const name = (kind: string) => kind === "codex" ? "OpenAI" : kind === "api" ? "OpenAI-compatible API" : providerName(kind);
-  const label = (value: string | null) => value ? value[0].toUpperCase() + value.slice(1) : "Default";
+  const label = (value: string | null) => value ? effortLabel(value) : "Default";
   const changes = [];
   if (before.providerKind !== after.providerKind) {
     changes.push(name(before.providerKind) + " → " + name(after.providerKind));
