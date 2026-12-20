@@ -960,7 +960,9 @@ describe("librechatBridge", () => {
       f.emit({ sessionId: "sess-older", event: { kind: "done", durationMs: 1, costUsd: null } });
       const response = await f.req(`/api/agents/chat/stream/${start.data.streamId}`);
       if (marker) {
-        expect(parseSseFrames(await response.text()).at(-1)?.requestMessage.xim3kChanges).toEqual([marker]);
+        expect(parseSseFrames(await response.text()).at(-1)).toMatchObject({
+          requestMessage: { xim3kChanges: [marker] },
+        });
       }
     }
   });
