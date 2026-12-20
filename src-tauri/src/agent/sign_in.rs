@@ -311,6 +311,26 @@ fn normalized_email(email: &str) -> Option<String> {
     .then(|| email.to_owned())
 }
 
+pub(super) fn masked_label(value: &str) -> Option<String> {
+    let email = normalized_email(value)?;
+    let (local, domain) = email.split_once('@')?;
+    let prefix: String = local
+        .chars()
+        .take(4.min(local.chars().count().saturating_sub(1)))
+        .collect();
+    Some(format!("{prefix}…@{}…", domain.chars().next()?))
+}
+
+#[test]
+fn labels_hide_identity() {
+    assert_eq!(
+        masked_label("alexander@gmail.com").as_deref(),
+        Some("alex…@g…")
+    );
+    assert_eq!(masked_label("a@test.com").as_deref(), Some("…@t…"));
+    assert!(masked_label("invalid").is_none());
+}
+
 fn account_email(kind: &str, cli: &Path, env: &[(String, String)]) -> Option<String> {
     let email = match kind {
         "codex" => adapters::codex::account_email(&Probe {
@@ -351,7 +371,7 @@ pub async fn agent_account_email(
         }
         let stored = agent.with(|state| state.provider(&id).ok().and_then(|p| p.email.clone()));
         if stored.is_some() {
-            return Ok(stored);
+            return Ok(stored.as_deref().and_then(masked_label));
         }
         let driver = agent.resolve_driver(&kind)?;
         let Ok(cli) = agent.cli_for(driver) else {
@@ -372,7 +392,7 @@ pub async fn agent_account_email(
             });
             agent.flush_soon();
         }
-        Ok(email)
+        Ok(email.as_deref().and_then(masked_label))
     })
     .await
 }
@@ -557,6 +577,10 @@ impl Agent {
                     return Err("This account is already connected.".into());
                 }
                 let mut provider = Provider::default_for(driver.kind, driver.label);
+                provider.label = email
+                    .as_deref()
+                    .and_then(masked_label)
+                    .unwrap_or_else(|| "Account".into());
                 provider.email = email;
                 if driver.home_env.is_some() {
                     let dir = state.dir().join("profiles").join(&provider.id);
