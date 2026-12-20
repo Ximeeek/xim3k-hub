@@ -249,6 +249,11 @@ export async function applyOverlay(source) {
     return () => {
       document.removeEventListener('input', eventListener);`],
   ], client);
+  // The Hub recreates the frame when reopening Agents in the same window.
+  await patch("utils/drafts.ts", [
+    ["(navigationType === 'reload' || navigationType === 'back_forward')",
+      "(window.parent !== window || navigationType === 'reload' || navigationType === 'back_forward')"],
+  ], client);
   await patch("SettingsTabs/About/About.tsx", [
     ["const version: string = Constants.VERSION;", "const version = document.documentElement.dataset.hubVersion ?? Constants.VERSION;"],
   ]);
