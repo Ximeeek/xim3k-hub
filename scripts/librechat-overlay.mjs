@@ -158,7 +158,21 @@ export async function applyOverlay(source) {
     ["transition-[opacity,scale] duration-200", "transition-[opacity,scale] duration-150"],
     ["enterFrom=\"opacity-0 motion-safe:scale-95", "enterFrom=\"opacity-0 motion-safe:scale-[.985]"],
     ["leaveTo=\"opacity-0 motion-safe:scale-95", "leaveTo=\"opacity-0 motion-safe:scale-[.985]"],
-    ["className=\"focus:outline-hidden\"", "key={effectiveTab}\n                          className=\"xim-settings-tab focus:outline-hidden\""],
+    [`                          <Content
+                            activeTab={effectiveTab}
+                            query={query}
+                            ctx={ctx}
+                            initialSection={activeTab === initialTab ? initialSection : undefined}
+                            scrollKey={scrollKey}
+                          />`, `                          <div key={effectiveTab} className="xim-settings-tab">
+                            <Content
+                              activeTab={effectiveTab}
+                              query={query}
+                              ctx={ctx}
+                              initialSection={activeTab === initialTab ? initialSection : undefined}
+                              scrollKey={scrollKey}
+                            />
+                          </div>`],
   ]);
   await patch("style.css", [
     ["transition-duration: 280ms;\n  transition-timing-function: cubic-bezier(0.34, 1.36, 0.64, 1);", "transition-duration: 160ms;\n  transition-timing-function: cubic-bezier(.2,.8,.2,1);"],
