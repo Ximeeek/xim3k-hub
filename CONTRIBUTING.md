@@ -65,6 +65,7 @@ Run the checks relevant to your change. The following commands match the main
 Windows CI workflow:
 
 ```powershell
+node scripts/check-doc-links.mjs
 npm run check:privacy
 npm run test:privacy
 npm test
