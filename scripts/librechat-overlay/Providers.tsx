@@ -56,8 +56,8 @@ function AccountQuota({ id, refresh }: { id: string; refresh: number }) {
     setError('');
     void api<ProviderUsage | null>('providers/quota', { id, force }).then(result => {
       if (!current) return;
-      setUsage(result ?? undefined);
-      setError(result?.error ?? '');
+      setUsage(current => result?.windows.length || !current?.windows.length ? result ?? undefined : current);
+      setError(result?.error ?? (!result?.windows.length ? result?.unavailable ?? '' : ''));
     }, () => {
       if (current) setError('Could not read quota from this provider.');
     }).finally(() => {
@@ -66,10 +66,11 @@ function AccountQuota({ id, refresh }: { id: string; refresh: number }) {
     return () => { current = false; };
   }, [id, refresh, retry]);
 
-  if (loading) return <p role="status" className={note}>Loading quota…</p>;
+  if (loading && !usage) return <p role="status" className={note}>Loading quota…</p>;
   return <>
-    <Limits usage={usage} />
-    {error ? <div role="alert" className={note}>
+    <Limits usage={usage} lastKnown={Boolean(error)} animate />
+    {loading && <span className="xim-quota-refresh" role="status">Refreshing quota…</span>}
+    {error && (usage?.windows.length || !usage?.unavailable || usage.error) ? <div role="alert" className={note}>
       {error} <button type="button" className="underline" onClick={() => setRetry(n => n + 1)}>Retry quota</button>
     </div> : !usage?.windows.length && <p className={note}>{usage?.unavailable ?? 'Quota unavailable.'}</p>}
   </>;
@@ -95,6 +96,7 @@ export default function Providers() {
   const [starting, setStarting] = useState(false);
   const [signInError, setSignInError] = useState('');
   const [signInCode, setSignInCode] = useState('');
+  const [retryKind, setRetryKind] = useState('');
   const mutating = useRef(false);
   const reset = () => {
     setKind(''); setAccount(''); setLabel(''); setBase(''); setKey(''); setModels('');
@@ -112,7 +114,8 @@ export default function Providers() {
         if (!mounted || mutating.current) return;
         if (signIn?.state === 'pending') {
           setAttempt(current => current?.state === 'pending' &&
-            current.attemptId === signIn.attemptId && current.needsCode === signIn.needsCode ? current : signIn);
+            current.attemptId === signIn.attemptId && current.needsCode === signIn.needsCode &&
+            current.canResume === signIn.canResume ? current : signIn);
           return;
         }
         setAttempt(null);
@@ -127,6 +130,7 @@ export default function Providers() {
           void client.invalidateQueries([QueryKeys.models]);
         } else {
           setSignInError(signIn.message);
+          setRetryKind(signIn.kind);
         }
         await api('providers/sign-in/close', { attemptId: signIn.attemptId });
       } catch {
@@ -159,11 +163,13 @@ export default function Providers() {
     mutating.current = true;
     setStarting(true);
     setSignInError('');
+    setRetryKind('');
     setSignInCode('');
     try {
       const result = await api<SignInData>('providers/sign-in', { kind: name });
       setAttempt(result.signIn);
     } catch (failure) {
+      setRetryKind(name);
       setSignInError(failure instanceof Error ? failure.message : 'Could not start sign-in.');
     } finally {
       mutating.current = false;
@@ -178,6 +184,8 @@ export default function Providers() {
       await api('providers/sign-in/close', { attemptId: attempt.attemptId });
       setAttempt(null);
       setSignInCode('');
+      setSignInError('Sign-in cancelled.');
+      setRetryKind(attempt.kind);
     } catch {
       setSignInError('Could not cancel sign-in. Try again.');
     } finally { mutating.current = false; }
@@ -192,6 +200,25 @@ export default function Providers() {
           onClick={() => attempt ? void cancel() : reset()} />}
       </header>
       {signInError && <p role="alert" className={note}>{signInError}</p>}
+      {!attempt && retryKind && <Button variant="outline" type="button" disabled={starting}
+        onClick={() => void signIn(retryKind)}>Retry sign-in</Button>}
+      {attempt?.state === 'pending' && <div className="space-y-2">
+        <p role="status" className={note}>{attempt.canResume
+          ? 'Sign-in is pending. You can reopen the same authorization page.'
+          : 'Waiting for the provider. A sign-in link is currently unavailable.'}</p>
+        <div className="flex flex-wrap gap-2">
+          {attempt.canResume ? <>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => void run(async () => {
+              const url = await api<string>('providers/sign-in/link', { attemptId: attempt.attemptId });
+              await navigator.clipboard.writeText(url);
+              showToast({ message: 'Sign-in link copied.', status: 'success' });
+            })}>Copy sign-in link</Button>
+            <Button type="button" variant="outline" disabled={busy} onClick={() => void run(async () => {
+              await api('providers/sign-in/open', { attemptId: attempt.attemptId });
+            })}>Open browser again</Button>
+          </> : <Button type="button" variant="outline" disabled={busy} onClick={() => void cancel()}>Cancel and retry</Button>}
+        </div>
+      </div>}
       {attempt?.state === 'pending' && attempt.needsCode ? <form className="space-y-2" onSubmit={event => {
         event.preventDefault();
         void run(async () => {
@@ -200,16 +227,12 @@ export default function Providers() {
           setSignInError('');
         });
       }}>
-        <Button type="button" variant="outline" onClick={() => void run(async () => {
-          await api('providers/sign-in/open', { attemptId: attempt.attemptId });
-        })}>Open Google sign-in</Button>
         <input className={field} type="password" autoComplete="off" maxLength={1024}
           aria-label="Google authorization code" placeholder="Google authorization code"
           value={signInCode} onChange={event => setSignInCode(event.target.value)} />
         <Button type="submit" disabled={busy || !signInCode.trim()}>Finish sign-in</Button>
-      </form> : starting || attempt ?
-        <p role="status" className={note}>Finish signing in in your browser. You can return here while sign-in is pending.</p>
-      : kind ? <form className="xim-panel space-y-3" onSubmit={(event) => {
+      </form> : starting ? <p role="status" className={note}>Starting sign-in…</p>
+      : attempt ? null : kind ? <form className="xim-panel space-y-3" onSubmit={(event) => {
         event.preventDefault();
         void run(async () => {
           const route = account ? 'rename' : apiForm ? 'api' : 'add';
@@ -313,7 +336,7 @@ export default function Providers() {
               <Button variant="outline" disabled={busy} onClick={() => setRemoving('')}>Cancel</Button>
             </div>
           </div>}
-          <AccountQuota id={id} refresh={quotaRefresh} />
+          <div className="xim-quota-row"><AccountQuota id={id} refresh={quotaRefresh} /></div>
           {status?.error && <p role="alert" className={note + ' break-words'}>{status.error}</p>}
         </article>;
       })}

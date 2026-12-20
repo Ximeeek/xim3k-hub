@@ -396,6 +396,7 @@ pub fn run() {
             agent::sign_in::agent_sign_in_status,
             agent::sign_in::agent_sign_in_close,
             agent::sign_in::agent_open_sign_in,
+            agent::sign_in::agent_sign_in_link,
             agent::sign_in::agent_account_email,
             agent::sign_in::agent_submit_sign_in,
             agent::agent_rename_provider,

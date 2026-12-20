@@ -98,7 +98,7 @@ export function resolveProviderKinds(kinds: readonly ProviderKindInfo[], provide
 }
 export interface AgentProvider { id: string; kind: ProviderKind; label: string; profileDir: string | null; allowSubAgent: boolean; createdAt: Stamp; email?: string | null }
 export type ProviderSignIn = { attemptId: string; kind: string } & (
-  { state: "pending"; needsCode?: boolean } | { state: "connected"; providerId: string } | { state: "failed"; message: string }
+  { state: "pending"; needsCode?: boolean; canResume?: boolean } | { state: "connected"; providerId: string } | { state: "failed"; message: string }
 );
 export interface AgentState { projects: AgentProject[]; providers: AgentProvider[] }
 export interface ProviderStatus { installed: boolean; version: string | null; error: string | null; latest?: string | null; outdated?: boolean }

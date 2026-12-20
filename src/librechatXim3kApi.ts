@@ -15,6 +15,7 @@ export type Xim3kActions = {
   takeVaultDrop?: (projectId: string, token: string) => string[];
   openGraph: (id: string) => void;
   back: () => void;
+  retryStatus?: (sessionId: string, message?: string) => void;
   modelsReady?: (history?: { conversationId: string; previousModel: string; model: string }) => void;
 };
 
@@ -62,7 +63,7 @@ function settingsFrom(value: unknown, allowedPaths: ReadonlySet<string>): Projec
 
 const routes = {
   "providers/sign-in": "GET, POST", "providers/sign-in/close": "POST", "providers/rename": "POST",
-  "providers/sign-in/open": "POST", "providers/sign-in/code": "POST", "providers/email": "POST",
+  "providers/sign-in/open": "POST", "providers/sign-in/link": "POST", "providers/sign-in/code": "POST", "providers/email": "POST",
   "providers/quota": "POST", "providers/update-status": "POST", "providers/update": "POST", "providers/instructions": "POST",
   "providers/discover": "POST", "providers/api": "POST",
   providers: "GET", "providers/add": "POST", "providers/remove": "POST", "providers/login": "POST",
@@ -122,6 +123,8 @@ export function createXim3kApi(store: AgentStore, forgetGeneration: (sessionId: 
         case "providers/sign-in/close":
           await store.closeSignIn(string(body.attemptId));
           break;
+        case "providers/sign-in/link":
+          return Response.json(await store.signInLink(string(body.attemptId)));
         case "providers/sign-in/open":
           await store.openSignIn(string(body.attemptId));
           break;

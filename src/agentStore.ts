@@ -206,6 +206,7 @@ export class AgentStore {
   signIn = (kind: string) => this.transport.call<ProviderSignIn>("agent_sign_in", { kind });
   signInStatus = () => this.transport.call<ProviderSignIn | null>("agent_sign_in_status");
   closeSignIn = (attemptId: string) => this.transport.call<void>("agent_sign_in_close", { attemptId });
+  signInLink = (attemptId: string) => this.transport.call<string>("agent_sign_in_link", { attemptId });
   openSignIn = (attemptId: string) => this.transport.call<void>("agent_open_sign_in", { attemptId });
   submitSignIn = (attemptId: string, code: string) => this.transport.call<void>("agent_submit_sign_in", { attemptId, code });
   accountEmail = (id: string) => this.transport.call<string | null>("agent_account_email", { id });

@@ -35,6 +35,7 @@ pub struct SignIn {
     attempt_id: String,
     kind: String,
     needs_code: bool,
+    can_resume: bool,
     #[serde(flatten)]
     outcome: Outcome,
 }
@@ -43,6 +44,7 @@ pub(super) struct Attempt {
     view: SignIn,
     cancelled: Arc<AtomicBool>,
     code_login: Arc<Mutex<CodeLogin>>,
+    expires: Instant,
     browser_finished: Arc<AtomicBool>,
 }
 
@@ -54,6 +56,7 @@ struct CodeLogin {
 
 #[tauri::command]
 pub fn agent_sign_in(kind: String, agent: tauri::State<'_, Agent>) -> Result<SignIn, String> {
+    let _operation = crate::app_updates::operation()?;
     let driver = match kind.as_str() {
         "codex" | "claude" | "gemini" | "grok" => agent.resolve_driver(&kind)?,
         _ => return Err("Unsupported browser sign-in.".into()),
@@ -73,6 +76,7 @@ pub fn agent_sign_in(kind: String, agent: tauri::State<'_, Agent>) -> Result<Sig
         attempt_id: Uuid::new_v4().to_string(),
         kind,
         needs_code: false,
+        can_resume: false,
         outcome: Outcome::Pending,
     };
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -82,6 +86,7 @@ pub fn agent_sign_in(kind: String, agent: tauri::State<'_, Agent>) -> Result<Sig
         view: view.clone(),
         cancelled: cancelled.clone(),
         code_login: code_login.clone(),
+        expires: Instant::now() + TIMEOUT,
         browser_finished: browser_finished.clone(),
     });
     let worker = agent.inner().clone();
@@ -104,15 +109,26 @@ pub fn agent_sign_in_status(agent: tauri::State<'_, Agent>) -> Option<SignIn> {
     lock(&agent.0.sign_in).as_ref().map(|job| {
         let mut view = job.view.clone();
         let code = lock(&job.code_login);
-        view.needs_code =
-            matches!(view.outcome, Outcome::Pending) && code.url.is_some() && code.input.is_some();
+        view.can_resume = job.link_is_active() && code.url.is_some();
+        view.needs_code = view.can_resume && code.input.is_some();
         view
     })
 }
 
 impl Attempt {
+    fn link_is_active(&self) -> bool {
+        matches!(self.view.outcome, Outcome::Pending)
+            && !self.cancelled.load(Ordering::Acquire)
+            && !self.browser_finished.load(Ordering::Acquire)
+            && Instant::now() < self.expires
+    }
+
+    pub(crate) fn is_pending(&self) -> bool {
+        matches!(self.view.outcome, Outcome::Pending)
+    }
+
     pub(super) fn pending_for(&self, kind: &str) -> bool {
-        self.view.kind == kind && matches!(self.view.outcome, Outcome::Pending)
+        self.view.kind == kind && self.is_pending()
     }
 }
 
@@ -166,17 +182,33 @@ impl Drop for BrowserCompletion {
     }
 }
 
+fn sign_in_link(agent: &Agent, attempt_id: &str) -> Result<reqwest::Url, String> {
+    let slot = lock(&agent.0.sign_in);
+    let attempt = slot
+        .as_ref()
+        .filter(|job| job.view.attempt_id == attempt_id && job.link_is_active())
+        .ok_or("This sign-in attempt has expired or ended. Retry from Providers.")?;
+    let url = lock(&attempt.code_login).url.clone();
+    url.ok_or_else(|| "The provider did not expose a sign-in link for this attempt.".into())
+}
+
+#[tauri::command]
+pub fn agent_sign_in_link(
+    attempt_id: String,
+    agent: tauri::State<'_, Agent>,
+) -> Result<String, String> {
+    sign_in_link(&agent, &attempt_id).map(Into::into)
+}
+
 #[tauri::command]
 pub fn agent_open_sign_in(
     attempt_id: String,
     agent: tauri::State<'_, Agent>,
 ) -> Result<(), String> {
-    let url = lock(&agent.0.sign_in)
-        .as_ref()
-        .filter(|job| job.view.attempt_id == attempt_id && job.pending_for("gemini"))
-        .and_then(|job| lock(&job.code_login).url.clone())
-        .ok_or("The Google sign-in link has expired. Start sign-in again.")?;
-    open::that(url.as_str()).map_err(|_| "Could not open the Google sign-in page.".into())
+    let url = sign_in_link(&agent, &attempt_id)?;
+    open::that(url.as_str()).map_err(|_| {
+        "Could not open the sign-in page. Copy the sign-in link to open it yourself.".into()
+    })
 }
 
 #[tauri::command]
@@ -195,7 +227,9 @@ pub fn agent_submit_sign_in(
     let slot = lock(&agent.0.sign_in);
     let job = slot
         .as_ref()
-        .filter(|job| job.view.attempt_id == attempt_id && job.pending_for("gemini"))
+        .filter(|job| {
+            job.view.attempt_id == attempt_id && job.pending_for("gemini") && job.link_is_active()
+        })
         .ok_or("This sign-in attempt has already ended.")?;
     let mut login = lock(&job.code_login);
     if login.url.is_none() {
@@ -209,15 +243,61 @@ pub fn agent_submit_sign_in(
         .map_err(|_| "The provider stopped accepting the authorization code.".into())
 }
 
-fn google_sign_in_url(line: &str) -> Option<reqwest::Url> {
-    let url = reqwest::Url::parse(line.trim()).ok()?;
-    (url.scheme() == "https"
-        && url.host_str() == Some("accounts.google.com")
-        && url.port().is_none()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.path().starts_with("/o/oauth2/"))
-    .then_some(url)
+fn authorization_url(kind: &str, line: &str) -> Option<reqwest::Url> {
+    line.split_whitespace().find_map(|part| {
+        let start = part.find("https://")?;
+        let url = reqwest::Url::parse(part[start..].trim_end_matches([')', ']', ',', '"', '\x1b']))
+            .ok()?;
+        let official = matches!(
+            (kind, url.host_str()?, url.path()),
+            (
+                "gemini",
+                "accounts.google.com",
+                "/o/oauth2/v2/auth" | "/o/oauth2/auth"
+            ) | ("codex", "auth.openai.com", "/oauth/authorize")
+                | (
+                    "claude",
+                    "claude.ai" | "console.anthropic.com" | "platform.claude.com",
+                    "/oauth/authorize"
+                )
+        );
+        (official
+            && url.scheme() == "https"
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
+            && url
+                .query_pairs()
+                .any(|(name, value)| name == "response_type" && value == "code")
+            && !url.query_pairs().any(|(name, _)| {
+                matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "code"
+                        | "access_token"
+                        | "refresh_token"
+                        | "id_token"
+                        | "client_secret"
+                        | "api_key"
+                        | "token"
+                )
+            }))
+        .then_some(url)
+    })
+}
+
+fn capture_link(
+    kind: &'static str,
+    from: impl std::io::Read + Send + 'static,
+    login: Arc<Mutex<CodeLogin>>,
+) {
+    thread::spawn(move || {
+        for line in BufReader::new(from).lines().map_while(Result::ok) {
+            if let Some(url) = authorization_url(kind, &line) {
+                lock(&login).url.get_or_insert(url);
+            }
+        }
+    });
 }
 
 fn normalized_email(email: &str) -> Option<String> {
@@ -302,43 +382,31 @@ fn wait_for_browser(
     args: &[&str],
     env: &[(String, String)],
     cancelled: &AtomicBool,
-    code_login: Option<Arc<Mutex<CodeLogin>>>,
+    kind: &'static str,
+    code_login: Arc<Mutex<CodeLogin>>,
 ) -> Result<(), String> {
     let mut child = io::command(cli)
         .args(args)
         .envs(env.iter().map(|(k, v)| (k, v)))
-        .stdin(if code_login.is_some() {
+        .stdin(if kind == "gemini" {
             Stdio::piped()
         } else {
             Stdio::null()
         })
-        .stdout(if code_login.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stderr(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| "Could not start the provider CLI.")?;
     let job = io::ProcessJob::attach(&child).inspect_err(|_| {
         let _ = child.kill();
         let _ = child.wait();
     })?;
-    if let Some(code_login) = &code_login {
-        lock(code_login).input = child.stdin.take();
-        if let Some(stdout) = child.stdout.take() {
-            let code_login = code_login.clone();
-            thread::spawn(move || {
-                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if let Some(url) = google_sign_in_url(&line) {
-                        let mut login = lock(&code_login);
-                        if login.url.is_none() {
-                            login.url = Some(url);
-                        }
-                    }
-                }
-            });
-        }
+    lock(&code_login).input = child.stdin.take();
+    if let Some(stdout) = child.stdout.take() {
+        capture_link(kind, stdout, code_login.clone());
+    }
+    if let Some(stderr) = child.stderr.take() {
+        capture_link(kind, stderr, code_login.clone());
     }
     let started = Instant::now();
     let result = loop {
@@ -363,9 +431,9 @@ fn wait_for_browser(
         let _ = child.kill();
         let _ = child.wait();
     }
-    if let Some(code_login) = code_login {
-        lock(&code_login).input.take();
-    }
+    let mut login = lock(&code_login);
+    login.input.take();
+    login.url.take();
     result.map_err(str::to_owned)
 }
 
@@ -404,8 +472,7 @@ impl Agent {
                 "claude" => &["auth", "login"],
                 _ => driver.login_args,
             };
-            let needs_code = (driver.kind == "gemini").then_some(code_login);
-            let result = wait_for_browser(&cli, args, &env, &cancelled, needs_code);
+            let result = wait_for_browser(&cli, args, &env, &cancelled, driver.kind, code_login);
             drop(browser_completion);
             result?;
             if cancelled.load(Ordering::Acquire) {
@@ -531,6 +598,34 @@ impl Agent {
             if self.usage_inner(Some(&id), false).is_ok() {
                 self.emit_usage(&id);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::authorization_url;
+
+    #[test]
+    fn captures_official_authorization_links_but_not_callback_codes() {
+        for (kind, origin) in [
+            ("codex", "https://auth.openai.com/oauth/authorize"),
+            ("gemini", "https://accounts.google.com/o/oauth2/v2/auth"),
+            ("claude", "https://claude.ai/oauth/authorize"),
+        ] {
+            let url = format!("{origin}?client_id=fixture&response_type=code&state=state-fixture");
+            assert_eq!(
+                authorization_url(kind, &format!("Open this page: {url}"))
+                    .unwrap()
+                    .as_str(),
+                url
+            );
+            assert!(authorization_url(kind, &format!("{url}&code=callback-code")).is_none());
+            assert!(authorization_url(kind, &format!("{url}#access_token=secret")).is_none());
+            assert!(
+                authorization_url(kind, &url.replace("https://", "https://example.test/"))
+                    .is_none()
+            );
         }
     }
 }
