@@ -584,6 +584,28 @@ describe("librechatBridge", () => {
     expect(f.call.mock.calls.some(([command]) => command === "agent_create_session")).toBe(false);
   });
 
+  it("keeps project and standalone chats together after opening each and reloading", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+    const project = (await f.reqJson("/api/projects")).data.projects[0];
+    const created = await f.reqJson("/api/agents/chat/Work", {
+      method: "POST",
+      body: JSON.stringify({ conversationId: "new", text: "Independent" }),
+    });
+    const standalone = created.data.conversationId;
+    expect(standalone).toBeTruthy();
+    for (const id of ["sess-older", standalone]) {
+      expect((await f.reqJson(`/api/convos/${id}`)).status).toBe(200);
+      await f.store.load();
+      const { conversations } = (await f.reqJson("/api/convos")).data;
+      expect(conversations).toHaveLength(3);
+      expect(conversations).toContainEqual(expect.objectContaining({
+        conversationId: "sess-older", chatProjectId: project._id,
+      }));
+      expect(conversations.find((row: { conversationId: string }) => row.conversationId === standalone).chatProjectId).toBeUndefined();
+    }
+  });
+
   it("starts a standalone chat with an empty project list and keeps it out of Projects", async () => {
     const f = createTestFixture({ projects: [] });
     await f.store.load();
