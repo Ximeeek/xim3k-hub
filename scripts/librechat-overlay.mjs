@@ -192,9 +192,9 @@ export async function applyOverlay(source) {
     ["'flex-1 overflow-y-auto'", "'min-h-0 flex-1 overflow-y-auto overscroll-contain'"],
     ["className=\"border-border-inset flex items-center", "className=\"border-border-inset flex shrink-0 items-center"],
     ["transition-opacity duration-200", "transition-opacity duration-150"],
-    ["transition-[opacity,scale] duration-200", "transition-[opacity,scale] duration-150"],
-    ["enterFrom=\"opacity-0 motion-safe:scale-95", "enterFrom=\"opacity-0 motion-safe:scale-[.985]"],
-    ["leaveTo=\"opacity-0 motion-safe:scale-95", "leaveTo=\"opacity-0 motion-safe:scale-[.985]"],
+    ["transition-[opacity,scale] duration-200", "transition-[opacity,scale] duration-200"],
+    ["enterFrom=\"opacity-0 motion-safe:scale-95", "enterFrom=\"opacity-0 motion-safe:scale-[.95]"],
+    ["leaveTo=\"opacity-0 motion-safe:scale-95", "leaveTo=\"opacity-0 motion-safe:scale-[.95]"],
     [`                          <Content
                             activeTab={effectiveTab}
                             query={query}

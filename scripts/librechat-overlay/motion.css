@@ -1,15 +1,15 @@
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-motion="reduced"]) [data-greeting-ready="false"] .xim-greeting-letter { opacity: 0; }
-  :root:not([data-motion="reduced"]) :is(.xim-settings-tab, .xim-panel, .xim-usage tbody) {
-    animation: xim-rise 145ms cubic-bezier(.2,.8,.2,1) backwards;
+  :root:not([data-motion="reduced"]) :is([data-panel-transition], .xim-settings-tab, .xim-panel, .xim-usage tbody) {
+    animation: xim-rise 180ms cubic-bezier(.2,.8,.2,1) backwards !important;
   }
 }
-:root[data-motion="reduced"] :is([role="dialog"], [role="dialog"] *, [role="menu"], [role="listbox"], .composer-effort-glide) {
+:root[data-motion="reduced"] :is([data-panel-transition], [role="dialog"], [role="dialog"] *, [role="menu"], [role="listbox"], .composer-effort-glide) {
   animation-duration: 0s !important;
   transition-duration: 0s !important;
   transition-delay: 0s !important;
 }
-@keyframes xim-rise { from { opacity: .8; transform: translateY(3px); } }
+@keyframes xim-rise { from { opacity: .15; transform: translateY(8px); } }
 .xim-actions { display: grid; flex-shrink: 0; gap: 2px; padding: 8px; font-size: 14px; color: rgb(var(--text-primary)); border-top: 1px solid rgb(var(--border-light)); }
 .xim-actions[data-compact=true] { padding: 0; border-top: 0; }
 .xim-actions:not([data-compact=true]) > button:first-child { font-weight: 500; background: rgb(var(--surface-secondary)); }
@@ -39,6 +39,16 @@
   }
   :root:not([data-motion="reduced"]) .xim-fill { transition: width 240ms ease-out; }
 }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion="reduced"]) :is([role=dialog], [role=alertdialog], [role=menu], [role=listbox])[data-state=open] {
+    animation: xim-popup 180ms ease-out !important;
+  }
+  :root:not([data-motion="reduced"]) :is([role=dialog], [role=alertdialog], [role=menu], [role=listbox])[data-state=closed] {
+    pointer-events: none;
+    animation: xim-popup 130ms ease-in reverse forwards !important;
+  }
+}
+@keyframes xim-popup { from { opacity: 0; scale: .95; } to { opacity: 1; scale: 1; } }
 @keyframes xim-reveal { from { opacity: 0; } }
 
 @property --xim-quota {
