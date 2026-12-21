@@ -79,7 +79,7 @@ async fn read_response(request: reqwest::RequestBuilder) -> Result<Value, Respon
         .await
         .map_err(|_| bad("Could not reach API. Check the URL and connection."))?;
     let status = res.status();
-    if matches!(status.as_u16(), 502..=504) {
+    if matches!(status.as_u16(), 429 | 503 | 529) {
         return Err(ResponseError::Transient(
             status,
             crate::io::retry_after(res.headers()),
@@ -103,7 +103,7 @@ async fn read_response(request: reqwest::RequestBuilder) -> Result<Value, Respon
 }
 
 const CHAT_ATTEMPTS: u8 = 10;
-const CHAT_RETRY_BUDGET: Duration = Duration::from_secs(60);
+const CHAT_RETRY_BUDGET: Duration = Duration::from_secs(10 * 180 + 9 * 120 + 10);
 
 async fn chat_response(
     request: reqwest::RequestBuilder,
@@ -111,7 +111,8 @@ async fn chat_response(
     budget: Duration,
     base: Duration,
 ) -> Result<Value, (String, bool)> {
-    let deadline = tokio::time::Instant::now() + budget;
+    let start = tokio::time::Instant::now();
+    let deadline = start + budget;
     let mut last_transient = None;
     for attempt in 1..=CHAT_ATTEMPTS {
         let request = request
@@ -123,6 +124,7 @@ async fn chat_response(
             Ok(Err(ResponseError::Permanent(message))) => return Err((message, false)),
             Ok(Err(ResponseError::Transient(status, retry_after))) => {
                 last_transient = Some(status);
+                eprintln!("chat rejected HTTP {} attempt {attempt}/{CHAT_ATTEMPTS} elapsed {:?} retry-after {retry_after:?} budget {budget:?}",status.as_u16(),start.elapsed());
                 if attempt == CHAT_ATTEMPTS {
                     break;
                 }
@@ -130,8 +132,20 @@ async fn chat_response(
                     .saturating_mul(2_u32.pow(u32::from(attempt - 1)))
                     .min(Duration::from_secs(5));
                 let jitter = u64::from(Uuid::new_v4().as_bytes()[0]);
-                let delay =
-                    (backoff + Duration::from_millis(jitter)).max(retry_after.unwrap_or_default());
+                let delay = (backoff + Duration::from_millis(jitter))
+                    .min(Duration::from_secs(5))
+                    .max(retry_after.unwrap_or_default());
+                if delay > Duration::from_secs(120) {
+                    return Err((
+                        format!(
+                            "HTTP {}. Provider requested a long wait. Retry after {} seconds.",
+                            status.as_u16(),
+                            delay.as_secs()
+                        ),
+                        true,
+                    ));
+                }
+                eprintln!("chat retry delay {delay:?}");
                 if delay >= deadline.saturating_duration_since(tokio::time::Instant::now()) {
                     break;
                 }
@@ -391,11 +405,14 @@ mod tests {
     fn retries_only_transient_statuses_and_limits_attempts() {
         for (statuses, retries, expected) in [
             (vec![503, 200], 1, Ok(())),
+            (vec![429, 503, 200], 2, Ok(())),
             (
                 vec![503; usize::from(CHAT_ATTEMPTS)],
                 CHAT_ATTEMPTS - 1,
                 Err(true),
             ),
+            (vec![504], 0, Err(false)),
+            (vec![502], 0, Err(false)),
             (vec![401], 0, Err(false)),
         ] {
             let (request, server) = completion_fixture(statuses);
