@@ -74,7 +74,8 @@ impl State {
             .provider_id
             .as_deref()
             .and_then(|id| self.provider(id).ok())
-            .or_else(|| self.data.providers.first())
+            .filter(|p| p.enabled)
+            .or_else(|| self.data.providers.iter().find(|p| p.enabled))
             .map(|provider| provider.id.as_str())
     }
 

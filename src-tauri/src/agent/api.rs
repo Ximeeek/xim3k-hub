@@ -10,6 +10,8 @@ pub struct Connection {
     base: String,
     key: String,
     models: Vec<String>,
+    #[serde(default)]
+    thinking: BTreeMap<String, String>,
 }
 
 impl Connection {
@@ -263,18 +265,100 @@ pub async fn agent_api_add(
     .await
 }
 
+#[tauri::command]
+pub async fn agent_api_settings(
+    id: String,
+    enabled: Option<bool>,
+    models: Option<Vec<String>>,
+    thinking: Option<BTreeMap<String, String>>,
+    agent: tauri::State<'_, Agent>,
+) -> Result<Value, String> {
+    let agent = agent.inner().clone();
+    run(move || {
+        let result = agent.with(|s| -> Result<Value, String> {
+            let p = s
+                .data
+                .providers
+                .iter_mut()
+                .find(|p| p.id == id && p.kind == "api")
+                .ok_or("Unknown API account")?;
+            if let Some(value) = enabled {
+                p.enabled = value;
+                s.dirty_data = true;
+                return Ok(Value::Null);
+            }
+            let profile = p.profile_dir.as_deref();
+            let mut config = Connection::load(profile)?;
+            if let Some(ids) = models {
+                config.models = ids
+                    .iter()
+                    .map(|id| id.trim().to_owned())
+                    .filter(|id| !id.is_empty())
+                    .collect();
+                if config.models.is_empty() {
+                    return Err("Keep at least one model or deployment ID.".into());
+                }
+                config.thinking = thinking.unwrap_or_default();
+                config.thinking.retain(|id, _| config.models.contains(id));
+                let bytes = crate::secrets::encode(&BTreeMap::from([(
+                    "config".into(),
+                    serde_json::to_string(&config).map_err(|_| "Invalid configuration")?,
+                )]))?;
+                crate::io::atomic_write(
+                    &Path::new(profile.ok_or("Missing profile")?).join("connection"),
+                    &bytes,
+                )?;
+            }
+            Ok(json!({"models":config.models,"thinking":config.thinking}))
+        })?;
+        agent.flush()?;
+        Ok(result)
+    })
+    .await
+}
+
+impl Connection {
+    fn mode(&self, id: &str) -> &str {
+        if let Some(mode) = self.thinking.get(id) {
+            return mode;
+        }
+        match (self.base.as_str(), id) {
+            ("https://api.openai.com/v1", "o3-mini" | "o4-mini" | "o3") => "effort",
+            _ => "unknown",
+        }
+    }
+    fn apply_thinking(&self, id: &str, effort: Option<Effort>, payload: &mut Value) {
+        match self.mode(id) {
+            "effort" => {
+                if let Some(level @ (Effort::Low | Effort::Medium | Effort::High)) = effort {
+                    payload["reasoning_effort"] = json!(level)
+                }
+            }
+            mode @ ("enabled" | "disabled") => payload["thinking"] = json!({"type":mode}),
+            "budget1024" | "budget4096" => {
+                payload["thinking"] = json!({"type":"enabled","budget_tokens":if self.mode(id)=="budget1024"{1024}else{4096}})
+            }
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn models(profile: Option<&str>) -> Result<ModelList, String> {
+    let mut config = Connection::load(profile)?;
     Ok(ModelList {
         error: None,
-        models: Connection::load(profile)?
-            .models
+        models: std::mem::take(&mut config.models)
             .into_iter()
             .map(|id| ModelInfo {
                 name: id.clone(),
+                description: format!("Text chat · Thinking: {}", config.mode(&id)),
+                supports_effort: config.mode(&id) == "effort",
+                effort_levels: if config.mode(&id) == "effort" {
+                    vec!["low".into(), "medium".into(), "high".into()]
+                } else {
+                    vec![]
+                },
                 id,
-                description: String::new(),
-                supports_effort: false,
-                effort_levels: vec![],
             })
             .collect(),
     })
@@ -326,9 +410,10 @@ impl Adapter for Chat {
         }
         messages.push(json!({"role":"user","content":turn.prompt}));
         let mut payload = json!({"model":model,"messages":messages});
-        if let Some(effort) = turn.effort {
-            payload["reasoning_effort"] = json!(effort);
+        if !self.config.models.iter().any(|id| id == model) {
+            return Err("Model unavailable. Choose another model.".into());
         }
+        self.config.apply_thinking(model, turn.effort, &mut payload);
         let request = self
             .config
             .request(reqwest::Method::POST, "chat/completions")?
@@ -406,6 +491,7 @@ mod tests {
             base,
             key: "test-only".into(),
             models: vec![],
+            thinking: BTreeMap::new(),
         }
         .request(reqwest::Method::POST, "chat/completions")
         .unwrap()
@@ -432,6 +518,43 @@ mod tests {
             }
         });
         (request, thread)
+    }
+
+    #[test]
+    fn thinking_is_scoped_to_the_origin_and_model() {
+        let mut c = Connection {
+            base: "https://example.invalid/gateway/v1/chat/completions/".into(),
+            key: "test".into(),
+            models: vec![],
+            thinking: BTreeMap::new(),
+        };
+        c.validate().unwrap();
+        assert_eq!(c.base, "https://example.invalid/gateway/v1");
+        for (mode, expected) in [
+            ("unknown", json!({})),
+            ("always", json!({})),
+            ("unsupported", json!({})),
+            ("enabled", json!({"thinking":{"type":"enabled"}})),
+            ("disabled", json!({"thinking":{"type":"disabled"}})),
+            (
+                "budget1024",
+                json!({"thinking":{"type":"enabled","budget_tokens":1024}}),
+            ),
+            ("effort", json!({"reasoning_effort":"high"})),
+        ] {
+            c.thinking.insert("deployment".into(), mode.into());
+            let mut payload = json!({});
+            c.apply_thinking("deployment", Some(Effort::High), &mut payload);
+            assert_eq!(payload, expected);
+        }
+        let mut payload = json!({});
+        c.apply_thinking("o3", Some(Effort::High), &mut payload);
+        assert_eq!(payload, json!({}));
+        c.base = "https://api.openai.com/v1".into();
+        c.apply_thinking("o3", Some(Effort::Max), &mut payload);
+        assert_eq!(payload, json!({}));
+        c.apply_thinking("o3", Some(Effort::Medium), &mut payload);
+        assert_eq!(payload, json!({"reasoning_effort":"medium"}));
     }
 
     #[test]
@@ -565,6 +688,7 @@ mod tests {
             base: base.clone(),
             key: "test-only".into(),
             models: vec![],
+            thinking: BTreeMap::new(),
         };
         let models = tauri::async_runtime::block_on(agent_api_models(config())).unwrap();
         assert_eq!(models, ["test-model"]);
@@ -589,6 +713,11 @@ mod tests {
         assert!(
             matches!(rx.recv_timeout(Duration::from_secs(10)),Ok(Event::Text{delta,..}) if delta=="pong")
         );
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Ok(Event::Done { .. })
+        ));
         server.join().unwrap();
+        assert!(rx.try_recv().is_err());
     }
 }

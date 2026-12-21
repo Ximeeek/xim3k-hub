@@ -62,6 +62,8 @@ pub struct Provider {
     email: Option<String>,
     #[serde(default = "yes")]
     allow_sub_agent: bool,
+    #[serde(default = "yes")]
+    enabled: bool,
     created_at: u64,
 }
 impl Provider {
@@ -72,6 +74,7 @@ impl Provider {
             label: label.into(),
             profile_dir: None,
             email: None,
+            enabled: true,
             allow_sub_agent: true,
             created_at: now_ms(),
         }
@@ -835,6 +838,7 @@ impl State {
             label,
             profile_dir: Some(dir.to_string_lossy().into_owned()),
             email: None,
+            enabled: true,
             allow_sub_agent: kind != "api",
             created_at: now_ms(),
         };

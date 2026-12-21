@@ -399,6 +399,7 @@ pub fn run() {
             agent::agent_interrupt,
             agent::api::agent_api_models,
             agent::api::agent_api_add,
+            agent::api::agent_api_settings,
             agent::sign_in::agent_sign_in,
             agent::sign_in::agent_sign_in_status,
             agent::sign_in::agent_sign_in_close,

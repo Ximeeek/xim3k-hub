@@ -24,6 +24,32 @@ fn default_provider(agent: &Agent) -> String {
 }
 
 #[test]
+fn api_availability_survives_restart() {
+    let (dir, agent) = agent();
+    let p = agent.add_provider("api", "Fixture").unwrap();
+    assert!(p.enabled);
+    agent.with(|s| {
+        s.data
+            .providers
+            .iter_mut()
+            .find(|item| item.id == p.id)
+            .unwrap()
+            .enabled = false;
+        s.dirty_data = true;
+    });
+    agent.flush().unwrap();
+    assert!(
+        !Agent::new(dir.path())
+            .view()
+            .providers
+            .iter()
+            .find(|item| item.id == p.id)
+            .unwrap()
+            .enabled
+    );
+}
+
+#[test]
 fn state_persists_and_corruption_is_quarantined() {
     let (dir, agent) = agent();
     let provider = default_provider(&agent);

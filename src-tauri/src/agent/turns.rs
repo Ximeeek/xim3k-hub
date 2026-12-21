@@ -148,6 +148,9 @@ impl Agent {
                     .unwrap_or(&session.provider_instance_id)
             };
             let account = s.provider(provider)?.clone();
+            if !account.enabled {
+                return Err("Provider is off. Switch provider or enable it in Settings.".into());
+            }
             let ordinal = s
                 .data
                 .providers
@@ -522,6 +525,10 @@ impl Agent {
                             .and_then(|session| s.provider(&session.provider_instance_id))
                             .is_ok_and(|p| p.kind == "api")
                     });
+                    // Reload edited model IDs and thinking settings on every API turn.
+                    if api_chat {
+                        live = None;
+                    }
                     let mut history = String::new();
                     if live.is_none() {
                         let adapter_id = next_id;
@@ -647,6 +654,9 @@ impl Agent {
             }
             let session = s.session(sid)?;
             let provider = s.provider(&session.provider_instance_id)?;
+            if !provider.enabled {
+                return Err("Provider is off. Switch providers.".into());
+            }
             let project_idx = find(&s.data.projects, &session.project_id, |p| &p.id, "project")?;
             Ok((
                 PathBuf::from(&s.data.projects[project_idx].path),
