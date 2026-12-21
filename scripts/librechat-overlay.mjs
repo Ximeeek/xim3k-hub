@@ -152,16 +152,46 @@ export async function applyOverlay(source) {
     ["pb-16 transition-all duration-200", "pb-16"],
   ], chat);
   // The Hub list already includes standalone sessions. "unassigned" is not a project ID.
+  const section = join(client, "components", "UnifiedSidebar", "ConversationsSection.tsx");
+  const history = (await readFile(section, "utf8")).replace(/\r\n/g, "\n");
+  const filterStart = history.indexOf("  /** Only a loaded, empty project list");
+  const filterEnd = history.indexOf("  const {\n    data,", filterStart);
+  if (filterStart < 0 || filterEnd <= filterStart) throw new Error("Unrecognized Chats filter");
   await patch("../UnifiedSidebar/ConversationsSection.tsx", [
+    [history.slice(filterStart, filterEnd), ""],
+    ["  showProjectChatsAtom,\n", ""],
+    ["  const showProjectChats = useAtomValue(showProjectChatsAtom);\n", ""],
     ["      projectId: scopeToUnassigned ? 'unassigned' : undefined,", "      projectId: undefined,"],
     ["accountHasProjects={scopeToUnassigned && hasProjects}", "accountHasProjects={false}"],
   ]);
+  await patch("../Conversations/ChatFilterMenu.tsx", [
+    ["import { useAtom, useAtomValue,", "import { useAtomValue,"],
+    ["  Folder,\n", ""],
+    ["  showProjectChatsAtom,\n", ""],
+    [", useProjectsAccess }", " }"],
+    ["  const { canUse: canUseProjects } = useProjectsAccess();\n", ""],
+    ["  const [showProjectChats, setShowProjectChats] = useAtom(showProjectChatsAtom);\n", ""],
+    [`        {/* The archive and search already list every chat, project or not. */}
+        {status === 'active' && canUseProjects && (
+          <>
+            <Ariakit.MenuSeparator className="border-border-medium my-1 h-px" />
+            <Toggle
+              label={localize('com_ui_show_project_chats')}
+              icon={<Folder className="size-4" />}
+              checked={showProjectChats}
+              onSelect={() => setShowProjectChats(!showProjectChats)}
+            />
+          </>
+        )}
+`, ""],
+  ]);
   await patch("../Conversations/Convo.tsx", [
+    ["!workspace && projectBadgeProjectId && 'ps-2'", "!workspace && projectBadgeProjectId && 'max-w-[42%] ps-2'"],
     ["      {!workspace && leading}", ""],
     ["      {workspace && leading}", "      {leading}"],
   ]);
   await patch("../Conversations/ProjectBadge.tsx", [
-    ["me-1 flex shrink-0 items-center", "me-1 flex min-w-0 max-w-[42%] items-center gap-1 text-xs"],
+    ["me-1 flex shrink-0 items-center", "me-1 flex min-w-0 max-w-full items-center gap-1 text-xs"],
     ['<span id={labelId} className="sr-only">', '<span className="truncate" aria-hidden="true">{name}</span><span id={labelId} className="sr-only">'],
   ]);
   await patch("../Conversations/ProjectsSection.tsx", [
@@ -192,9 +222,6 @@ export async function applyOverlay(source) {
     ["'flex-1 overflow-y-auto'", "'min-h-0 flex-1 overflow-y-auto overscroll-contain'"],
     ["className=\"border-border-inset flex items-center", "className=\"border-border-inset flex shrink-0 items-center"],
     ["transition-opacity duration-200", "transition-opacity duration-150"],
-    ["transition-[opacity,scale] duration-200", "transition-[opacity,scale] duration-200"],
-    ["enterFrom=\"opacity-0 motion-safe:scale-95", "enterFrom=\"opacity-0 motion-safe:scale-[.95]"],
-    ["leaveTo=\"opacity-0 motion-safe:scale-95", "leaveTo=\"opacity-0 motion-safe:scale-[.95]"],
     [`                          <Content
                             activeTab={effectiveTab}
                             query={query}

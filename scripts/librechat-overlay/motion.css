@@ -4,7 +4,7 @@
     animation: xim-rise 180ms cubic-bezier(.2,.8,.2,1) backwards !important;
   }
 }
-:root[data-motion="reduced"] :is([data-panel-transition], [role="dialog"], [role="dialog"] *, [role="menu"], [role="listbox"], .composer-effort-glide) {
+:root[data-motion="reduced"] :is(.popover-ui, .popover-animate, [data-panel-transition], [role="dialog"], [role="dialog"] *, [role="menu"], [role="listbox"], .composer-effort-glide) {
   animation-duration: 0s !important;
   transition-duration: 0s !important;
   transition-delay: 0s !important;
@@ -34,22 +34,15 @@
 .xim-usage :is(td, th) { text-align: right; padding: 9px 3px; border-bottom: 1px solid rgb(var(--border-light)); }
 .xim-usage :is(td, th):first-child { text-align: left; overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="reduced"]) :is([role=menu], [role=listbox])[data-state=open] {
-    animation: xim-reveal 120ms ease-out;
+  :root:not([data-motion="reduced"]) :is(.popover-ui, .popover-animate) {
+    transition-duration: 180ms;
+  }
+  :root:not([data-motion="reduced"]) :is(.popover-ui, .popover-animate)[data-leave] {
+    pointer-events: none;
+    transition-duration: 130ms;
   }
   :root:not([data-motion="reduced"]) .xim-fill { transition: width 240ms ease-out; }
 }
-@media (prefers-reduced-motion: no-preference) {
-  :root:not([data-motion="reduced"]) :is([role=dialog], [role=alertdialog], [role=menu], [role=listbox])[data-state=open] {
-    animation: xim-popup 180ms ease-out !important;
-  }
-  :root:not([data-motion="reduced"]) :is([role=dialog], [role=alertdialog], [role=menu], [role=listbox])[data-state=closed] {
-    pointer-events: none;
-    animation: xim-popup 130ms ease-in reverse forwards !important;
-  }
-}
-@keyframes xim-popup { from { opacity: 0; scale: .95; } to { opacity: 1; scale: 1; } }
-@keyframes xim-reveal { from { opacity: 0; } }
 
 @property --xim-quota {
   syntax: "<integer>";
