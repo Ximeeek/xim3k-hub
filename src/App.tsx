@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { CSSProperties, ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -221,6 +222,22 @@ function IconButton({
     </button>
   );
 }
+// Native dialogs make the rest of the document inert, regardless of z-index.
+function NotificationLayer({ children }: { children: ReactNode }) {
+  const [host] = useState(() => document.createElement("div"));
+  useLayoutEffect(() => {
+    const place = () => {
+      const target = Array.from(document.querySelectorAll("dialog:modal")).at(-1) ?? document.body;
+      if (host.parentNode !== target) target.append(host);
+    };
+    place();
+    const observer = new MutationObserver(place);
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["open"] });
+    return () => { observer.disconnect(); host.remove(); };
+  }, [host]);
+  return createPortal(children, host);
+}
+
 function Modal({
   children,
   title,
@@ -1270,19 +1287,21 @@ export default function App() {
       <WorkspaceIntroduction enabled={!loading && installed.length > 0 && page !== "workspace" && !selectedId && !modal && !confirm}
         onOpen={() => navigate("workspace")} />
       {toast && (
-        <div
-          className={`toast ${toast.error ? "toast-error" : ""}`}
-          role={toast.error ? "alert" : "status"}
-        >
-          {toast.error ? <Info size={17} /> : <Check size={17} />}
-          <span>{toast.text}</span>
-          <button
-            aria-label="Dismiss notification"
-            onClick={() => setToast(null)}
+        <NotificationLayer>
+          <div
+            className={`toast ${toast.error ? "toast-error" : ""}`}
+            role={toast.error ? "alert" : "status"}
           >
-            <X size={14} />
-          </button>
-        </div>
+            {toast.error ? <Info size={17} /> : <Check size={17} />}
+            <span>{toast.text}</span>
+            <button
+              aria-label="Dismiss notification"
+              onClick={() => setToast(null)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </NotificationLayer>
       )}
       {selected && (
         <Details
