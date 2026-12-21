@@ -14,7 +14,13 @@ pub struct Connection {
 
 impl Connection {
     fn validate(&mut self) -> Result<(), String> {
-        self.base = self.base.trim().trim_end_matches('/').to_owned();
+        self.key = self.key.trim().to_owned();
+        let base = self.base.trim().trim_end_matches('/');
+        self.base = base
+            .strip_suffix("/chat/completions")
+            .or_else(|| base.strip_suffix("/models"))
+            .unwrap_or(base)
+            .to_owned();
         let url = Url::parse(&self.base).map_err(|_| "Invalid base URL")?;
         if !(url.scheme() == "https"
             || (url.scheme() == "http"
@@ -74,6 +80,10 @@ impl ResponseError {
 
 async fn read_response(request: reqwest::RequestBuilder) -> Result<Value, ResponseError> {
     let bad = |message: &str| ResponseError::Permanent(message.into());
+    let listing = request
+        .try_clone()
+        .and_then(|r| r.build().ok())
+        .is_some_and(|r| r.method() == reqwest::Method::GET);
     let mut res = request
         .send()
         .await
@@ -84,6 +94,13 @@ async fn read_response(request: reqwest::RequestBuilder) -> Result<Value, Respon
             status,
             crate::io::retry_after(res.headers()),
         ));
+    }
+    if listing {
+        match status.as_u16() {
+            401 | 403 => return Err(bad(&format!("Model access denied (HTTP {}). Check your bearer key and permissions.",status.as_u16()))),
+            404 | 405 | 501 => return Err(bad("Model listing unavailable at this URL. Check the gateway prefix or enter IDs manually.")),
+            _ => {}
+        }
     }
     if !status.is_success() {
         return Err(bad(&format!("API returned HTTP {}", status.as_u16())));
@@ -184,15 +201,31 @@ pub async fn agent_api_models(mut config: Connection) -> Result<Vec<String>, Str
     )
     .await
     .map_err(ResponseError::message)?;
-    let models: Vec<_> = data["data"]
+    parse_models(&data)
+}
+
+fn parse_models(data: &Value) -> Result<Vec<String>, String> {
+    let invalid = "Malformed model listing. Enter model IDs manually.";
+    let rows = data
+        .get("data")
+        .or_else(|| data.get("models"))
+        .unwrap_or(data)
         .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m["id"].as_str())
-        .filter(|s| !s.trim().is_empty())
-        .take(2000)
-        .map(str::to_owned)
-        .collect();
+        .ok_or(invalid)?;
+    let mut models = vec![];
+    for row in rows.iter().take(2000) {
+        let id = row
+            .as_str()
+            .or_else(|| row["id"].as_str())
+            .or_else(|| row["model"].as_str())
+            .or_else(|| row["name"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or(invalid)?;
+        if !models.iter().any(|m| m == id) {
+            models.push(id.to_owned());
+        }
+    }
     if models.is_empty() {
         return Err("No models found. Enter model IDs manually.".into());
     }
@@ -399,6 +432,23 @@ mod tests {
             }
         });
         (request, thread)
+    }
+
+    #[test]
+    fn listing_shapes() {
+        for v in [
+            json!({"data":[{"id":"a"}]}),
+            json!({"models":[{"model":"a","name":"alias"}]}),
+            json!(["a", "a"]),
+        ] {
+            assert_eq!(parse_models(&v).unwrap(), ["a"]);
+        }
+        assert!(parse_models(&json!({"data":[]}))
+            .unwrap_err()
+            .contains("No models"));
+        assert!(parse_models(&json!({"data":[{}]}))
+            .unwrap_err()
+            .contains("Malformed"));
     }
 
     #[test]
