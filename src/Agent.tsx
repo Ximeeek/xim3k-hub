@@ -7,7 +7,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { ArrowLeft, Bot, ChartNoAxesColumn, ChevronDown, Folder, FolderPlus, KeyRound, LoaderCircle, Pencil, Plus, Search, Settings, SquarePen, Trash2, TriangleAlert, X } from "lucide-react";
-import { descendantIds, filterProjects, findSession, groupProviders, providerName, resolveProviderKinds, loadAgentUi, loadLastSettings, projectStatus, relativeTime, saveAgentUi,
+import { usableProvider, descendantIds, filterProjects, findSession, groupProviders, providerName, resolveProviderKinds, loadAgentUi, loadLastSettings, projectStatus, relativeTime, saveAgentUi,
   saveLastSettings, sessionTree, sortProjects, titleFromPrompt } from "./agentModel";
 import type { AgentProject, AgentProvider, AgentUi, ProviderKind, ProviderStatus, SessionNode, SessionSettings } from "./agentModel";
 import type { AgentStore, SendOptions } from "./agentStore";
@@ -72,6 +72,9 @@ function AgentWorkspace({ store, onBack, appearance, onAppearance, newChatSignal
   const [query, setQuery] = useState("");
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
+  useEffect(() => {
+    for (const p of state.providers) if (p.enabled !== false) void store.loadModels(p.id, false, true);
+  }, [store, state.providers]);
   const [providersOpen, setProvidersOpen] = useState(false);
   const [dialog, setDialog] = useState<"settings" | "usage" | null>(null);
   const openSettings = () => setDialog("settings");
@@ -264,7 +267,7 @@ function AgentWorkspace({ store, onBack, appearance, onAppearance, newChatSignal
             </div>
           )}
           {project
-            ? <Chat key={sessionId ?? `draft:${project.id}`} store={store} project={project} session={session} transcript={transcript} transcripts={transcripts} providers={state.providers}
+            ? <Chat key={sessionId ?? `draft:${project.id}`} store={store} project={project} session={session} transcript={transcript} transcripts={transcripts} providers={state.providers.filter(p => usableProvider(p, models[p.id], providerStatus[p.id]))}
                 models={models} git={git[project.id]} last={last} changesOpen={ui.changes} onToggleChanges={toggleChanges} onOpenSession={openSession} onSend={send} />
             : <section className="agent-chat" aria-label="Chat"><div className="agent-empty">
                 <Bot size={26} aria-hidden="true" />

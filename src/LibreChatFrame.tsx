@@ -1,9 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { SkillSuggestProgress } from "./agentModel";
+import { usableProvider, type SkillSuggestProgress } from "./agentModel";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { LoaderCircle } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentStore } from "./agentStore";
 import type { LibreChatBridge } from "./librechatBridge";
 import { ProjectGraph } from "./ProjectGraph";
@@ -99,6 +99,8 @@ export function LibreChatFrame({ store, bridge, onBack }: {
       clearTimeout(fallback);
     };
   }, [readyBridge, observeReady, markShell]);
+  const { state, models, providerStatus, loading } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const connect = !loading && !state.providers.some(p => usableProvider(p, models[p.id], providerStatus[p.id]));
   const back = useRef(onBack);
   back.current = onBack;
   const [graphProject, setGraphProject] = useState<string | null>(null);
@@ -200,6 +202,7 @@ export function LibreChatFrame({ store, bridge, onBack }: {
 
   return (
     <section className="librechat-frame" aria-label="Agent workspace">
+      {ready && connect && <div role="status" className="agent-banner">Connect Provider · Open Settings → Providers to add or enable an account.</div>}
       {bridge && bridge === readyBridge && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" data-ready={ready} onLoad={() => {
         performance.mark("xim3k:agents:frame-load");
         observeReady();

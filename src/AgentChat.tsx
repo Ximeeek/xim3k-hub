@@ -127,7 +127,7 @@ export function Chat({ store, project, session, transcript, transcripts, provide
   const [draft, setDraft] = useState<Partial<SessionSettings>>({});
   const [chosen, setChosen] = useState("");
   const [atBottom, setAtBottom] = useState(true);
-  const providerId = session?.providerInstanceId ?? (providers.some((p) => p.id === chosen) ? chosen : providers[0]?.id ?? "");
+  const providerId = session ? (providers.some(p => p.id === session.providerInstanceId) ? session.providerInstanceId : "") : (providers.some((p) => p.id === chosen) ? chosen : providers[0]?.id ?? "");
   const status: AgentStatus = transcript?.status ?? session?.status ?? "idle";
   const running = status === "running";
   const list = useRef<HTMLDivElement>(null);
@@ -214,6 +214,7 @@ export function Chat({ store, project, session, transcript, transcripts, provide
     <section className="agent-chat" aria-label="Chat" data-dragging={dragging}
       onDragEnter={onDrag} onDragOver={onDrag}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false); }} onDrop={onDrop}>
+      {!providerId && <div role="status" className="agent-banner">{session ? "Provider unavailable. Switch providers or reconnect the account." : "Connect Provider in Settings to begin."}</div>}
       {/* Floating translucent header (upstream: components/Chat/Header.tsx, SubagentThreadLink.tsx) */}
       <header className="agent-chat-header">
         <div className="agent-title">

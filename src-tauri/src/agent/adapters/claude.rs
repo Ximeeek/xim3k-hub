@@ -45,6 +45,17 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
 }
 
 fn models(probe: &Probe) -> Result<Vec<ModelInfo>, String> {
+    let mut command = crate::io::command(&probe.cli);
+    command
+        .args(["auth", "status", "--json"])
+        .envs(probe.env.iter().cloned());
+    let output = crate::io::run_process(command, std::time::Duration::from_secs(8))?;
+    if serde_json::from_str::<Value>(&output)
+        .ok()
+        .is_none_or(|v| v["loggedIn"] != true)
+    {
+        return Err("Connect Claude Code in Providers.".into());
+    }
     let (init, _) = run_probe(probe, false)?;
     parse_models(&init)
 }

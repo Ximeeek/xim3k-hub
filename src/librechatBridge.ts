@@ -18,7 +18,7 @@ import {
   delegateTask,
   descendantIds,
   findSession,
-  modelChoices,
+  modelChoices, usableProvider,
   projectOf,
   providerName,
   sortProjects,
@@ -480,13 +480,20 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     }).catch(() => undefined).finally(() => historyRefreshes.delete(session.id));
   };
 
+  const available = (p: AgentProvider) => {
+    const { models, providerStatus } = store.getSnapshot();
+    return usableProvider(p, models[p.id], providerStatus[p.id]);
+  };
+  const prepareCatalog = () => Promise.allSettled(store.getSnapshot().state.providers
+    .filter(p => p.enabled !== false).map(p => store.loadModels(p.id, false, true)));
+
   const buildEndpointsPayload = () => {
     const snap = store.getSnapshot();
     const { idToEndpoint } = buildProviderEndpointMap(snap.state.providers);
     const result: Record<string, unknown> = {};
     snap.state.providers.forEach((provider, order) => {
       const key = idToEndpoint.get(provider.id);
-      if (!key) return;
+      if (!key || !available(provider)) return;
       const modelReasoningEfforts = declaresEfforts(provider.kind)
         ? Object.fromEntries(
             Object.entries(buildModelMapping(snap.models[provider.id]).effortsByDisplay).filter(([, levels]) => levels.length),
@@ -539,7 +546,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         conversationId: sessionId,
         parentMessageId: parentId,
         isCreatedByUser: false,
-        sender: turn?.accountLabel ?? (provider?.label || providerName(provider?.kind ?? "claude")),
+        sender: turn?.accountLabel ?? (provider?.label || (provider ? providerName(provider.kind) : "Assistant")),
         endpoint: pendingHasSubagent ? "agents" : turnEndpoint,
         model: turnModel,
         ...(pendingRetryable && { xim3kRetryable: true }),
@@ -1194,13 +1201,14 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       : resolveProvider(snapBefore.state.providers, typeof body.endpoint === "string" ? body.endpoint : endpointParam));
 
     if (!provider) {
-      return apiError("No matching AI provider account is configured.", 400);
+      return apiError("Connect Provider in Settings or switch to an available account.", 400);
     }
 
     if (!snapBefore.models[provider.id] || snapBefore.models[provider.id]?.error) {
       await store.loadModels(provider.id);
     }
 
+    if (!available(provider)) return apiError("Provider unavailable. Switch providers or connect an account in Settings.", 400);
     const existedBefore = Boolean(session);
     if (!session) {
       const requestedProject = typeof body.chatProjectId === "string" ? body.chatProjectId : "";
@@ -1268,7 +1276,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       (typeof body.reasoning_effort === "string" && body.reasoning_effort) ||
       (typeof body.thinkingLevel === "string" && body.thinkingLevel) ||
       null);
-    const effortToSend: Effort | null | undefined =
+    const effortToSend: Effort | null | undefined = provider.kind === "api"
+      ? (rawEffort && modelMap.effortsByDisplay[displayModel]?.includes(rawEffort) ? rawEffort : null) :
       rawEffort === "" || rawEffort === "auto" || rawEffort === "unset" ? null :
         rawEffort && ["minimal", "low", "medium", "high", "xhigh", "max"].includes(rawEffort) ? rawEffort : undefined;
     const modeToSend = body.mode === "plan" ? ("plan" as const) : undefined;
@@ -1623,13 +1632,19 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       }
       if (path === "/api/config") {
         if (method !== "GET") return apiError("Method not allowed.", 405);
+        await prepareCatalog();
         const snap = store.getSnapshot();
         const endpoints = buildEndpointsPayload();
-        const defaultEndpoint = Object.keys(endpoints)[0];
+        const { idToEndpoint } = buildProviderEndpointMap(snap.state.providers);
+        const recent = snap.state.projects.flatMap(p => p.sessions)
+          .filter(s => !s.orchestrator && !s.parentSessionId && s.model && snap.models[s.providerInstanceId]?.models.some(m => m.id === s.model)
+            && Object.hasOwn(endpoints, idToEndpoint.get(s.providerInstanceId) ?? ""))
+          .sort((a,b) => Number(new Date(b.updatedAt)) - Number(new Date(a.updatedAt)))[0];
+        const defaultEndpoint = (recent && idToEndpoint.get(recent.providerInstanceId)) || Object.keys(endpoints)[0];
         const defaultProvider = defaultEndpoint ? resolveProvider(snap.state.providers, defaultEndpoint) : undefined;
         const defaultModel =
           defaultProvider && snap.models[defaultProvider.id]
-            ? buildModelMapping(snap.models[defaultProvider.id]).defaultDisplay
+            ? buildModelMapping(snap.models[defaultProvider.id]).toDisplay(recent?.model)
             : undefined;
         return json({
           appTitle: "xim3k_hub",
@@ -1707,9 +1722,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       if (path === "/api/endpoints") {
         if (method !== "GET") return apiError("Method not allowed.", 405);
         // The model catalog refresh also refreshes this endpoint's effort metadata.
-        if (!actions?.modelsReady) await Promise.allSettled(
-          store.getSnapshot().state.providers.filter((p) => declaresEfforts(p.kind)).map((p) => store.loadModels(p.id)),
-        );
+        await prepareCatalog();
         return json(buildEndpointsPayload());
       }
       if (path === "/api/models") {
@@ -1717,9 +1730,9 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         const snap = store.getSnapshot();
         const { idToEndpoint, endpointToProvider } = buildProviderEndpointMap(snap.state.providers);
         const requestedEndpoint = url.searchParams.get("endpoint");
-        const targets = requestedEndpoint
+        const targets = (requestedEndpoint
           ? ([endpointToProvider.get(requestedEndpoint)].filter(Boolean) as AgentProvider[])
-          : snap.state.providers;
+          : snap.state.providers).filter(p => p.enabled !== false);
 
         const background = !!actions?.modelsReady && !requestedEndpoint;
         const discovery = Promise.allSettled(targets.map((p) => store.loadModels(p.id, false, background)));
@@ -1738,7 +1751,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         const out: Record<string, string[]> = {};
         for (const p of targets) {
           const ep = idToEndpoint.get(p.id);
-          if (ep) out[ep] = buildModelMapping(after.models[p.id]).displayModels;
+          if (ep && available(p)) out[ep] = buildModelMapping(after.models[p.id]).displayModels;
         }
         return json(out);
       }
@@ -1748,6 +1761,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         const provider = resolveProvider(store.getSnapshot().state.providers, ep);
         if (!provider) return apiError("Unknown endpoint.", 404);
         await store.loadModels(provider.id);
+        if (!available(provider)) return apiError("Provider unavailable.", 404);
         const { effortsByDisplay } = buildModelMapping(store.getSnapshot().models[provider.id]);
         return json({
           endpoint: ep,

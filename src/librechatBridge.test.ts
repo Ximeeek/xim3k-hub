@@ -351,6 +351,17 @@ describe("librechatBridge", () => {
     expect((await f.reqJson("/api/user")).status).toBe(503);
   });
 
+  it("excludes switched-off accounts and leaves no fake default", async () => {
+    const f = createTestFixture({ providers: [
+      { id:"off", kind:"api", label:"Off", enabled:false, profileDir:null, allowSubAgent:false, createdAt:1 }
+    ], projects: [] });
+    await f.store.load();
+    expect((await f.reqJson("/api/endpoints")).data).toEqual({});
+    expect((await f.reqJson("/api/models")).data).toEqual({});
+    expect((await f.reqJson("/api/config")).data.interface).not.toHaveProperty("defaultEndpoint");
+    f.bridge.dispose();
+  });
+
   it("serves startup boot endpoints, endpoints/models without exposing profileDir", async () => {
     const f = createTestFixture();
     await f.store.load();
@@ -370,9 +381,9 @@ describe("librechatBridge", () => {
       emailLoginEnabled: false,
       registrationEnabled: false,
       sharedLinksEnabled: false,
-      interface: { defaultEndpoint: "Work" },
+      interface: { defaultEndpoint: "Work (2)", defaultModel: "GPT-5" },
     });
-    expect(config.data.interface.defaultModel).toBeUndefined();
+
 
     const speech = await f.reqJson("/api/files/speech/config/get");
     expect(speech.status).toBe(200);
@@ -907,6 +918,32 @@ describe("librechatBridge", () => {
     });
   });
 
+  it("keeps a retry pending, retries the original user message and finishes once", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+    const sessionId = "sess-older";
+    const send = (isRegenerate = false) => f.reqJson("/api/agents/chat/prov-claude", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ conversationId: sessionId, messageId: "original", text: "hi", isRegenerate }),
+    });
+    const first = await send();
+    f.emit({ sessionId, event: { kind: "retrying", attempt: 2, total: 10 } });
+    expect((await f.reqJson("/api/agents/chat/status/" + sessionId)).data.active).toBe(true);
+    f.emit({ sessionId, event: { kind: "error", message: "HTTP 503", retryable: true } });
+    const frames = async (id: string) => parseSseFrames(await (await f.req("/api/agents/chat/stream/" + id)).text());
+    expect((await frames(first.data.streamId)).at(-1)).toMatchObject({ responseMessage: { xim3kRetryable: true } });
+    const next = await send(true);
+    expect(next.status).toBe(200);
+    expect(f.call).toHaveBeenCalledWith("agent_send", expect.objectContaining({ retryMessageId: "original" }));
+    f.emit({ sessionId, event: { kind: "text", messageId: "reply", delta: "pong" } });
+    f.emit({ sessionId, event: { kind: "done", durationMs: 1, costUsd: null } });
+    const result = await frames(next.data.streamId);
+    expect(result.filter(item => item.event === "on_message_delta")).toHaveLength(1);
+    expect(result.filter(item => item.final)).toHaveLength(1);
+    expect(f.store.getSnapshot().transcripts[sessionId]?.messages.map(m => m.text)).toEqual(["Hello", "Checking tools", "", "hi", "pong"]);
+    f.bridge.dispose();
+  });
+
   it("streams the first response after a failed provider turn and rejects a duplicate send", async () => {
     const f = createTestFixture();
     await f.store.load();
@@ -1055,7 +1092,7 @@ describe("librechatBridge", () => {
     expect(endpoints.data.Claude).not.toHaveProperty("modelReasoningEfforts");
   });
 
-  it("disambiguates colliding display names, keeps sole default alias, and falls back when empty", async () => {
+  it("disambiguates colliding display names, keeps sole default alias, and hides failed catalogs", async () => {
     const f = createTestFixture({
       providers: [
         { id: "prov-dup", kind: "claude", label: "Dup", profileDir: null, allowSubAgent: false, createdAt: 1 },
@@ -1094,7 +1131,6 @@ describe("librechatBridge", () => {
     expect(models.data).toEqual({
       Dup: ["Sonnet (sonnet)", "Sonnet (claude-sonnet-4-6)"],
       Sole: ["Kiro default"],
-      Empty: ["Default model"],
     });
 
     const dupCaps = await f.reqJson("/api/endpoints/reasoning-capabilities?endpoint=Dup");
@@ -1130,10 +1166,7 @@ describe("librechatBridge", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ conversationId: "new", text: "Hi empty", model: "Default model" }),
     });
-    expect(sendEmpty.status).toBe(200);
-    expect(f.call).toHaveBeenCalledWith(
-      "agent_send",
-      expect.objectContaining({ model: "" }),
-    );
+    expect(sendEmpty.status).toBe(400);
+    expect(f.call).not.toHaveBeenCalledWith("agent_send", expect.objectContaining({ prompt: "Hi empty" }));
   });
 });
