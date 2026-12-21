@@ -65,6 +65,7 @@ const routes = {
   "providers/sign-in": "GET, POST", "providers/sign-in/close": "POST", "providers/rename": "POST",
   "providers/sign-in/open": "POST", "providers/sign-in/link": "POST", "providers/sign-in/code": "POST", "providers/email": "POST",
   "providers/quota": "POST", "providers/update-status": "POST", "providers/update": "POST", "providers/instructions": "POST",
+  "providers/settings": "POST", "providers/configure": "POST",
   "providers/discover": "POST", "providers/api": "POST",
   providers: "GET", "providers/add": "POST", "providers/remove": "POST", "providers/login": "POST",
   "providers/sub-agent": "POST", project: "GET, POST", models: "POST",
@@ -148,6 +149,16 @@ export function createXim3kApi(store: AgentStore, forgetGeneration: (sessionId: 
         case "providers/rename":
           await requireSuccess(store.renameProvider(provider().id, string(body.label, 60)));
           return Response.json(providerData());
+        case "providers/settings":
+          return Response.json(await store.apiSettings(provider().id));
+        case "providers/configure": {
+          const changes = typeof body.enabled === "boolean" ? { enabled: body.enabled } : {
+            models: [...new Set(string(body.models, 100000).split(/[,\n]/).map(s => s.trim()).filter(Boolean))],
+            thinking: object(body.thinking),
+          };
+          await requireSuccess(store.updateApi(provider().id, changes));
+          return Response.json(providerData());
+        }
         case "providers/discover":
         case "providers/api": {
           const config = { base: string(body.base), key: string(body.key),

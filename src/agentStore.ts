@@ -224,6 +224,13 @@ export class AgentStore {
   updateProvider = (kind: string) => this.transport.call<ProviderUpdate>("agent_update_provider", { kind });
   openProviderInstructions = (kind: string) => this.transport.call<void>("agent_open_provider_instructions", { kind });
   renameProvider = (id: string, label: string) => this.run("agent_rename_provider", { id, label });
+  apiSettings = (id: string) => this.transport.call("agent_api_settings", { id });
+  updateApi = async (id: string, changes: object) => {
+    if (!await this.run("agent_api_settings", { id, ...changes })) return false;
+    await this.modelLoads.get(id);
+    await this.loadModels(id, true);
+    return true;
+  };
   discoverModels = (config: object) => this.transport.call<string[]>("agent_api_models", { config });
   addApi = (config: object, label: string) => this.run("agent_api_add", { config, label });
   addProvider = (kind: ProviderKind, label: string) => this.run("agent_add_provider", { kind, label });

@@ -91,6 +91,8 @@ export default function Providers() {
   const [account, setAccount] = useState('');
   const [base, setBase] = useState('');
   const [key, setKey] = useState('');
+  const [editing, setEditing] = useState('');
+  const [thinking, setThinking] = useState<Record<string,string>>({});
   const [models, setModels] = useState('');
   const [attempt, setAttempt] = useState<ProviderSignIn | null>(null);
   const [starting, setStarting] = useState(false);
@@ -99,7 +101,7 @@ export default function Providers() {
   const [retryKind, setRetryKind] = useState('');
   const mutating = useRef(false);
   const reset = () => {
-    setKind(''); setAccount(''); setLabel(''); setBase(''); setKey(''); setModels('');
+    setEditing(''); setThinking({}); setKind(''); setAccount(''); setLabel(''); setBase(''); setKey(''); setModels('');
   };
   const { showToast } = useToastContext();
 
@@ -154,6 +156,7 @@ export default function Providers() {
   const changeAccount = (operation: string, body: object) =>
     run(async () => {
       setData(await api<ProviderData>('providers/' + operation, body));
+      if (operation === 'configure') refreshModels();
       if (operation === 'remove') { setRemoving(''); refreshModels(); }
     });
   const kinds = new Map(data.kinds.map((entry) => [entry.kind, entry]));
@@ -232,7 +235,34 @@ export default function Providers() {
           value={signInCode} onChange={event => setSignInCode(event.target.value)} />
         <Button type="submit" disabled={busy || !signInCode.trim()}>Finish sign-in</Button>
       </form> : starting ? <p role="status" className={note}>Starting sign-in…</p>
-      : attempt ? null : kind ? <form className="xim-panel space-y-3" onSubmit={(event) => {
+       : attempt ? null : editing ? <form className="xim-panel space-y-3" onSubmit={event => {
+        event.preventDefault();
+        void run(async () => {
+          setData(await api<ProviderData>('providers/configure', { id: editing, models, thinking }));
+          refreshModels();
+          reset();
+        });
+      }}>
+        <h4>{label} · Models and deployments</h4>
+        <p className={note}>One ID per line. Text chat only. Choose a thinking override only when your gateway documents the field.</p>
+        <textarea required rows={5} aria-label="Model and deployment IDs" className={field} value={models} onChange={e => setModels(e.target.value)} />
+        {[...new Set(models.split(/[,\n]/).map(s => s.trim()).filter(Boolean))].map(id =>
+          <label key={id} className="block break-all">{id}
+            <select className={field} value={thinking[id] || ''} onChange={e => setThinking({...thinking,[id]:e.target.value})}>
+              <option value="">Automatic · Provider default if unknown</option>
+              <option value="unknown">Provider default</option>
+              <option value="unsupported">Unsupported</option>
+              <option value="always">Always on</option>
+              <option value="effort">reasoning_effort · Low / Medium / High</option>
+              <option value="enabled">thinking.type · Enabled</option>
+              <option value="disabled">thinking.type · Disabled</option>
+              <option value="budget1024">thinking.budget_tokens · 1024</option>
+              <option value="budget4096">thinking.budget_tokens · 4096</option>
+            </select>
+          </label>)}
+        <Button type="submit" disabled={busy}>Save models</Button>
+        <Button type="button" variant="outline" onClick={reset}>Back</Button>
+      </form> : kind ? <form className="xim-panel space-y-3" onSubmit={(event) => {
         event.preventDefault();
         void run(async () => {
           const route = account ? 'rename' : apiForm ? 'api' : 'add';
@@ -254,7 +284,7 @@ export default function Providers() {
           <Button type="button" variant="outline" disabled={busy || !key || !base}
             onClick={() => void run(async () => {
               const ids = await api<string[]>('providers/discover', { base, key, models: '' });
-              setModels([...new Set(ids)].join('\n'));
+              setModels([...new Set([...models.split(/[,\n]/).map(s => s.trim()).filter(Boolean), ...ids])].join('\n'));
             })}>{busy ? 'Connecting…' : 'Detect models'}</Button>
           <textarea className={field} rows={4} required aria-label="Model IDs" placeholder="Or enter model IDs, one per line"
             value={models} onChange={(e) => setModels(e.target.value)} />
@@ -317,11 +347,19 @@ export default function Providers() {
               role="img" aria-label={statusLabel} title={statusLabel} />
           </div>
           <div className="flex flex-wrap items-center gap-1">
-            <div className="flex min-h-10 items-center gap-1 rounded-lg" title="Allow as sub-agent">
+            {provider.kind === 'api' ? <>
+              <Switch aria-label={'Enable ' + provider.label} checked={provider.enabled !== false} disabled={busy}
+                onCheckedChange={enabled => void changeAccount('configure', { id, enabled })} />
+              {provider.enabled === false ? 'Off' : 'On'}
+              <Button variant="outline" disabled={busy} onClick={() => void run(async () => {
+                const config = await api<{models:string[],thinking:Record<string,string>}>('providers/settings',{id});
+                setModels(config.models.join('\n')); setThinking(config.thinking); setLabel(provider.label); setEditing(id);
+              })}>Edit models</Button>
+            </> : <div className="flex min-h-10 items-center gap-1 rounded-lg" title="Allow as sub-agent">
               <Bot size={17} aria-hidden="true" />
               <Switch aria-label={`Allow ${provider.label} as sub-agent`} checked={provider.allowSubAgent} disabled={busy}
                 onCheckedChange={(allow) => void changeAccount('sub-agent', { id, allow })} />
-            </div>
+            </div>}
             {provider.kind !== 'api' && <Action icon={LogIn} label="Log in" disabled={busy} onClick={() => void run(async () => {
               await api('providers/login', { id });
               showToast({ message: loginHint[provider.kind] || 'Sign in in the console window.', status: 'success' });

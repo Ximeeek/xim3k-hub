@@ -96,7 +96,7 @@ export function resolveProviderKinds(kinds: readonly ProviderKindInfo[], provide
   }
   return base;
 }
-export interface AgentProvider { id: string; kind: ProviderKind; label: string; profileDir: string | null; allowSubAgent: boolean; createdAt: Stamp; email?: string | null }
+export interface AgentProvider { enabled?: boolean; id: string; kind: ProviderKind; label: string; profileDir: string | null; allowSubAgent: boolean; createdAt: Stamp; email?: string | null }
 export type ProviderSignIn = { attemptId: string; kind: string } & (
   { state: "pending"; needsCode?: boolean; canResume?: boolean } | { state: "connected"; providerId: string } | { state: "failed"; message: string }
 );
@@ -437,6 +437,10 @@ export function saveLastSettings(settings: SessionSettings, storage?: Pick<Stora
 // ---- model list ----
 export interface AgentModel { id: string; name: string; description: string; supportsEffort: boolean; effortLevels: string[] }
 export interface ModelsState { models: AgentModel[]; loading: boolean; error: string }
+export function usableProvider(p: AgentProvider, models: ModelsState | undefined, status?: ProviderStatus) {
+  return p.enabled !== false && !models?.error && status?.installed !== false &&
+    (p.kind !== "claude" || !!models?.models.length);
+}
 export const EMPTY_MODELS: ModelsState = { models: [], loading: false, error: "" };
 const str = (value: unknown) => typeof value === "string" ? value : "";
 export function toModelsState(raw: unknown): ModelsState {
