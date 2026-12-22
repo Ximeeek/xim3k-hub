@@ -11,7 +11,7 @@ assert.ok(after[0] > before[0] || after[0] === before[0] && (after[1] > before[1
 const lock = JSON.parse(await readFile("package-lock.json", "utf8"));
 const config = JSON.parse(await readFile("src-tauri/tauri.conf.json", "utf8"));
 const cargo = await readFile("src-tauri/Cargo.toml", "utf8");
-const cargoLock = await readFile("src-tauri/Cargo.lock", "utf8");
+const cargoLock = (await readFile("src-tauri/Cargo.lock", "utf8")).replace(/\r\n/g, "\n");
 assert.equal(config.version, previous);
 assert.ok(cargo.includes(`version = "${previous}"`));
 assert.ok(cargoLock.includes(`name = "xim3k-hub"\nversion = "${previous}"`));
