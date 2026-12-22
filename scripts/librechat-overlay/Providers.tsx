@@ -26,21 +26,6 @@ const cliNames: Record<string, string> = { codex: 'Codex', claude: 'Claude Code'
 
 type SignInData = ProviderData & { signIn: ProviderSignIn | null };
 
-function AccountEmail({ provider }: { provider: AgentProvider }) {
-  const { id, kind, email } = provider;
-  const [discovered, setDiscovered] = useState<string | null>(null);
-  useEffect(() => {
-    if (email || !['codex', 'claude', 'gemini'].includes(kind)) return;
-    let active = true;
-    void api<string | null>('providers/email', { id }).then(value => {
-      if (active) setDiscovered(value);
-    }, () => {});
-    return () => { active = false; };
-  }, [email, id, kind]);
-  const address = email || discovered;
-  return address ? <p className={note}><span className="xim-account-email">{address}</span></p> : null;
-}
-
 function AccountQuota({ id, refresh }: { id: string; refresh: number }) {
   const [usage, setUsage] = useState<ProviderUsage>();
   const [loading, setLoading] = useState(true);
@@ -86,12 +71,11 @@ export default function Providers() {
     void client.invalidateQueries([QueryKeys.models]);
   };
   const { busy, run } = useOperation();
-  const [label, setLabel] = useState('');
   const [kind, setKind] = useState('');
-  const [account, setAccount] = useState('');
   const [base, setBase] = useState('');
   const [key, setKey] = useState('');
   const [editing, setEditing] = useState('');
+  const [editingLabel, setEditingLabel] = useState('');
   const [thinking, setThinking] = useState<Record<string,string>>({});
   const [models, setModels] = useState('');
   const [attempt, setAttempt] = useState<ProviderSignIn | null>(null);
@@ -101,7 +85,7 @@ export default function Providers() {
   const [retryKind, setRetryKind] = useState('');
   const mutating = useRef(false);
   const reset = () => {
-    setEditing(''); setThinking({}); setKind(''); setAccount(''); setLabel(''); setBase(''); setKey(''); setModels('');
+    setEditing(''); setEditingLabel(''); setThinking({}); setKind(''); setBase(''); setKey(''); setModels('');
   };
   const { showToast } = useToastContext();
 
@@ -123,11 +107,8 @@ export default function Providers() {
         setAttempt(null);
         if (!signIn) return;
         if (signIn.state === 'connected') {
-          const provider = next.providers.find(p => p.id === signIn.providerId);
           setData(next);
-          setAccount(signIn.providerId);
-          setKind(signIn.kind);
-          setLabel(provider?.label || names[signIn.kind]);
+          reset();
           void client.invalidateQueries([QueryKeys.endpoints]);
           void client.invalidateQueries([QueryKeys.models]);
         } else {
@@ -265,16 +246,15 @@ export default function Providers() {
       </form> : kind ? <form className="xim-panel space-y-3" onSubmit={(event) => {
         event.preventDefault();
         void run(async () => {
-          const route = account ? 'rename' : apiForm ? 'api' : 'add';
-          setData(await api<ProviderData>('providers/' + route, apiForm ? { base, key, models, label } : { kind, label, id: account }));
+          const route = apiForm ? 'api' : 'add';
+          const label = apiForm ? 'API account' : 'Account';
+          setData(await api<ProviderData>('providers/' + route, apiForm ? { base, key, models, label } : { kind, label }));
           refreshModels();
           reset();
           showToast({ message: 'Account saved. Start a new chat to choose a model.', status: 'success' });
         });
       }}>
-        <p className={note}>{account ? 'Connected. Name this account.' : apiForm ? 'API key' : kinds.get(kind)?.label}</p>
-        <input autoFocus className={field} aria-label="Account name" placeholder="Account name" required
-          maxLength={60} value={label} onChange={(e) => setLabel(e.target.value)} />
+        <p className={note}>{apiForm ? 'API key' : kinds.get(kind)?.label}</p>
         {apiForm && <>
           <p className={note}>OpenAI-compatible text chat · Only use endpoints you trust with your key and chat history.</p>
           <input className={field} type="url" aria-label="Base URL" placeholder="https://example.com/v1" required
@@ -290,7 +270,7 @@ export default function Providers() {
             value={models} onChange={(e) => setModels(e.target.value)} />
         </>}
         <div className="flex gap-2">
-          <Button type="submit" disabled={busy || !label.trim()}>Save account</Button>
+          <Button type="submit" disabled={busy}>Save account</Button>
           <Button variant="outline" type="button" disabled={busy} onClick={reset}>Back</Button>
         </div>
       </form> : <>
@@ -309,7 +289,7 @@ export default function Providers() {
         <h5 className={note}>API keys</h5>
         <div className="grid grid-cols-2 gap-2">
           <button type="button" className={tile + ' flex items-center gap-2'} onClick={() => {
-            setBase('https://api.openai.com/v1'); setLabel('OpenAI API'); setKind('api');
+            setBase('https://api.openai.com/v1'); setKind('api');
           }}><Mark kind="codex" />OpenAI API</button>
           <button type="button" className={tile + ' flex items-center gap-2'} onClick={() => setKind('api')}><Plus size={18} />Custom endpoint</button>
         </div>
@@ -340,7 +320,6 @@ export default function Providers() {
             <div className="min-w-0 flex-1">
               <h4 className="truncate font-medium">{provider.kind === 'api' ? 'API key' : entry?.label ?? provider.kind}</h4>
               <p className={note + ' truncate'} title={provider.label}>{provider.label}</p>
-              <AccountEmail provider={provider} />
             </div>
             <span className={'mt-1.5 size-2.5 shrink-0 rounded-full ' +
               (status?.error ? 'bg-status-error' : installed ? 'bg-status-success' : 'bg-text-tertiary')}
@@ -353,7 +332,7 @@ export default function Providers() {
               {provider.enabled === false ? 'Off' : 'On'}
               <Button variant="outline" disabled={busy} onClick={() => void run(async () => {
                 const config = await api<{models:string[],thinking:Record<string,string>}>('providers/settings',{id});
-                setModels(config.models.join('\n')); setThinking(config.thinking); setLabel(provider.label); setEditing(id);
+                setModels(config.models.join('\n')); setThinking(config.thinking); setEditingLabel(provider.label); setEditing(id);
               })}>Edit models</Button>
             </> : <div className="flex min-h-10 items-center gap-1 rounded-lg" title="Allow as sub-agent">
               <Bot size={17} aria-hidden="true" />

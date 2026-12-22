@@ -630,7 +630,25 @@ impl State {
         });
         StateView {
             projects: projects.collect(),
-            providers: self.data.providers.clone(),
+            providers: self
+                .data
+                .providers
+                .iter()
+                .cloned()
+                .map(|mut provider| {
+                    if let Some(label) = provider
+                        .email
+                        .take()
+                        .as_deref()
+                        .and_then(sign_in::masked_label)
+                    {
+                        provider.label = label;
+                    } else if provider.label.contains('@') {
+                        provider.label = "Account".into();
+                    }
+                    provider
+                })
+                .collect(),
         }
     }
     fn transcript(&mut self, sid: &str) -> &mut Vec<Message> {
