@@ -12,6 +12,16 @@ For an OpenAI-compatible text API, choose **OpenAI API** or **Custom endpoint**.
 
 Only connect endpoints you trust with your credentials, prompts and conversation history. Windows encrypts the saved configuration for the current user. Remote endpoints require HTTPS. Local loopback servers can use HTTP.
 
+## Working with chat replies
+
+**Back to hub** keeps running chats active. Use the activity count to show or hide the list and select a chat to return to it. Web links in replies open in your default browser.
+
+For images, choose a CLI provider and a model that supports image input. If an attachment is missing, attach it again before sending.
+
+After a reply finishes, **Run** is available on PowerShell, PS1 and CMD code blocks. Review the interpreter, working directory and complete command in the Windows prompt. Only approve commands you understand and trust. They run with your Windows account and can read private data, use the network or change files.
+
+Each run starts a new process. You can run one command at a time per chat. **Cancel** stops the process but cannot undo changes it already made. Output is limited to 256 KiB.
+
 ## Network access and recovery
 
 A chat can send prompts, conversation history and supported attachments to

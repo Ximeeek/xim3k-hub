@@ -3,12 +3,12 @@ import { createPortal } from 'react-dom';
 import type { RunCodeProps } from '@librechat/chat/components';
 import { useMessageContext } from '~/Providers';
 
-export default function DesktopRun({ lang, codeRef }: RunCodeProps) {
+export default function DesktopRun({ lang, codeRef, iconOnly }: RunCodeProps) {
   const { conversationId, isSubmitting } = useMessageContext();
   const [terminal, setTerminal] = useState<{ output: string; done: boolean }>();
   const controller = useRef<AbortController>();
   useEffect(() => () => controller.current?.abort(), [conversationId]);
-  if (!conversationId || isSubmitting || !/^(powershell|ps1|cmd)$/i.test(lang)) return null;
+  if (iconOnly || !conversationId || isSubmitting || !/^(powershell|ps1|cmd)$/i.test(lang)) return null;
 
   const start = async () => {
     const script = codeRef.current?.textContent;
