@@ -1000,6 +1000,9 @@ fn parse_model_list_page(resp: &Value) -> (Vec<ModelInfo>, Option<String>) {
                 .filter_map(|o| o["reasoningEffort"].as_str().map(str::to_owned))
                 .collect();
             Some(ModelInfo {
+                supports_images: m["inputModalities"]
+                    .as_array()
+                    .map(|items| items.iter().any(|i| i == "image")),
                 id: id.to_owned(),
                 name: name.to_owned(),
                 description,
@@ -1244,6 +1247,7 @@ mod tests {
                     "model": "gpt-5.4",
                     "displayName": "GPT-5.4",
                     "description": "Frontier model",
+                    "inputModalities": ["text"],
                     "hidden": false,
                     "supportedReasoningEfforts": [
                         { "reasoningEffort": "low" },
@@ -1264,6 +1268,7 @@ mod tests {
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "gpt-5.4");
         assert_eq!(models[0].name, "GPT-5.4");
+        assert_eq!(models[0].supports_images, Some(false));
         assert!(models[0].supports_effort);
         assert_eq!(models[0].effort_levels, vec!["low", "high"]);
     }

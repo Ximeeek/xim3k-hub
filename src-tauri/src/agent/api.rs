@@ -350,6 +350,7 @@ pub(super) fn models(profile: Option<&str>) -> Result<ModelList, String> {
         models: std::mem::take(&mut config.models)
             .into_iter()
             .map(|id| ModelInfo {
+                supports_images: Some(false),
                 name: id.clone(),
                 description: format!("Text chat · Thinking: {}", config.mode(&id)),
                 supports_effort: config.mode(&id) == "effort",

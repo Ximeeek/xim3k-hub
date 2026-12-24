@@ -609,6 +609,7 @@ fn parse_model_list(resp: &Value) -> Vec<ModelInfo> {
             })
             .unwrap_or_default();
         out.push(ModelInfo {
+            supports_images: None,
             id: model_id.to_owned(),
             name: name.to_owned(),
             description: String::new(),

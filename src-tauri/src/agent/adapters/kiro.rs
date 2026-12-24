@@ -104,6 +104,7 @@ fn usage(_probe: &Probe) -> Result<Limits, String> {
 
 fn fallback_kiro_models() -> Vec<ModelInfo> {
     vec![ModelInfo {
+        supports_images: None,
         id: KIRO_DEFAULT_MODEL_SLUG.into(),
         name: "Kiro default".into(),
         description: String::new(),
@@ -159,6 +160,7 @@ pub(crate) fn parse_kiro_models(value: &Value) -> Vec<ModelInfo> {
         if model_id == default_id {
             saw_default = true;
             out.push(ModelInfo {
+                supports_images: None,
                 id: KIRO_DEFAULT_MODEL_SLUG.into(),
                 name: model_name,
                 description: String::new(),
@@ -168,6 +170,7 @@ pub(crate) fn parse_kiro_models(value: &Value) -> Vec<ModelInfo> {
         } else {
             let effort_levels = kiro_effort_levels(model_id);
             out.push(ModelInfo {
+                supports_images: None,
                 id: model_id.to_owned(),
                 name: model_name,
                 description: String::new(),
@@ -181,6 +184,7 @@ pub(crate) fn parse_kiro_models(value: &Value) -> Vec<ModelInfo> {
         out.insert(
             0,
             ModelInfo {
+                supports_images: None,
                 id: KIRO_DEFAULT_MODEL_SLUG.into(),
                 name: "Kiro default".into(),
                 description: String::new(),

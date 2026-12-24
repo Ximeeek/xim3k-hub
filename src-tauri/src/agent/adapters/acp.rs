@@ -951,6 +951,7 @@ pub(crate) fn models_from_session(session: &SessionState) -> Vec<ModelInfo> {
                 }
             }
             ModelInfo {
+                supports_images: Some(session.supports_images),
                 id: m.id.clone(),
                 name: m.name.clone(),
                 description: m.description.clone().unwrap_or_default(),
@@ -1205,7 +1206,9 @@ pub(crate) fn build_prompt_blocks(
                 "mimeType": image.mime,
             }));
         } else {
-            return Err("This provider does not accept images. Select a vision-capable provider.".into());
+            return Err(
+                "This provider does not accept images. Select a vision-capable provider.".into(),
+            );
         }
     }
     Ok(blocks)

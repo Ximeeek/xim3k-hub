@@ -266,6 +266,8 @@ pub struct SessionView {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ModelInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supports_images: Option<bool>,
     id: String,
     name: String,
     description: String,

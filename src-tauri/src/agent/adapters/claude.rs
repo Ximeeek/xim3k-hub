@@ -965,6 +965,7 @@ fn parse_models(init: &Value) -> Result<Vec<ModelInfo>, String> {
             })
             .unwrap_or_default();
         out.push(ModelInfo {
+            supports_images: None,
             id: id.to_owned(),
             name,
             description,

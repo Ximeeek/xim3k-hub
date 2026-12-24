@@ -149,7 +149,10 @@ impl Agent {
             };
             let account = s.provider(provider)?.clone();
             if !attachments.is_empty() && account.kind == "api" {
-                return Err("Custom API accounts support text only. Remove attachments or switch provider.".into());
+                return Err(
+                    "Custom API accounts support text only. Remove attachments or switch provider."
+                        .into(),
+                );
             }
             if !account.enabled {
                 return Err("Provider is off. Switch provider or enable it in Settings.".into());
@@ -181,6 +184,37 @@ impl Agent {
                 return Err("Wait for the provider update to finish before sending.".into());
             }
             let switching = provider != session.provider_instance_id;
+            if !images.is_empty() {
+                let chosen = if session.orchestrator {
+                    session.model.as_ref()
+                } else {
+                    model.as_ref().map(Option::as_ref).unwrap_or_else(|| {
+                        if switching {
+                            None
+                        } else {
+                            session.model.as_ref()
+                        }
+                    })
+                };
+                let models = lock(&self.0.models_cache);
+                if let Some((_, available)) = models.get(provider) {
+                    let unsupported = match chosen {
+                        Some(id) => available
+                            .iter()
+                            .any(|m| &m.id == id && m.supports_images == Some(false)),
+                        None => {
+                            !available.is_empty()
+                                && available.iter().all(|m| m.supports_images == Some(false))
+                        }
+                    };
+                    if unsupported {
+                        return Err(
+                            "This model does not accept images. Select a vision-capable model."
+                                .into(),
+                        );
+                    }
+                }
+            }
             if switching && session.status == Status::Running {
                 return Err("Wait for this chat to finish before switching providers.".into());
             }

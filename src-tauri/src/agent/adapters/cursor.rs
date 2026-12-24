@@ -215,6 +215,7 @@ pub(crate) fn parse_catalog_models(body: &Value) -> Vec<ModelInfo> {
                 })
                 .unwrap_or_default();
             Some(ModelInfo {
+                supports_images: None,
                 id,
                 name,
                 description,

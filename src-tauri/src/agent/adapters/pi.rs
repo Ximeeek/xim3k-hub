@@ -863,6 +863,9 @@ fn parse_available_models(data: &Value, _state: &Value) -> Result<Vec<ModelInfo>
             .unwrap_or_else(|| slug.clone());
         let effort_levels = supported_thinking_levels(entry);
         out.push(ModelInfo {
+            supports_images: entry["input"]
+                .as_array()
+                .map(|items| items.iter().any(|i| i == "image")),
             id: slug,
             name,
             description: provider.to_owned(),

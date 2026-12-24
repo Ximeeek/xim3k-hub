@@ -179,6 +179,7 @@ fn parse_backend_models(backend_id: &str, backend_name: &str, value: &Value) -> 
             continue;
         }
         out.push(ModelInfo {
+            supports_images: None,
             id: format!("{backend_id}:{model_id}"),
             name: model_id.to_owned(),
             description: backend_name.to_owned(),
@@ -199,6 +200,7 @@ fn models(probe: &Probe) -> Result<Vec<ModelInfo>, String> {
         .filter(|s| !s.is_empty());
 
     let mut out = vec![ModelInfo {
+        supports_images: None,
         id: FX_DEFAULT_MODEL_SLUG.into(),
         name: match default_model {
             Some(m) => format!("Default ({m})"),

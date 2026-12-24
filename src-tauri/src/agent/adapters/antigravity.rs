@@ -1589,6 +1589,7 @@ fn parse_models_from_session_setup(setup: &Value) -> Vec<ModelInfo> {
             .into_iter()
             .filter(|(id, _)| seen.insert(id.clone()))
             .map(|(id, name)| ModelInfo {
+                supports_images: None,
                 id,
                 name,
                 description: String::new(),
@@ -1619,6 +1620,7 @@ fn parse_models_from_session_setup(setup: &Value) -> Vec<ModelInfo> {
                         .unwrap_or("")
                         .to_owned();
                     Some(ModelInfo {
+                        supports_images: None,
                         id: id.to_owned(),
                         name: name.to_owned(),
                         description,
@@ -1681,6 +1683,7 @@ fn collapse_level_variants(list: Vec<ModelInfo>) -> Vec<ModelInfo> {
             .to_owned();
         found.push((base.to_owned(), vec![level.to_owned()]));
         out.push(ModelInfo {
+            supports_images: None,
             id: base.to_owned(),
             name,
             description: model.description,
@@ -1739,6 +1742,7 @@ fn parse_models_tsv(stdout: &str) -> Vec<ModelInfo> {
         }
         let name = name.trim();
         out.push(ModelInfo {
+            supports_images: None,
             id: id.to_owned(),
             name: if name.is_empty() {
                 id.to_owned()

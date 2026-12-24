@@ -1402,6 +1402,7 @@ fn parse_models_response(value: &Value) -> Vec<ModelInfo> {
                 .unwrap_or_default();
             effort_levels.sort();
             models.push(ModelInfo {
+                supports_images: model["capabilities"]["input"]["image"].as_bool(),
                 id: format!("{provider_id}/{model_id}"),
                 name: name.to_string(),
                 description: provider_name.to_string(),
