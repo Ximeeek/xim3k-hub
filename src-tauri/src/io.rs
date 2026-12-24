@@ -59,7 +59,7 @@ async fn cancellable<F: std::future::Future>(
     future: F,
     job: &crate::install_jobs::Job,
 ) -> Result<F::Output, String> {
-    let mut future = Box::pin(future);
+    let mut future = std::pin::pin!(future);
     loop {
         job.check()?;
         if let Ok(value) = tokio::time::timeout(Duration::from_millis(40), future.as_mut()).await {
