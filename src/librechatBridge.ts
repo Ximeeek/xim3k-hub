@@ -42,6 +42,7 @@ const LOCAL_SESSION_TOKEN = "local-workspace-session";
 const BOOT_ISO = new Date().toISOString();
 const PROTOCOL_VERSION = 2;
 const SUBAGENT_TOOL_NAME = "subagent";
+const TEXT_ONLY = "Custom API accounts support text only. Remove attachments or select a file-capable CLI provider.";
 const MAX_STAGED_FILES = ATTACH_LIMITS.files * 4;
 const UNSAFE_NAME_RE = /[<>:"/\\|?*\x00-\x1f]/g;
 
@@ -1152,6 +1153,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     if (!body) return apiError("Invalid JSON request body.", 400);
 
     const rawText = typeof body.text === "string" ? body.text : "";
+    if (body.files != null && !Array.isArray(body.files)) return apiError("Invalid attachments. Reattach the files.", 400);
     const fileRefs = Array.isArray(body.files) ? body.files : [];
     const attachments: AttachmentPayload[] = [];
     const checkInput: { name: string; size: number }[] = [];
@@ -1162,7 +1164,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         ref && typeof ref === "object"
           ? ((ref as { file_id?: unknown }).file_id as string | undefined)
           : undefined;
-      if (!id) continue;
+      if (typeof id !== "string" || !id) return apiError("Incomplete upload. Remove and reattach the file.", 400);
       const staged = stagedFiles.get(id);
       if (!staged) return apiError(`Uploaded attachment "${id}" was not found or expired.`, 400);
       checkInput.push({ name: staged.name, size: staged.bytes });
@@ -1204,6 +1206,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       return apiError("Connect Provider in Settings or switch to an available account.", 400);
     }
 
+    if (attachments.length && provider.kind === "api") return apiError(TEXT_ONLY, 400);
     if (!snapBefore.models[provider.id] || snapBefore.models[provider.id]?.error) {
       await store.loadModels(provider.id);
     }
@@ -1457,18 +1460,26 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     if (entry.size > ATTACH_LIMITS.fileBytes) {
       return apiError("File exceeds the 8 MB per-file limit.", 400);
     }
-    if (stagedFiles.size >= MAX_STAGED_FILES) {
-      const oldest = stagedFiles.keys().next().value;
-      if (oldest) stagedFiles.delete(oldest);
+    const endpoint = String(form.get("endpoint") ?? "");
+    const { endpointToProvider } = buildProviderEndpointMap(store.getSnapshot().state.providers);
+    if (endpointToProvider.get(endpoint)?.kind === "api") return apiError(TEXT_ONLY, 400);
+    let name = entry.name;
+    if (form.has("file_id")) {
+      try { name = decodeURIComponent(name); } catch { /* literal percent in a filename */ }
     }
-
-    const fileName = sanitizeFileName(entry.name || "file");
-    const mime = entry.type || "application/octet-stream";
+    const fileName = sanitizeFileName(name || "file");
+    const mime = entry.type.toLowerCase() || "application/octet-stream";
+    if (mime.startsWith("image/") && !/^image\/(png|jpeg|gif|webp)$/.test(mime)) {
+      return apiError("Unsupported image format. Use PNG, JPEG, GIF or WebP.", 415);
+    }
     const fileId = crypto.randomUUID();
     const bytes = new Uint8Array(await entry.arrayBuffer());
     const dataBase64 = bytesToBase64(bytes);
     const nowIso = new Date().toISOString();
 
+    if (stagedFiles.size >= MAX_STAGED_FILES) {
+      return apiError("Too many pending uploads. Remove unused attachments from drafts and try again.", 400);
+    }
     stagedFiles.set(fileId, {
       fileId,
       name: fileName,
@@ -1481,7 +1492,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     return json({
       _id: fileId,
       file_id: fileId,
-      temp_file_id: fileId,
+      temp_file_id: form.get("file_id") || fileId,
       user: LOCAL_USER_ID,
       filename: fileName,
       originalName: fileName,

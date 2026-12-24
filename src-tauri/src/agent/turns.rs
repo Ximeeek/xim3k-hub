@@ -148,6 +148,9 @@ impl Agent {
                     .unwrap_or(&session.provider_instance_id)
             };
             let account = s.provider(provider)?.clone();
+            if !attachments.is_empty() && account.kind == "api" {
+                return Err("Custom API accounts support text only. Remove attachments or switch provider.".into());
+            }
             if !account.enabled {
                 return Err("Provider is off. Switch provider or enable it in Settings.".into());
             }

@@ -56,6 +56,12 @@ export async function applyOverlay(source) {
     for (const [before, after] of replacements) content = replaceOnce(content, before, after, file);
     await writeFile(path, content);
   };
+  await patch("hooks/Files/useFileHandling.ts", [
+    ["      setError('com_error_files_process');\n    };",
+      "      setError('Could not decode ' + extendedFile.file?.name + '. Re-export it as PNG, JPEG, GIF or WebP and try again.');\n    };"],
+    ["          setError('com_error_files_process');",
+      "          setError('Cannot read ' + originalFile.name + '. Check access and file format, then reattach it.');"],
+  ], client);
   const chat = join(client, "components", "Chat");
   await patch("App.jsx", [
     ["import { useEffect } from 'react';", "import { useEffect } from 'react';\nimport { QueryKeys } from 'librechat-data-provider';"],

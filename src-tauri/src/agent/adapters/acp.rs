@@ -1205,10 +1205,7 @@ pub(crate) fn build_prompt_blocks(
                 "mimeType": image.mime,
             }));
         } else {
-            blocks.push(json!({
-                "type": "text",
-                "text": format!("[Attached image: {}]", image.path.display()),
-            }));
+            return Err("This provider does not accept images. Select a vision-capable provider.".into());
         }
     }
     Ok(blocks)

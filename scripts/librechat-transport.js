@@ -127,6 +127,8 @@
           }, this.timeout)
         : undefined;
       const withBody = this.#method !== "GET" && this.#method !== "HEAD";
+      // Fetch must generate the multipart boundary for the exact body it serializes.
+      if (body instanceof FormData) this.#headers.delete("content-type");
       const request = new Request(this.#url, {
         method: this.#method,
         headers: this.#headers,

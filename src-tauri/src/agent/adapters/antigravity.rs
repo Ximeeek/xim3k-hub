@@ -1019,8 +1019,7 @@ fn build_prompt_blocks(
                 }
             }
         }
-        text.push_str("\nAttached file: ");
-        text.push_str(&img.path.to_string_lossy());
+        return Err("Image unsupported by this provider or too large. Switch models or re-export a smaller PNG.".into());
     }
 
     let mut blocks = Vec::with_capacity(1 + image_blocks.len());
@@ -2364,12 +2363,8 @@ mod tests {
             None,
             false,
         )
-        .unwrap();
-        assert_eq!(fallback.len(), 1);
-        assert!(fallback[0]["text"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("Attached file: {}", img_path.display())));
+        .unwrap_err();
+        assert!(fallback.contains("Image unsupported"));
 
         let unsupported = build_prompt_blocks(
             "inspect",
@@ -2381,12 +2376,8 @@ mod tests {
             None,
             false,
         )
-        .unwrap();
-        assert_eq!(unsupported.len(), 1);
-        assert!(unsupported[0]["text"]
-            .as_str()
-            .unwrap()
-            .contains(&format!("Attached file: {}", svg_path.display())));
+        .unwrap_err();
+        assert!(unsupported.contains("Image unsupported"));
     }
 
     #[test]

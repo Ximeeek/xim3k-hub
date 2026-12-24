@@ -851,6 +851,21 @@ describe("librechatBridge", () => {
     expect((await f.reqJson("/api/convos/sess-older/subagents/sess-child-1")).status).toBe(404);
   });
 
+  it("keeps multipart IDs and encoded filenames and rejects incomplete attachment references", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+    const form = new FormData();
+    form.append("file_id", "client-id");
+    form.append("file", new File(["hello"], "new%20file.txt", { type: "text/plain" }));
+    const upload = await f.reqJson("/api/files", { method: "POST", body: form });
+    expect(upload.data).toMatchObject({ filename: "new file.txt", temp_file_id: "client-id" });
+    const send = await f.reqJson("/api/agents/chat/Work", {
+      method: "POST", body: JSON.stringify({ text: "hello", files: [{}] }),
+    });
+    expect(send.status).toBe(400);
+    expect(send.data.message).toMatch(/reattach/);
+  });
+
   it("handles attachment upload, download, delete, size limit enforcement, and send forwarding", async () => {
     const f = createTestFixture();
     await f.store.load();
