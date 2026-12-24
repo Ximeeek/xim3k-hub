@@ -963,9 +963,9 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
             tracker.subagentStarted = true;
             pushFrame(stream, buildSubagentUpdateEnvelope(stream, tool, childId, child, "start", {}));
           }
-          if (!stream.openedChildren.has(childId) && !snap.transcripts[childId]) {
+          if (!stream.openedChildren.has(childId)) {
             stream.openedChildren.add(childId);
-            void store.open(childId);
+            if (!snap.transcripts[childId]) void store.open(childId);
           }
           const childTranscript = snap.transcripts[childId];
           if (childTranscript) {
@@ -1092,7 +1092,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     stream.terminalStatus = terminalStatus;
 
     const allTMessages = convertTranscriptMessages(stream.sessionId, transcript.messages);
-    const userIndex = allTMessages.findIndex(message => message.messageId === msgs.find(m => m.role === "user")?.id);
+    const userId = msgs.find(m => m.role === "user")?.id;
+    const userIndex = allTMessages.findIndex(message => message.messageId === userId);
     const requestMessage =
       allTMessages[userIndex] ?? {
         messageId: stream.userMessageId,
@@ -1356,7 +1357,22 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       turn: { responseMessageId },
     });
 
-    stream.unsub = store.subscribe(() => syncStreamProgress(stream));
+    // A provider can publish hundreds of deltas per second. Revisit this turn
+    // only when its session tree, transcript or a delegated child changed.
+    let priorSnapshot = store.getSnapshot();
+    stream.unsub = store.subscribe(() => {
+      const next = store.getSnapshot();
+      const last = priorSnapshot;
+      priorSnapshot = next;
+      if (next.state === last.state && next.transcripts[stream.sessionId] === last.transcripts[stream.sessionId]) {
+        let changed = false;
+        for (const id of stream.openedChildren) {
+          if (next.transcripts[id] !== last.transcripts[id]) { changed = true; break; }
+        }
+        if (!changed) return;
+      }
+      syncStreamProgress(stream);
+    });
 
     for (const id of consumedIds) stagedFiles.delete(id);
 

@@ -955,6 +955,32 @@ describe("librechatBridge", () => {
     });
   });
 
+  it("keeps concurrent streams isolated during a burst of background updates", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+    for (const [conversationId, provider] of [["sess-older", "prov-claude"], ["sess-newer", "Work"]]) {
+      const result = await f.reqJson("/api/agents/chat/" + provider, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ conversationId, text: "hi" }),
+      });
+      expect(result.status).toBe(200);
+    }
+    for (let i = 0; i < 1000; i++) f.emit({ sessionId: "sess-older", event: {
+      kind: "tool", name: "Read", toolUseId: "tool" + i, input: {}, state: "done", output: null,
+    } });
+    const start = performance.now();
+    for (let i = 0; i < 4000; i++) f.emit({ sessionId: "sess-newer", event: {
+      kind: "text", messageId: "burst", delta: "a",
+    } });
+    console.log("4000 background deltas (ms)", performance.now() - start);
+    for (const sessionId of ["sess-older", "sess-newer"]) {
+      f.emit({ sessionId, event: { kind: "done", durationMs: 42, costUsd: null } });
+      const frames = parseSseFrames(await (await f.req("/api/agents/chat/stream/" + sessionId)).text());
+      expect(frames.at(-1)).toMatchObject({ final: true });
+      expect(JSON.stringify(frames.at(-1)).includes("a".repeat(4000))).toBe(sessionId === "sess-newer");
+    }
+  });
+
   it("keeps a retry pending, retries the original user message and finishes once", async () => {
     const f = createTestFixture();
     await f.store.load();
