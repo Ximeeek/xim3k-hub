@@ -10,6 +10,7 @@ pub mod mcp;
 pub(crate) mod orchestrator;
 pub(crate) mod pricing;
 pub mod process;
+pub mod shell;
 mod providers;
 pub mod sign_in;
 pub(crate) mod skill_suggest;
@@ -1033,6 +1034,7 @@ struct Inner {
     status_cache: Mutex<HashMap<String, (Instant, ProviderStatus)>>,
     usage: Mutex<usage::Usage>,
     quota_checks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    commands: Mutex<HashMap<(String, String), Arc<AtomicBool>>>,
     flush_pending: AtomicBool,
     emitter: OnceLock<Emitter>,
     #[cfg(test)]
@@ -1060,6 +1062,7 @@ impl Agent {
             status_cache: Mutex::new(HashMap::new()),
             usage: Mutex::new(usage),
             quota_checks: Mutex::default(),
+            commands: Mutex::default(),
             flush_pending: AtomicBool::new(false),
             emitter: OnceLock::new(),
             #[cfg(test)]

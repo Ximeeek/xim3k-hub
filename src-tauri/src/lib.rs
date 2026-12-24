@@ -267,7 +267,9 @@ async fn get_diagnostics(manager: tauri::State<'_, Manager>) -> Result<Value, St
 fn web_url(raw: &str) -> Result<reqwest::Url, String> {
     let invalid = "Only absolute HTTP and HTTPS links without credentials can be opened.";
     if !matches!(raw.split_once("://"), Some(("http" | "https", rest)) if !rest.starts_with('/'))
-        || raw.chars().any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+        || raw
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
     {
         return Err(invalid.into());
     }
@@ -286,7 +288,14 @@ async fn open_web(url: String) -> Result<(), String> {
 
 #[test]
 fn web_links_cannot_launch_files_or_protocol_handlers() {
-    for unsafe_link in ["file:///C:/test", "javascript:alert(1)", "https://x@y", "https:///bad", "cmd:calc", "https://x\n"] {
+    for unsafe_link in [
+        "file:///C:/test",
+        "javascript:alert(1)",
+        "https://x@y",
+        "https:///bad",
+        "cmd:calc",
+        "https://x\n",
+    ] {
         assert!(web_url(unsafe_link).is_err());
     }
     assert!(web_url("https://example.org/a?x=1&b=2#c").is_ok());
@@ -404,6 +413,8 @@ pub fn run() {
             get_diagnostics,
             open_external,
             open_web,
+            agent::shell::run_shell,
+            agent::shell::cancel_shell,
             probe_mcp,
             agent::agent_state,
             agent::storage::agent_drafts,

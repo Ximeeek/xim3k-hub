@@ -56,6 +56,12 @@ export async function applyOverlay(source) {
     for (const [before, after] of replacements) content = replaceOnce(content, before, after, file);
     await writeFile(path, content);
   };
+  await patch("components/Messages/Content/CodeBlock.tsx", [
+    ["import RunCode from '~/components/Messages/Content/RunCode';",
+      "import RunCode from '~/components/Nav/SettingsTabs/Xim3k/DesktopRun';"],
+    ["output={allowExecution ? <CodeOutput blockIndex={props.blockIndex} /> : null}", "output={null}"],
+    ["import CodeOutput from '~/components/Messages/Content/CodeOutput';", ""],
+  ], client);
   await patch("hooks/Files/useFileHandling.ts", [
     ["      setError('com_error_files_process');\n    };",
       "      setError('Could not decode ' + extendedFile.file?.name + '. Re-export it as PNG, JPEG, GIF or WebP and try again.');\n    };"],

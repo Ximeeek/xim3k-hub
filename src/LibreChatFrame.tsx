@@ -1,5 +1,5 @@
 import { desktopLinks } from "./webLinks";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { usableProvider, type SkillSuggestProgress } from "./agentModel";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -13,6 +13,7 @@ import "./librechat-frame.css";
 
 declare global {
   interface Window {
+    xim3kRun?: (sessionId: string, lang: string, script: string, signal: AbortSignal, append: (text: string) => void) => Promise<string>;
     xim3kDrafts?: Awaited<ReturnType<typeof openDrafts>>;
     xim3kLibreChatRequest?: (request: Request) => Promise<Response>;
   }
@@ -108,8 +109,10 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       clearTimeout(fallback);
     };
   }, [readyBridge, observeReady, markShell]);
-  const { state, models, providerStatus, loading } = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const connect = !loading && !state.providers.some(p => usableProvider(p, models[p.id], providerStatus[p.id]));
+  const connect = useSyncExternalStore(store.subscribe, () => {
+    const { state, models, providerStatus, loading } = store.getSnapshot();
+    return !loading && !state.providers.some(p => usableProvider(p, models[p.id], providerStatus[p.id]));
+  });
   const back = useRef(onBack);
   back.current = onBack;
   const [graphProject, setGraphProject] = useState<string | null>(null);
@@ -188,6 +191,22 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
         },
       });
     };
+    window.xim3kRun = async (sessionId, lang, script, signal, append) => {
+      const iframe = frame.current;
+      if (!iframe || !iframe.getClientRects().length || chatSessionId(iframe.contentWindow?.location) !== sessionId) {
+        throw new Error("Open this conversation before running a command.");
+      }
+      const id = crypto.randomUUID();
+      const output = new Channel<string>();
+      output.onmessage = append;
+      const cancel = () => { void invoke("cancel_shell", { sessionId, id }); };
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        return await invoke<string>("run_shell", { id, sessionId, lang, script, output });
+      } finally {
+        signal.removeEventListener("abort", cancel);
+      }
+    };
     window.xim3kLibreChatRequest = request;
     for (const name of ["drafts-start", "drafts-ready", "frame-load", "composer-ready", "shell-visible", "alert"]) {
       performance.clearMarks("xim3k:agents:" + name);
@@ -201,6 +220,7 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
     }).catch(() => { if (!closed) setDraftError(true); });
     return () => {
       closed = true;
+      delete window.xim3kRun;
       delete window.xim3kDrafts;
       highlight();
       unlisten?.();

@@ -53,7 +53,7 @@ const DEFAULT_ROLES: Record<string, unknown> = {
   AGENTS: { USE: true, CREATE: false, SHARE: false, SHARE_PUBLIC: false },
   MULTI_CONVO: { USE: false },
   TEMPORARY_CHAT: { USE: false },
-  RUN_CODE: { USE: false },
+  RUN_CODE: { USE: true },
   WEB_SEARCH: { USE: false },
   PEOPLE_PICKER: { VIEW_USERS: false, VIEW_GROUPS: false, VIEW_ROLES: false },
   MARKETPLACE: { USE: false },
