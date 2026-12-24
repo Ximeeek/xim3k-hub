@@ -297,7 +297,7 @@ const shots = [
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await remove.click();
     await dialog.getByRole("button", { name: "Remove", exact: true }).click();
-    await remove.waitFor({ state: "detached" });
+    await remove.waitFor({ state: "hidden" });
   }],
   ["provider-accounts", {}, async (client) => {
     const dialog = await openSettings(client, "Providers");

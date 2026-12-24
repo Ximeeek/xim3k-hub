@@ -51,7 +51,7 @@ export function usePrefersReducedMotion(): boolean {
 }
 
 /** Shared desktop rail/expanded + mobile drawer controller adapted from UnifiedSidebar.tsx & Root.tsx. */
-export function useSidebarController(storageKey: string) {
+export function useSidebarController(storageKey: string, fixedDesktop = false) {
   const isSmallScreen = useMediaQuery(MOBILE_BREAKPOINT_QUERY);
   const prefersReducedMotion = usePrefersReducedMotion();
   const [desktopExpanded, setDesktopExpanded] = useState(() => readExpandedPreference(storageKey));
@@ -62,8 +62,8 @@ export function useSidebarController(storageKey: string) {
   const paneRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<HTMLButtonElement>(null);
 
-  const expanded = isSmallScreen ? mobileOpen : desktopExpanded;
-  const showLabels = isSmallScreen || desktopExpanded;
+  const expanded = isSmallScreen ? mobileOpen : fixedDesktop || desktopExpanded;
+  const showLabels = isSmallScreen || expanded;
 
   useEffect(() => () => window.clearTimeout(slideTimer.current), []);
 
@@ -146,6 +146,7 @@ export function useSidebarController(storageKey: string) {
 
   // Ctrl/Cmd+B toggles the sidebar globally without colliding with Ctrl+K (search) or Ctrl+Shift+D (changes).
   useEffect(() => {
+    if (fixedDesktop && !isSmallScreen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "b") {
         event.preventDefault();
@@ -154,7 +155,7 @@ export function useSidebarController(storageKey: string) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [toggleSidebar]);
+  }, [toggleSidebar, fixedDesktop, isSmallScreen]);
 
   return {
     isSmallScreen,

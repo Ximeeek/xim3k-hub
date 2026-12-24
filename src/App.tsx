@@ -34,7 +34,6 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  SquarePen,
   Sun,
   Terminal,
   Trash2,
@@ -80,6 +79,7 @@ import { StartupScreen } from "./StartupScreen";
 import "./transfer-controls.css";
 import { WorkspaceGraph } from "./WorkspaceGraph";
 import { WorkspaceStore } from "./workspaceStore";
+import { ChatActivity } from "./ChatActivity";
 import { Agent } from "./Agent";
 import { LibreChatFrame } from "./LibreChatFrame";
 import { createLibreChatBridge, type LibreChatBridge } from "./librechatBridge";
@@ -90,13 +90,11 @@ import { WorkspaceIntroduction, dismissWorkspaceIntroduction } from "./Workspace
 import { ReportBug } from "./ReportBug";
 import {
   BrandMark,
-  COLLAPSED_WIDTH,
   EASING,
   HUB_SIDEBAR_WIDTH,
   MOBILE_DRAWER_ID,
   MobileDrawerScrim,
   OpenSidebarButton,
-  SidebarToggleButton,
   TRANSITION_MS,
   useSidebarController,
 } from "./LibreChatShell";
@@ -281,8 +279,9 @@ function Modal({
 export default function App() {
   const { appearance, setAppearance } = useAppearance();
   const appUpdates = useAppUpdates();
-  const sidebar = useSidebarController("xim3k-hub:sidebar-expanded:v1");
-  const [newChatSignal, setNewChatSignal] = useState(0);
+  const sidebar = useSidebarController("xim3k-hub:sidebar-expanded:v1", true);
+  const [agentsOpened, setAgentsOpened] = useState(false);
+  const [targetChat, setTargetChat] = useState<{ id: string }>();
   const [dashboard, setDashboard] = useState<Dashboard>(PREVIEW);
   const [page, setPage] = useState<Page>("catalog");
   useLayoutEffect(() => {
@@ -463,18 +462,16 @@ export default function App() {
   const installable = filtered.filter((m) => !m.installed && !busy(m.id) && !isSystemSource(m));
   const navigate = (next: Page) => {
     if (next === "workspace") dismissWorkspaceIntroduction();
-    if (next === "agent" && page !== "agent") hubPage.current = page;
-    if (next !== "agent") setNewChatSignal(0);
+    if (next === "agent" && page !== "agent") {
+      hubPage.current = page;
+      setAgentsOpened(true);
+    }
     setPage(next);
     setFilter("all");
     setQuery("");
     sidebar.closeOnMobile();
   };
   const openAgent = () => navigate("agent");
-  const openNewChat = () => {
-    setNewChatSignal((n) => n + 1);
-    openAgent();
-  };
   const operate = async (action: McpAction, id: string) => {
     if (!native) {
       notify(
@@ -593,30 +590,33 @@ export default function App() {
     <AppUpdateBanner updates={appUpdates} busy={Object.keys(operations).length > 0} />
   </>;
   // The agent is a full-window app: no hub sidebar or page chrome, only the window titlebar.
+  const agents = native && (agentsOpened || page === "agent") && (
+    <LibreChatFrame store={agent} bridge={libreChatBridge} visible={page === "agent"}
+      target={targetChat} onBack={() => navigate(hubPage.current)} />
+  );
   if (page === "agent") {
     return (
       <div className="app-shell">
         {updateChrome}
-        {native ? (
-          <LibreChatFrame store={agent} bridge={libreChatBridge} onBack={() => navigate(hubPage.current)} />
-        ) : <Agent
+        {agents}
+        {!native && <Agent
           store={agent}
           native={native}
           appearance={appearance}
           onAppearance={setAppearance}
-          newChatSignal={newChatSignal}
           onBack={() => navigate(hubPage.current)}
         />}
       </div>
     );
   }
 
-  const sidebarWidth = sidebar.isSmallScreen ? HUB_SIDEBAR_WIDTH : sidebar.expanded ? HUB_SIDEBAR_WIDTH : COLLAPSED_WIDTH;
+  const sidebarWidth = HUB_SIDEBAR_WIDTH;
   const sidebarControlsId = sidebar.isSmallScreen ? MOBILE_DRAWER_ID : "hub-sidebar";
 
   return (
     <div className="app-shell">
       {updateChrome}
+      {agents}
       {loading && <StartupScreen error={startupError} onRetry={() => {
         setStartupError("");
         void getDashboard();
@@ -658,23 +658,7 @@ export default function App() {
                 </span>
               </button>
             </div>
-            <SidebarToggleButton
-              expanded={sidebar.expanded}
-              controlsId={sidebarControlsId}
-              onClick={sidebar.toggleSidebar}
-            />
           </div>
-          <button
-            type="button"
-            className="nav-item lc-new-chat-btn"
-            data-testid="new-chat-button"
-            aria-label={!sidebar.showLabels ? "New chat" : undefined}
-            title={!sidebar.showLabels ? "New chat" : undefined}
-            onClick={openNewChat}
-          >
-            <SquarePen size={17} aria-hidden="true" />
-            <span data-sidebar-navigation-label="">New chat</span>
-          </button>
           <button
             type="button"
             className={`workspace-switch workspace-launch ${page === "workspace" ? "is-active" : ""}`}
@@ -827,6 +811,7 @@ export default function App() {
               </div>
             </div>
             <div className="top-actions">
+              <ChatActivity store={agent} open={(id) => { setTargetChat({ id }); openAgent(); }} />
               <button type="button" className="theme-toggle"
                 aria-label={appearance.theme === "dark" ? "Switch to light theme" : "Switch to black theme"}
                 title={appearance.theme === "dark" ? "Light theme" : "Black theme"}

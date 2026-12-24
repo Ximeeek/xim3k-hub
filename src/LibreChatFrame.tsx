@@ -49,7 +49,9 @@ async function openDrafts() {
   };
 }
 
-export function LibreChatFrame({ store, bridge, onBack }: {
+export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
+  visible: boolean;
+  target?: { id: string };
   store: AgentStore;
   bridge: LibreChatBridge | null;
   onBack: () => void;
@@ -58,6 +60,12 @@ export function LibreChatFrame({ store, bridge, onBack }: {
   const [readyBridge, setReadyBridge] = useState<LibreChatBridge | null>(null);
   const [draftError, setDraftError] = useState(false);
   const [ready, setReady] = useState(false);
+  useEffect(() => {
+    const view = frame.current?.contentWindow;
+    if (!ready || !view || !target || chatSessionId(view.location) === target.id) return;
+    view.history.pushState(null, "", "/librechat/c/" + encodeURIComponent(target.id));
+    view.dispatchEvent(new PopStateEvent("popstate"));
+  }, [target, ready]);
   const readyObserver = useRef<MutationObserver | null>(null);
   const composerSeen = useRef(false);
   const markShell = useCallback(() => {
@@ -201,7 +209,7 @@ export function LibreChatFrame({ store, bridge, onBack }: {
   }, [bridge, store]);
 
   return (
-    <section className="librechat-frame" aria-label="Agent workspace">
+    <section className="librechat-frame" inert={!visible} style={visible ? undefined : { display: "none" }} aria-label="Agent workspace">
       {ready && connect && <div role="status" className="agent-banner">Connect Provider · Open Settings → Providers to add or enable an account.</div>}
       {bridge && bridge === readyBridge && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" data-ready={ready} onLoad={() => {
         performance.mark("xim3k:agents:frame-load");

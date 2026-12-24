@@ -150,3 +150,10 @@ html[data-gui="librechat"] .agent-app .ag-dialog .agent-add-provider input {
 html[data-motion="full"] .agent-loading svg { animation: agent-spin .85s linear infinite; }
 html[data-motion="full"] .librechat-frame iframe { transition: opacity 200ms ease-out; }
 @keyframes agent-spin { to { transform: rotate(1turn); } }
+.chat-activity { position: relative; }
+.chat-activity button { display: flex; align-items: center; gap: 8px; padding: 7px 10px; color: inherit; background: transparent; border: 0; border-radius: 9px; cursor: pointer; }
+.chat-activity button:hover { background: rgb(var(--lc-surface-hover)); }
+.chat-activity > div { position: absolute; top: 100%; right: 0; z-index: 20; width: 270px; max-height: 220px; overflow: auto; padding: 5px; background: rgb(var(--lc-surface-dialog)); border: 1px solid rgb(var(--lc-border-light)); border-radius: 12px; box-shadow: 0 6px 20px #0002; }
+.chat-activity > div button { width: 100%; justify-content: space-between; font-size: 13px; }
+.chat-activity span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-activity small { color: rgb(var(--lc-text-secondary)); }
