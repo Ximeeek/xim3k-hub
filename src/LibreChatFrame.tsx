@@ -1,3 +1,4 @@
+import { desktopLinks } from "./webLinks";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { usableProvider, type SkillSuggestProgress } from "./agentModel";
@@ -212,6 +213,7 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
     <section className="librechat-frame" inert={!visible} style={visible ? undefined : { display: "none" }} aria-label="Agent workspace">
       {ready && connect && <div role="status" className="agent-banner">Connect Provider · Open Settings → Providers to add or enable an account.</div>}
       {bridge && bridge === readyBridge && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" data-ready={ready} onLoad={() => {
+        if (frame.current?.contentDocument) desktopLinks(frame.current.contentDocument);
         performance.mark("xim3k:agents:frame-load");
         observeReady();
       }} />}

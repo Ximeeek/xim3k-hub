@@ -10,6 +10,8 @@ import "./librechat-shell.css";
 import "./librechat-chat.css";
 import { APP_VERSION } from "./version";
 import { initializeAppearance } from "./appearance";
+import { desktopLinks } from "./webLinks";
+if ("__TAURI_INTERNALS__" in window) desktopLinks(document);
 initializeAppearance();
 document.documentElement.dataset.hubVersion = APP_VERSION;
 ReactDOM.createRoot(document.getElementById("root")!).render(

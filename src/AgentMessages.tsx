@@ -11,6 +11,7 @@ import type { LucideIcon } from "lucide-react";
 import { delegateTask, lastTextLine, parseBlocks, parseInline, parseMarkdown, providerName, toolKind, toolSummary } from "./agentModel";
 import type { AgentMessage, AgentProvider, AgentSession, InlinePart, ProviderKind, ProviderKindInfo, ToolKind, Transcript } from "./agentModel";
 import type { AgentStore } from "./agentStore";
+import { webUrl } from "./webLinks";
 import { ProviderMark } from "./AgentChat";
 
 const TOOL_ICON: Record<ToolKind, LucideIcon> = { shell: Terminal, read: FileText, edit: Pencil, search: Search, web: Globe, task: ListChecks, other: Wrench };
@@ -37,8 +38,9 @@ function CopyButton({ text }: { text: string }) {
 function Inline({ text }: { text: string }) {
   return <>{parseInline(text).map((part: InlinePart, i) => part.kind === "code" ? <code key={i}>{part.text}</code>
     : part.kind === "bold" ? <strong key={i}>{part.text}</strong>
-    : part.kind === "link" ? <span key={i} className="agent-link" title={part.url}>{part.text}</span>
-    : <Fragment key={i}>{part.text}</Fragment>)}</>;
+    : part.kind === "link" ? <a key={i} className="agent-link" href={webUrl(part.url) ?? undefined} target="_blank" rel="noopener noreferrer">{part.text}</a>
+    : <Fragment key={i}>{part.text.split(/(https?:\/\/[^\s<>]+[\w/=#-])/gi).map((token, j) => webUrl(token)
+      ? <a key={j} className="agent-link" href={token} target="_blank" rel="noopener noreferrer">{token}</a> : token)}</Fragment>)}</>;
 }
 
 export const MessageRow = memo(function MessageRow({ message, streaming = false, providerKind = null, providerLabel }: {
