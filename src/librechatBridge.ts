@@ -1,3 +1,4 @@
+declare const __HUB_BUILD__: Record<string,string>;
 import { quotaState } from "./agentUsageModel";
 import { providerBrand } from "./agentModel";
 import { invoke as desktopInvoke } from "@tauri-apps/api/core";
@@ -1772,6 +1773,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
             : undefined;
         return json({
           appTitle: "xim3k_hub",
+          buildInfo: __HUB_BUILD__,
           serverDomain: "",
           discordLoginEnabled: false,
           facebookLoginEnabled: false,

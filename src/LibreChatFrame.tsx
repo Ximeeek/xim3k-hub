@@ -1,3 +1,4 @@
+import { useAppUpdates } from "./AppUpdates";
 import { desktopLinks } from "./webLinks";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -112,6 +113,20 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       clearTimeout(fallback);
     };
   }, [readyBridge, observeReady, markShell]);
+  const { state: update, check } = useAppUpdates();
+  useEffect(() => {
+    const listener = (event: MessageEvent) => {
+      if (event.origin !== location.origin || event.source !== frame.current?.contentWindow) return;
+      if (event.data?.type === "xim3k-check-update") void check(true);
+      if (event.data?.type === "xim3k-update-status") publish();
+    };
+    const publish = () => frame.current?.contentWindow?.postMessage({
+      type: "xim3k-update-state", phase: update.phase, version: update.version,
+    }, location.origin);
+    window.addEventListener("message", listener);
+    if (ready) publish();
+    return () => window.removeEventListener("message", listener);
+  }, [ready, check, update.phase, update.version]);
   const usage = useSyncExternalStore(store.subscribe, () => store.getSnapshot().usage);
   useEffect(() => {
     if (!ready) return;

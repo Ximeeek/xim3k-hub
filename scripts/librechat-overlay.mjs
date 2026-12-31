@@ -405,6 +405,40 @@ export async function applyOverlay(source) {
     ["  {\n    id: 'duringRunDefaultAction',", "  {id:'live-quota',tab:CHAT,section:'sending',labelKey:'com_nav_during_run_action',keywords:['quota','limits'],Component:LiveSetting},\n  {\n    id: 'duringRunDefaultAction',"],
   ]);
   await patch("SettingsTabs/About/About.tsx", [
+    ["  const buildInfo = startupConfig?.buildInfo;", `  const buildInfo = startupConfig?.buildInfo;
+  const [updates,setUpdates] = useState('');
+  useEffect(()=>{
+    const receive = (e:MessageEvent) => {
+      if (e.source === parent && e.origin === location.origin && e.data?.type === 'xim3k-update-state') {
+        setUpdates(e.data.phase === 'idle' ? 'Not checked' : [e.data.phase,e.data.version].filter(Boolean).join(' · '));
+      }
+    };
+    window.addEventListener('message',receive);
+    parent.postMessage({type:'xim3k-update-status'},location.origin);
+    return ()=>window.removeEventListener('message',receive);
+  },[]);`],
+    ["LibreChat version:", "xim3k Hub version:"],
+    ["const UNKNOWN_PLACEHOLDER = '—';", "const UNKNOWN_PLACEHOLDER = 'Unavailable';"],
+    ["Branch: ", "Tag or branch: "],
+    ["label={localize('com_nav_about_branch')}", "label='Tag or branch'"],
+    ["    `User agent:", "    'Build: ' + buildInfo?.channel + ' · ' + buildInfo?.platform,\n    'LibreChat revision: ' + buildInfo?.libreChat,\n    `User agent:"],
+    ["      <dl className=", `      <h2 className="mb-2 text-lg font-semibold">About xim3k Hub</h2>
+      <p>Version {version} · {buildInfo?.channel} · {buildInfo?.commitShort}</p>
+      <div className="my-3 flex items-center gap-3">
+        <button type="button" className="rounded-lg border px-3 py-2" onClick={()=>parent.postMessage({type:'xim3k-check-update'},location.origin)}>Check for updates</button>
+        <span role="status">{updates}</span>
+      </div>
+      <div className="my-4 flex flex-wrap gap-4">
+        <a href="https://github.com/Ximeeek/xim3k-hub/releases" target="_blank" rel="noreferrer">Release notes</a>
+        <a href="https://github.com/Ximeeek/xim3k-hub" target="_blank" rel="noreferrer">Source</a>
+        <a href="https://github.com/Ximeeek/xim3k-hub/issues" target="_blank" rel="noreferrer">Support</a>
+        <a href="https://github.com/danny-avila/LibreChat/blob/5ced58ed657d322aa3809b69e16ab506de921392/LICENSE" target="_blank" rel="noreferrer">LibreChat license</a>
+      </div>
+      <details><summary>Technical details</summary>
+      <dl className=`],
+    ["      </dl>", `        <Row label="Platform" value={buildInfo?.platform ?? UNKNOWN_PLACEHOLDER}/>
+        <Row label="LibreChat" value={buildInfo?.libreChat?.slice(0,12) ?? UNKNOWN_PLACEHOLDER}/>
+      </dl></details>`],
     ["const version: string = Constants.VERSION;", "const version = document.documentElement.dataset.hubVersion ?? Constants.VERSION;"],
   ]);
   await patch("Settings/Sidebar.tsx", [
