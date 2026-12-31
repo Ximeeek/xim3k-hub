@@ -253,7 +253,7 @@ type ModelMapping = {
 };
 
 function buildModelMapping(modelsState: ModelsState | undefined): ModelMapping {
-  const choices = modelChoices(modelsState?.models ?? []);
+  const choices = modelsState?.models.length ? modelChoices(modelsState.models) : [];
   const counts = new Map<string, number>();
   for (const choice of choices) {
     const base = choice.name.trim() || choice.id || "Default model";
@@ -485,8 +485,26 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     const { models, providerStatus } = store.getSnapshot();
     return usableProvider(p, models[p.id], providerStatus[p.id]);
   };
-  const prepareCatalog = () => Promise.allSettled(store.getSnapshot().state.providers
-    .filter(p => p.enabled !== false).map(p => store.loadModels(p.id, false, true)));
+  const probes = new Map<string, Promise<void>>();
+  const prepareCatalog = async (actions?: Xim3kActions) => {
+    const { state, models } = store.getSnapshot();
+    const tasks = state.providers.filter(p => p.enabled !== false).map(p => {
+      if (probes.has(p.id)) return probes.get(p.id);
+      const before = models[p.id];
+      if (before && !before.error && !before.loading) return;
+      const start = performance.now();
+      const task = store.loadModels(p.id, false, true).finally(() => {
+        probes.delete(p.id);
+        if (before !== store.getSnapshot().models[p.id]) {
+          performance.measure("xim3k:probe:" + p.kind, { start });
+          actions?.modelsReady?.();
+        }
+      });
+      probes.set(p.id, task);
+      return task;
+    });
+    if (!actions?.modelsReady) await Promise.allSettled(tasks);
+  };
 
   const buildEndpointsPayload = () => {
     const snap = store.getSnapshot();
@@ -494,14 +512,16 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     const result: Record<string, unknown> = {};
     snap.state.providers.forEach((provider, order) => {
       const key = idToEndpoint.get(provider.id);
-      if (!key || !available(provider)) return;
+      const pending = !snap.models[provider.id] || snap.models[provider.id]?.loading;
+      if (!key || provider.enabled === false || snap.providerStatus[provider.id]?.installed === false ||
+          (!pending && (!available(provider) || !snap.models[provider.id]?.models.length))) return;
       const modelReasoningEfforts = declaresEfforts(provider.kind)
         ? Object.fromEntries(
             Object.entries(buildModelMapping(snap.models[provider.id]).effortsByDisplay).filter(([, levels]) => levels.length),
           )
         : {};
       result[key] = {
-        order,
+        order, xim3kPending: pending,
         ...(Object.keys(modelReasoningEfforts).length ? { modelReasoningEfforts } : {}),
         type: endpointTypeOf(provider.kind),
         providerId: kindToEndpoint(provider.kind),
@@ -1208,11 +1228,16 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     }
 
     if (attachments.length && provider.kind === "api") return apiError(TEXT_ONLY, 400);
-    if (!snapBefore.models[provider.id] || snapBefore.models[provider.id]?.error) {
+    if (provider.enabled === false) return apiError("Provider unavailable.", 400);
+    if (snapBefore.models[provider.id]?.loading || !snapBefore.models[provider.id] || snapBefore.models[provider.id]?.error) {
       await store.loadModels(provider.id);
     }
 
     if (!available(provider)) return apiError("Provider unavailable. Switch providers or connect an account in Settings.", 400);
+    const catalog = store.getSnapshot().models[provider.id];
+    const selected = typeof body.model === "string" ? body.model : undefined;
+    if (!catalog?.models.length || (selected && !buildModelMapping(catalog).displayModels.includes(selected)
+        && !catalog.models.some(m => m.id === selected))) return apiError("Choose an available model.", 400);
     const existedBefore = Boolean(session);
     if (!session) {
       const requestedProject = typeof body.chatProjectId === "string" ? body.chatProjectId : "";
@@ -1659,7 +1684,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       }
       if (path === "/api/config") {
         if (method !== "GET") return apiError("Method not allowed.", 405);
-        await prepareCatalog();
+        await prepareCatalog(actions);
         const snap = store.getSnapshot();
         const endpoints = buildEndpointsPayload();
         const { idToEndpoint } = buildProviderEndpointMap(snap.state.providers);
@@ -1749,7 +1774,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       if (path === "/api/endpoints") {
         if (method !== "GET") return apiError("Method not allowed.", 405);
         // The model catalog refresh also refreshes this endpoint's effort metadata.
-        await prepareCatalog();
+        await prepareCatalog(actions);
         return json(buildEndpointsPayload());
       }
       if (path === "/api/models") {
@@ -1761,19 +1786,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           ? ([endpointToProvider.get(requestedEndpoint)].filter(Boolean) as AgentProvider[])
           : snap.state.providers).filter(p => p.enabled !== false);
 
-        const background = !!actions?.modelsReady && !requestedEndpoint;
-        const discovery = Promise.allSettled(targets.map((p) => store.loadModels(p.id, false, background)));
-        if (actions?.modelsReady && !requestedEndpoint) {
-          // Return the cached catalog promptly, then refresh it as each slow CLI answers.
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const quick = await Promise.race([discovery.then(() => true), new Promise<false>((resolve) => {
-            timer = setTimeout(() => resolve(false), 120);
-          })]);
-          clearTimeout(timer);
-          if (!quick) void discovery.then(() => actions.modelsReady?.());
-        } else {
-          await discovery;
-        }
+        if (requestedEndpoint) await Promise.allSettled(targets.map(p => store.loadModels(p.id)));
+        else await prepareCatalog(actions);
         const after = store.getSnapshot();
         const out: Record<string, string[]> = {};
         for (const p of targets) {
