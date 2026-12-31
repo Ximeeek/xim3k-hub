@@ -20,3 +20,13 @@ dialog.hub-artifact {margin:auto;width:fit-content;max-width:92vw;max-height:90v
 .hub-artifact img.actual {max-width:none;max-height:none;cursor:zoom-out}
 .hub-artifact::backdrop {background:#08090b88}
 .hub-artifact pre {font:inherit;line-height:1.55;max-width:70ch;white-space:pre-wrap;max-height:62vh;overflow:auto}
+
+/* The native preview preferences share the first-run name form. The landing
+   container has no foreground token and can inherit black in dark mode. */
+.xim-profile { color: #242424; }
+.dark .xim-profile { color: #f3f3f3; color-scheme: dark; }
+.xim-profile :is(button,input,label) { color: inherit; }
+.xim-profile button[type=submit] { background: #242424; color: white; }
+.dark .xim-profile button[type=submit] { background: #f1f1f1; color: #191919; }
+.xim-profile button:hover { text-decoration: underline; }
+.xim-profile button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
