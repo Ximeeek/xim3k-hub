@@ -138,7 +138,7 @@ fn icon(bytes: &[u8]) -> Option<String> {
         if count == 0 || count > 16 || bytes.len() < 6 + 16 * count {
             return None;
         }
-        for frame in bytes[6..6 + 16 * count].chunks_exact(16) {
+        for frame in bytes[6..6 + 16 * count].as_chunks::<16>().0 {
             let size = u32::from_le_bytes(frame[8..12].try_into().ok()?) as usize;
             let start = u32::from_le_bytes(frame[12..16].try_into().ok()?) as usize;
             if size == 0 || start < 6 + 16 * count || start.checked_add(size)? > bytes.len() {

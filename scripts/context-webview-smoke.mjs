@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { readFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import { chromium } from "playwright-core";
@@ -38,7 +38,11 @@ if (process.argv[2] !== "app-server") {
 const write = packet => console.log(JSON.stringify({jsonrpc:"2.0",...packet}));
 const threadId = crypto.randomUUID();
 require("readline").createInterface({input:process.stdin}).on("line",line=>{
-  const {id,method} = JSON.parse(line);
+  const {id,method,params} = JSON.parse(line);
+  if(method==="thread/start" || method==="turn/start"){
+    require("fs").writeFileSync(require("path").join(__dirname,method.split("/")[0]+".json"),
+      JSON.stringify([params.approvalPolicy,params.sandbox ?? params.sandboxPolicy?.type]));
+  }
   if(id==null)return;
   const turnId = crypto.randomUUID();
   const turn = {id:turnId,status:"inProgress"};
@@ -125,44 +129,63 @@ async function connect() {
 try {
   let f = await connect();
   const initialBrowser = browser;
-  const input = f.getByTestId("text-input").first();
+  let input = f.getByTestId("text-input").first();
   await input.waitFor();
   await f.getByLabel("Permissions", { exact: true }).first().waitFor();
   if (process.argv.includes("--public-pages")) {
-    const frame=page.frames().find(frame=>frame.url().includes("/librechat/"));
-    const images=new Set();
-    for(const [name,url] of [["example","https://example.com/"],["repository","https://github.com/Ximeeek/xim3k-hub"]]) {
-      await frame.evaluate(href=>{
-        const link=document.createElement("a");
-        link.href=href;
-        link.id="public-test";
-        link.textContent=href;
-        link.style.cssText="position:fixed;left:40px;top:80px;z-index:10000";
+    const frame = page
+      .frames()
+      .find((frame) => frame.url().includes("/librechat/"));
+    const images = new Set();
+    for (const [name, url] of [
+      ["example", "https://example.com/"],
+      ["repository", "https://github.com/Ximeeek/xim3k-hub"],
+    ]) {
+      await frame.evaluate((href) => {
+        const link = document.createElement("a");
+        link.href = href;
+        link.id = "public-test";
+        link.textContent = href;
+        link.style.cssText = "position:fixed;left:40px;top:80px;z-index:10000";
         document.body.append(link);
-      },url);
+      }, url);
       await frame.locator("#public-test").hover();
-      const card=frame.locator(".hub-link[aria-label='Link details']");
+      const card = frame.locator(".hub-link[aria-label='Link details']");
       await card.waitFor();
-      const enable=card.getByRole("button",{name:"Enable web previews"});
-      if(await enable.isVisible())await enable.click();
-      const shot=card.locator("[data-page-capture]");
-      await shot.waitFor({timeout:20000}).catch(async error=>{
-        console.log("Public preview diagnostic",await card.innerText());throw error;
+      const enable = card.getByRole("button", { name: "Enable web previews" });
+      if (await enable.isVisible()) await enable.click();
+      const shot = card.locator("[data-page-capture]");
+      await shot.waitFor({ timeout: 20000 }).catch(async (error) => {
+        console.log("Public preview diagnostic", await card.innerText());
+        throw error;
       });
-      const raster=await shot.evaluate(async img=>{
+      const raster = await shot.evaluate(async (img) => {
         await img.decode();
-        const canvas=document.createElement("canvas");
-        canvas.width=80;canvas.height=50;
-        const ctx=canvas.getContext("2d");
-        ctx.drawImage(img,0,0,80,50);
-        return {width:img.naturalWidth,height:img.naturalHeight,colors:new Set(new Uint32Array(ctx.getImageData(0,0,80,50).data.buffer)).size,src:canvas.toDataURL()};
+        const canvas = document.createElement("canvas");
+        canvas.width = 80;
+        canvas.height = 50;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, 80, 50);
+        return {
+          width: img.naturalWidth,
+          height: img.naturalHeight,
+          colors: new Set(
+            new Uint32Array(ctx.getImageData(0, 0, 80, 50).data.buffer),
+          ).size,
+          src: canvas.toDataURL(),
+        };
       });
-      assert(raster.width>=800 && raster.height>=400 && raster.colors>10 && !images.has(raster.src));
+      assert(
+        raster.width >= 800 &&
+          raster.height >= 400 &&
+          raster.colors > 10 &&
+          !images.has(raster.src),
+      );
       images.add(raster.src);
-      await card.screenshot({path:path.join(output,name+".png")});
-      console.log(name,raster.width,raster.height,raster.colors);
+      await card.screenshot({ path: path.join(output, name + ".png") });
+      console.log(name, raster.width, raster.height, raster.colors);
       await page.keyboard.press("Escape");
-      await frame.locator("#public-test").evaluate(el=>el.remove());
+      await frame.locator("#public-test").evaluate((el) => el.remove());
     }
   } else if (live) {
     const endpoint = await f
@@ -180,9 +203,22 @@ try {
     await pause(2500);
     await input.press("Enter");
     const reading = f.getByRole("button", { name: /% context used/ });
-    await reading.click({ timeout: 45000 }).catch(async error=>{
-      const body=await f.locator("body").innerText();
-      console.log("Diagnostic flags",["ready","quota exhausted","failed","unavailable","error","sign in","retry"].filter(word=>body.toLowerCase().includes(word)), "draft length",(await input.inputValue()).length);
+    await reading.click({ timeout: 45000 }).catch(async (error) => {
+      const body = await f.locator("body").innerText();
+      console.log(
+        "Diagnostic flags",
+        [
+          "ready",
+          "quota exhausted",
+          "failed",
+          "unavailable",
+          "error",
+          "sign in",
+          "retry",
+        ].filter((word) => body.toLowerCase().includes(word)),
+        "draft length",
+        (await input.inputValue()).length,
+      );
       throw error;
     });
     const meter = f.getByRole("meter", { name: "Context used" });
@@ -228,14 +264,26 @@ try {
       .waitFor();
     await page.screenshot({ path: path.join(output, "picker.png") });
     await page.keyboard.press("Escape");
+    await pause(450);
+    const permissions = f.getByLabel("Permissions", { exact: true }).first();
+    assert.equal(await permissions.inputValue(), "ask");
+    page.once("dialog", (dialog) =>
+      dialog.message().includes("outside the project")
+        ? dialog.accept()
+        : dialog.dismiss(),
+    );
+    await permissions.selectOption("full");
+    assert.equal(await permissions.inputValue(), "full");
+    await page.screenshot({ path: path.join(output, "permissions.png") });
     const paste = "  zażółć 👋 fixture\r\n".repeat(900);
-    const clip = spawn(
-      "powershell.exe",
-      [
-        "-NoProfile",
-        "-STA",
-        "-Command",
-        `
+    async function pasteDraft(paste, screenshot) {
+      const clip = spawn(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-STA",
+          "-Command",
+          `
     Add-Type -AssemblyName System.Windows.Forms
     $old = [Windows.Forms.Clipboard]::GetDataObject()
     $ErrorActionPreference='Stop'
@@ -260,40 +308,42 @@ try {
       }
     }
   `,
-      ],
-      { windowsHide: true },
-    );
-    try {
-      clip.stdin.write(Buffer.from(paste).toString("base64") + "\n");
-      await new Promise((resolve, reject) => {
-        clip.stdout.once("data", (b) =>
-          b.toString().includes("ready")
-            ? resolve()
-            : reject(Error("Clipboard unavailable")),
-        );
-        clip.once("exit", (code) =>
-          reject(Error("Clipboard helper failed " + code)),
-        );
-      });
-      await input.click();
-      await input.press("Control+v");
-      await pause(1200);
-      await page.screenshot({ path: path.join(output, "paste.png") });
-    } finally {
-      clip.stdin.end("\n");
+        ],
+        { windowsHide: true },
+      );
+      try {
+        clip.stdin.write(Buffer.from(paste).toString("base64") + "\n");
+        await new Promise((resolve, reject) => {
+          clip.stdout.once("data", (b) =>
+            b.toString().includes("ready")
+              ? resolve()
+              : reject(Error("Clipboard unavailable")),
+          );
+          clip.once("exit", (code) =>
+            reject(Error("Clipboard helper failed " + code)),
+          );
+        });
+        await input.click();
+        await input.press("Control+v");
+        await pause(1200);
+        await page.screenshot({ path: path.join(output, screenshot) });
+      } finally {
+        clip.stdin.end("\n");
+      }
+      await f
+        .getByRole("button", { name: /Edit pasted text/ })
+        .first()
+        .click();
+      const draft = f.getByRole("dialog").locator("textarea");
+      await draft.waitFor({ timeout: 4000 });
+      assert.equal(
+        (await draft.inputValue()).replaceAll("\r\n", "\n") ===
+          paste.replaceAll("\r\n", "\n"),
+        true,
+      );
+      await page.keyboard.press("Escape");
     }
-    await f
-      .getByRole("button", { name: /Edit pasted text/ })
-      .first()
-      .click();
-    const draft = f.getByRole("dialog").locator("textarea");
-    await draft.waitFor({ timeout: 4000 });
-    assert.equal(
-      (await draft.inputValue()).replaceAll("\r\n", "\n") ===
-        paste.replaceAll("\r\n", "\n"),
-      true,
-    );
-    await page.keyboard.press("Escape");
+    await pasteDraft(paste, "paste.png");
     await input.fill("Measure context");
     await input.press("Enter");
     const preview = async () => {
@@ -319,6 +369,14 @@ try {
     await preview();
     const gauge = f.getByRole("button", { name: "25% context used" });
     await gauge.click();
+    assert.deepEqual(
+      JSON.parse(await readFile(path.join(root, "thread.json"), "utf8")),
+      ["never", "danger-full-access"],
+    );
+    assert.deepEqual(
+      JSON.parse(await readFile(path.join(root, "turn.json"), "utf8")),
+      ["never", "dangerFullAccess"],
+    );
     await f.getByRole("meter", { name: "Context used" }).waitFor();
     assert.equal(
       await f
@@ -342,11 +400,33 @@ try {
     browser = page = undefined;
     child = launch();
     f = await connect();
+    input = f.getByTestId("text-input").first();
     await f.getByText("Measure context", { exact: true }).first().click();
     await f
       .getByRole("button", { name: "5% context used", exact: true })
       .waitFor();
     await preview();
+    assert.equal(
+      await f.getByLabel("Permissions", { exact: true }).first().inputValue(),
+      "ask",
+    );
+    const second = "  reopened \u03b1\u03b2\u03b3 fixture\r\n".repeat(900);
+    await pasteDraft(second, "second-draft.png");
+    await input.fill("Measure reopened chat");
+    await input.press("Enter");
+    const attachments = f.getByRole("button", {
+      name: "pasted-text.txt",
+      exact: true,
+    });
+    await attachments.nth(1).click({ timeout: 5000 });
+    const reopened = f.locator("dialog[open] pre");
+    await reopened.waitFor({ timeout: 4000 });
+    assert.equal(
+      (await reopened.textContent()).replaceAll("\r\n", "\n") ===
+        second.replaceAll("\r\n", "\n"),
+      true,
+    );
+    await page.screenshot({ path: path.join(output, "second.png") });
     console.log(
       "Verified clipboard draft, first-send preview, numeric context and restart with a native app-server fixture",
       output,
