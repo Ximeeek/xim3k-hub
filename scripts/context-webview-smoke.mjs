@@ -298,11 +298,26 @@ try {
     }
     $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))
     try {
-      [Windows.Forms.Clipboard]::SetText($text)
+      if ($text -eq 'image-fixture') {
+        Add-Type -AssemblyName System.Drawing
+        $bmp = New-Object Drawing.Bitmap(241,137)
+        $g = [Drawing.Graphics]::FromImage($bmp)
+        $g.Clear([Drawing.Color]::RoyalBlue)
+        $g.FillRectangle([Drawing.Brushes]::Gold,30,30,120,70)
+        $g.Dispose()
+        [Windows.Forms.Clipboard]::SetImage($bmp)
+        $bmp.Dispose()
+      } else { [Windows.Forms.Clipboard]::SetText($text) }
       [Console]::WriteLine("ready")
       [Console]::ReadLine() | Out-Null
     } finally {
-      if ([Windows.Forms.Clipboard]::GetText() -ceq $text) {
+      $ours = [Windows.Forms.Clipboard]::GetText() -ceq $text
+      if ($text -eq 'image-fixture') {
+        $current = [Windows.Forms.Clipboard]::GetImage()
+        $ours = $current -and $current.Width -eq 241 -and $current.Height -eq 137 -and $current.GetPixel(48,48).ToArgb() -eq [Drawing.Color]::Gold.ToArgb()
+        if ($current) { $current.Dispose() }
+      }
+      if ($ours) {
         if ($old) { [Windows.Forms.Clipboard]::SetDataObject($saved,$true) }
         else { [Windows.Forms.Clipboard]::Clear() }
       }
@@ -328,8 +343,11 @@ try {
         await pause(1200);
         await page.screenshot({ path: path.join(output, screenshot) });
       } finally {
+        const done = new Promise((resolve) => clip.once("exit", resolve));
         clip.stdin.end("\n");
+        if (clip.exitCode === null) await done;
       }
+      if (paste === "image-fixture") return;
       await f
         .getByRole("button", { name: /Edit pasted text/ })
         .first()
@@ -412,6 +430,7 @@ try {
     );
     const second = "  reopened \u03b1\u03b2\u03b3 fixture\r\n".repeat(900);
     await pasteDraft(second, "second-draft.png");
+    await pasteDraft("image-fixture", "image-draft.png");
     await input.fill("Measure reopened chat");
     await input.press("Enter");
     const attachments = f.getByRole("button", {
@@ -427,8 +446,30 @@ try {
       true,
     );
     await page.screenshot({ path: path.join(output, "second.png") });
+    await page.keyboard.press("Escape");
+    await f
+      .locator("button:has(img[src^='blob:'])")
+      .last()
+      .click({ timeout: 5000 });
+    const picture = f.locator("dialog[open] img");
+    await picture.waitFor({ timeout: 4000 });
+    assert.deepEqual(
+      await picture.evaluate(async (img) => {
+        await img.decode();
+        const c = document.createElement("canvas");
+        const ctx = c.getContext("2d");
+        ctx.drawImage(img, 0, 0);
+        return [
+          img.naturalWidth,
+          img.naturalHeight,
+          ...ctx.getImageData(48, 48, 1, 1).data,
+        ];
+      }),
+      [241, 137, 255, 215, 0, 255],
+    );
+    await page.screenshot({ path: path.join(output, "image.png") });
     console.log(
-      "Verified clipboard draft, first-send preview, numeric context and restart with a native app-server fixture",
+      "Verified new and reopened chat text and image previews, first-turn permissions, numeric context and restart with a native app-server fixture",
       output,
     );
   }
