@@ -1,4 +1,4 @@
-// Usage: node scripts/provider-auth-smoke.mjs <packaged exe> [screenshot directory]
+// Usage: node scripts/provider-auth-smoke.mjs <packaged exe> [screenshot directory] [--stale]
 import { spawn } from "node:child_process";
 import { writeFile, readFile, mkdir, mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -56,8 +56,8 @@ const until=async fn=>{for(let i=0;i<100;i++){if(await fn())return;await wait(10
 const out=resolve(process.argv[3] || "artifacts/private/auth-smoke");
 await mkdir(out,{recursive:true});
 for(const phase of [0,1]){
-  // On restart exercise ACP with a stale credential as well as a missing one.
-  if (phase) {
+  // A saved authentication failure suppresses discovery across restarts.
+  if (!phase && process.argv.includes("--stale")) {
     await mkdir(join(root,"grok"), {recursive:true});
     await writeFile(join(root,"grok","auth.json"), JSON.stringify({expired:true}));
   }
@@ -178,7 +178,7 @@ for(const phase of [0,1]){
   }
 }
 const events = await readFile(trace,"utf8");
-assert.match(events,/^agent /m,"stale credentials did not exercise Grok ACP");
+assert.equal(events.match(/^agent /gm)?.length ?? 0, process.argv.includes("--stale") ? 1 : 0, "unexpected Grok ACP launch count across restart");
 assert.doesNotMatch(events,/^unexpected /m,"unexpected Grok CLI arguments");
 assert.equal((await launches()).length,2);
 assert(!(await readFile(trace,"utf8")).trim().split("\n").some(l=>alive(l.split(" ")[1])));
