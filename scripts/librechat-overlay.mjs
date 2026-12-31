@@ -62,6 +62,14 @@ export async function applyOverlay(source) {
     ["output={allowExecution ? <CodeOutput blockIndex={props.blockIndex} /> : null}", "output={null}"],
     ["import CodeOutput from '~/components/Messages/Content/CodeOutput';", ""],
   ], client);
+  // Keep the real encrypted draft field mounted even before a provider exists.
+  await patch("components/Chat/Input/ChatForm.tsx", [
+    ["  ComposerFieldPlaceholder,\n", ""],
+    ["      {endpoint ? (\n        <DraftField", "      <DraftField"],
+    ["      ) : (\n        <ComposerFieldPlaceholder />\n      )}", ""],
+    ["      playground || !target.ready || routePending", "      !endpoint || playground || !target.ready || routePending"],
+    ["    [answerMode, steering, submitMessage, methods, index, target.ready,", "    [endpoint, answerMode, steering, submitMessage, methods, index, target.ready,"],
+  ], client);
   await patch("hooks/Files/useFileHandling.ts", [
     ["    callbacks.body = formData;", "    if (pastedText != null) formData.set('provenance', 'paste');\n    callbacks.body = formData;"],
     ["      setError('com_error_files_process');\n    };",
@@ -96,8 +104,17 @@ export async function applyOverlay(source) {
       void queryClient.invalidateQueries([QueryKeys.models]);
       void queryClient.invalidateQueries([QueryKeys.endpoints]);
     };
+    const refreshTitles = () => {
+      for (const key of [QueryKeys.conversation, QueryKeys.allConversations, QueryKeys.projectConversations]) {
+        void queryClient.invalidateQueries([key]);
+      }
+    };
+    window.addEventListener('xim3k-title-updated', refreshTitles);
     window.addEventListener('message', refreshModels);
-    return () => window.removeEventListener('message', refreshModels);
+    return () => {
+      window.removeEventListener('xim3k-title-updated', refreshTitles);
+      window.removeEventListener('message', refreshModels);
+    };
   }, [queryClient]);`],
   ], client);
   const split = join(source, "packages", "client", "src", "components");

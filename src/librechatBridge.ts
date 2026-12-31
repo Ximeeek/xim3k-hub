@@ -107,6 +107,7 @@ type ToolTracker = {
 };
 
 type ActiveStream = {
+  providerKind: string;
   accountLabel: string;
   streamId: string;
   sessionId: string;
@@ -375,7 +376,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     restored = true;
     for (const key of saved.keys().filter(key => key.startsWith("upload:"))) {
       const file: StagedFile = JSON.parse(saved.get(key)!);
-      if (file.owner && !findSession(store.getSnapshot().state, file.owner)) saved.update(key, null);
+      if (file.owner && !store.getSnapshot().error && !store.getSnapshot().loading && !findSession(store.getSnapshot().state, file.owner)) saved.update(key, null);
       else stagedFiles.set(file.fileId, file);
     }
   }
@@ -628,6 +629,10 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       if (m.role === "user") {
         flushAssistant();
         turn = m.turnSettings;
+        if (turn && /^Account \d+$/.test(turn.accountLabel)) {
+          const masked = providers.find(p => p.id === turn?.providerId)?.label;
+          if (masked?.includes("…@")) turn = { ...turn, accountLabel: masked };
+        }
         const changes = configurationChanges(previousTurn, turn);
         previousTurn = turn;
         turnEndpoint = turn ? idToEndpoint.get(turn.providerId) ?? kindToEndpoint(turn.providerKind) : endpoint;
@@ -1168,6 +1173,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         parentMessageId: String(requestMessage.messageId),
         isCreatedByUser: false,
         sender: stream.accountLabel,
+        xim3kProvider: stream.providerKind,
         endpoint: stream.endpoint,
         model: stream.model,
         text: fatalErrorText ?? "",
@@ -1224,7 +1230,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       if (typeof id !== "string" || !id) return apiError("Incomplete upload. Remove and reattach the file.", 400);
       const staged = stagedFiles.get(id);
       if (!staged) return apiError(`Uploaded attachment "${id}" was not found or expired.`, 400);
-      if (consumedIds.includes(id) || (staged.owner && staged.owner !== body.conversationId)) return apiError("Attachment belongs to another draft.", 400);
+      if (consumedIds.includes(id) || (staged.owner && staged.owner !== body.conversationId) || (actions && staged.owner !== actions.sessionId)) return apiError("Attachment belongs to another draft.", 400);
       checkInput.push({ name: staged.name, size: staged.bytes });
       attachments.push({ id, provenance: staged.provenance, name: staged.name, mime: staged.mime, dataBase64: staged.dataBase64 });
       consumedIds.push(id);
@@ -1272,7 +1278,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
 
     if (!available(provider)) return apiError("Provider unavailable. Switch providers or connect an account in Settings.", 400);
     const catalog = store.getSnapshot().models[provider.id];
-    const selected = typeof body.model === "string" ? body.model : undefined;
+    const selected = typeof body.model === "string" && body.model ? body.model :
+      (session?.providerInstanceId === provider.id && session.model !== "default" ? session.model : undefined);
     if (!catalog?.models.length || (selected && !buildModelMapping(catalog).displayModels.includes(selected)
         && !catalog.models.some(m => m.id === selected))) return apiError("Choose an available model.", 400);
     const existedBefore = Boolean(session);
@@ -1376,6 +1383,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       endpoint: resolvedEndpoint,
       model: displayModel,
       accountLabel: turnSettings.accountLabel,
+      providerKind: turnSettings.providerKind,
       providerId: provider.id,
       onRetryStatus: actions?.retryStatus,
       active: true,
@@ -1445,6 +1453,10 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     });
     if (accepted) {
       for (const id of consumedIds) forgetUpload(id);
+      if (session.titleSetByUser === false && session.title === "New chat" && titleFromPrompt(rawText) !== "New chat") {
+        await store.load();
+        if (typeof window !== "undefined") window.document.querySelector<HTMLIFrameElement>("iframe[title=LibreChat]")?.contentWindow?.dispatchEvent(new Event("xim3k-title-updated"));
+      }
     } else if (consumedIds.length) {
       const draft = drafts();
       const key = "filesDraft_" + (rawConvoId || "new");
@@ -1577,7 +1589,11 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
 
     const file = stagedFiles.get(fileId)!;
     drafts()?.update("upload:" + fileId, JSON.stringify(file));
-    await drafts()?.flush();
+    try { await drafts()?.flush(); }
+    catch {
+      forgetUpload(fileId);
+      return apiError("Could not save encrypted upload. Reattach the file.", 500);
+    }
     return json({ ...fileInfo(file), originalName: fileName, object: "file", usage: 0,
       temp_file_id: form.get("file_id") || fileId });
   };
@@ -1825,7 +1841,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         const out: Record<string, string[]> = {};
         for (const p of targets) {
           const ep = idToEndpoint.get(p.id);
-          if (ep && available(p)) out[ep] = buildModelMapping(after.models[p.id]).displayModels;
+          if (ep && available(p) && after.models[p.id]?.models.length) out[ep] = buildModelMapping(after.models[p.id]).displayModels;
         }
         return json(out);
       }
@@ -2193,7 +2209,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
 
       // ---- Files (upload, download staged, delete) ----
       if (path === "/api/files" || path === "/api/files/images") {
-        if (method === "GET") return json([...stagedFiles.values()].map(fileInfo));
+        if (method === "GET") return json([...stagedFiles.values()].filter(f => !f.owner || !!findSession(store.getSnapshot().state, f.owner)).map(fileInfo));
         if (method === "POST") return handleUpload(request, actions?.sessionId);
         if (method === "DELETE" && path === "/api/files") {
           const body = await readJsonBody(request);
@@ -2218,7 +2234,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         if (fileDownloadMatch[1] !== LOCAL_USER_ID) return apiError("File not found.", 404);
         const staged = stagedFiles.get(fileId);
         const sid = actions?.sessionId;
-        if (staged?.owner && staged.owner !== sid) return apiError("File not found.", 404);
+        if (staged && actions && staged.owner !== sid) return apiError("File not found.", 404);
         const message = sid && (!url.searchParams.has("session") || url.searchParams.get("session") === sid)
           ? store.getSnapshot().transcripts[sid]?.messages.find(m =>
             (!url.searchParams.has("message") || m.id === url.searchParams.get("message")) &&

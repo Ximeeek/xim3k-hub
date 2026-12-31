@@ -80,7 +80,10 @@ impl Provider {
                         || name == "Account"
                         || name.contains(['@', '/', '\\', ':'])
                         || name.chars().any(char::is_control)
-                        || (!name.contains(' ') && name.len() > 24)
+                        || name.split_whitespace().any(|part| {
+                            part.len() > 24 || part.starts_with("sk-") || part.starts_with("ghp_")
+                        })
+                        || name.to_ascii_lowercase().starts_with("bearer ")
                     {
                         "Account".to_owned()
                     } else {
@@ -1541,7 +1544,16 @@ pub async fn agent_add_provider(
     if kind == "api" {
         return Err("API credentials required".into());
     }
-    run(move || agent.add_provider(&kind, &label)).await
+    run(move || {
+        let added = agent.add_provider(&kind, &label)?;
+        agent
+            .view()
+            .providers
+            .into_iter()
+            .find(|p| p.id == added.id)
+            .ok_or_else(|| "Provider unavailable.".into())
+    })
+    .await
 }
 #[tauri::command]
 pub async fn agent_set_provider_sub_agent(

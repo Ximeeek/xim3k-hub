@@ -889,6 +889,35 @@ describe("librechatBridge", () => {
     expect(send.data.message).toMatch(/reattach/);
   });
 
+  it("keeps a failed upload recoverable and scopes committed retrieval to the open chat", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+    const actions = (sessionId: string) => ({ sessionId, projectId: async () => "", openGraph: () => {}, back: () => {} });
+    const owner = "sess-older";
+    const request = (path: string, init?: RequestInit, sid = owner) =>
+      f.bridge.request(new Request("http://localhost/api/" + path, init), actions(sid));
+    const form = new FormData();
+    const text = "  zażółć 👋\r\n\n".repeat(300);
+    form.append("file", new File([text], "paste.txt", { type: "text/plain" }));
+    form.append("provenance", "paste");
+    const file = await (await request("files", {method:"POST",body:form})).json();
+    const path = "files/download/local-user/" + file.file_id;
+    expect((await request(path, undefined, "sess-newer")).status).toBe(404);
+    const send = (model: string) => request("agents/chat/Work", {method:"POST",body:JSON.stringify({
+      model,conversationId:owner,text:"Read this",files:[{file_id:file.file_id}],
+    })});
+    expect((await send("missing-model")).status).toBe(400);
+    expect(await (await request(path)).text()).toBe(text);
+    expect((await send("Opus 5.5")).status).toBe(200);
+    vi.spyOn(f.store, "attachment").mockResolvedValue(Buffer.from(text).toString("base64"));
+    expect(await (await request(path)).text()).toBe(text);
+    expect((await request(path+"?message=wrong")).status).toBe(404);
+    expect((await request(path, undefined, "sess-newer")).status).toBe(404);
+    const messages = await (await request("messages/" + owner)).json();
+    expect(messages.at(-1).files[0]).toMatchObject({file_id:file.file_id,type:"text/plain",provenance:"paste"});
+    f.bridge.dispose();
+  });
+
   it("handles attachment upload, download, delete, size limit enforcement, and send forwarding", async () => {
     const f = createTestFixture();
     await f.store.load();

@@ -39,7 +39,8 @@ const bytes = (n: number) => n < 1024 ? n + " B" : (n / 1048576).toFixed(2) + " 
 function linkCards(doc: Document) {
   const style = doc.createElement("style");
   style.textContent = `
-    a[href^="http"] { text-decoration: underline dotted; text-underline-offset: .22em; color: inherit; }
+    body a[href^="http"] { text-decoration: underline dotted !important; text-underline-offset: .22em; color: inherit !important; }
+    body a[href^="http"]:hover { text-decoration-style: solid !important; }
     a[href^="http"]:is(:hover,:focus-visible) { text-decoration-style: solid; }
     .hub-link { position:fixed; z-index:2147483647; box-sizing:border-box; width:min(370px,95vw); max-height:75vh; overflow:auto;
       background:Canvas; color:CanvasText; border:1px solid color-mix(in srgb,currentColor 18%,transparent);
@@ -147,6 +148,11 @@ function linkCards(doc: Document) {
   }
   function key(e:KeyboardEvent) {
     if (!current) return;
+    if (e.key==="Tab" && e.shiftKey && e.target===card.querySelector("button")) {
+      e.preventDefault();
+      (current as HTMLElement).focus({preventScroll:true});
+      return;
+    }
     if (e.key==="Escape") {
       suppress=true;
       (current as HTMLElement).focus({preventScroll:true});
@@ -157,6 +163,10 @@ function linkCards(doc: Document) {
       card.querySelector("button")?.focus();
     }
   }
+  function outside(e:Event) {
+    if (!card.contains(e.target as Node) && !current?.contains(e.target as Node)) hide();
+  }
+  doc.addEventListener("pointerdown",outside,true);
   doc.addEventListener("pointerover",show,true);
   doc.addEventListener("focusin",show,true);
   doc.addEventListener("focusout",leave,true);
@@ -164,6 +174,7 @@ function linkCards(doc: Document) {
   doc.addEventListener("keydown",key,true);
   return ()=>{
     hide(); style.remove();
+    doc.removeEventListener("pointerdown",outside,true);
     doc.removeEventListener("pointerover",show,true);
     doc.removeEventListener("focusin",show,true);
     doc.removeEventListener("focusout",leave,true);

@@ -1,7 +1,7 @@
 import { desktopLinks } from "./webLinks";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { usableProvider, type SkillSuggestProgress } from "./agentModel";
+import { findSession, titleFromPrompt, usableProvider, type SkillSuggestProgress } from "./agentModel";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -33,9 +33,10 @@ async function openDrafts() {
     for (const key of legacy) localStorage.removeItem(key);
   }
   let pending = false;
+  let write = Promise.resolve();
   return {
     isDraft,
-    flush: () => draftWrites,
+    flush: () => write,
     get: (key: string) => drafts.get(key) ?? null,
     keys: () => [...drafts.keys()],
     update(key: string, value: string | null) {
@@ -44,10 +45,11 @@ async function openDrafts() {
       else drafts.set(key, value);
       if (pending) return;
       pending = true;
-      draftWrites = draftWrites.then(() => {
+      write = draftWrites.then(() => {
         pending = false;
         return save();
-      }).catch(() => console.error("Could not save encrypted drafts."));
+      });
+      draftWrites = write.catch(() => console.error("Could not save encrypted drafts."));
     },
   };
 }
@@ -115,6 +117,19 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
     return !loading && !state.providers.some(p => p.enabled !== false && providerStatus[p.id]?.installed !== false &&
       (!models[p.id] || models[p.id]?.loading || (models[p.id]?.models.length && usableProvider(p, models[p.id], providerStatus[p.id]))));
   });
+  const [activeId, setActiveId] = useState("");
+  const repair = useSyncExternalStore(store.subscribe, () => {
+    const { state, transcripts } = store.getSnapshot();
+    const session = activeId && findSession(state, activeId);
+    if (!session || session.orchestrator || session.titleSetByUser === true ||
+        !/^new (session|chat)$/i.test(session.title)) return "";
+    for (const message of transcripts[activeId]?.messages ?? []) {
+      if (message.role !== "user") continue;
+      const title = titleFromPrompt(message.text);
+      if (!/^new (session|chat)$/i.test(title)) return title;
+    }
+    return "";
+  });
   const back = useRef(onBack);
   back.current = onBack;
   const [graphProject, setGraphProject] = useState<string | null>(null);
@@ -174,6 +189,7 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       }
       const location = frame.current?.contentWindow?.location;
       const route = location && { pathname: location.pathname, search: location.search, origin: location.origin };
+      setActiveId(chatSessionId(route));
       return bridge.request(incoming, {
         sessionId: chatSessionId(route),
         projectId: () => settingsProjectId(store, bridge, route),
@@ -233,6 +249,16 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
 
   return (
     <section className="librechat-frame" inert={!visible} style={visible ? undefined : { display: "none" }} aria-label="Agent workspace">
+      {ready && repair && <div className="agent-banner">
+        <button type="button" onClick={async () => {
+          const session = findSession(store.getSnapshot().state, activeId);
+          if (!session || session.titleSetByUser === true || !/^new (session|chat)$/i.test(session.title) ||
+              chatSessionId(frame.current?.contentWindow?.location) !== activeId) return;
+          if (window.confirm("Rename this chat to “" + repair + "”?") && await store.renameSession(activeId, repair)) {
+            frame.current?.contentWindow?.dispatchEvent(new Event("xim3k-title-updated"));
+          }
+        }}>Use suggested title · {repair}</button>
+      </div>}
       {ready && connect && <div role="status" className="agent-banner">Connect Provider · Open Settings → Providers to add or enable an account.</div>}
       {bridge && bridge === readyBridge && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" data-ready={ready} onLoad={() => {
         if (frame.current?.contentDocument) desktopLinks(frame.current.contentDocument);
