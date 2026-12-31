@@ -128,7 +128,43 @@ try {
   const input = f.getByTestId("text-input").first();
   await input.waitFor();
   await f.getByLabel("Permissions", { exact: true }).first().waitFor();
-  if (live) {
+  if (process.argv.includes("--public-pages")) {
+    const frame=page.frames().find(frame=>frame.url().includes("/librechat/"));
+    const images=new Set();
+    for(const [name,url] of [["example","https://example.com/"],["repository","https://github.com/Ximeeek/xim3k-hub"]]) {
+      await frame.evaluate(href=>{
+        const link=document.createElement("a");
+        link.href=href;
+        link.id="public-test";
+        link.textContent=href;
+        link.style.cssText="position:fixed;left:40px;top:80px;z-index:10000";
+        document.body.append(link);
+      },url);
+      await frame.locator("#public-test").hover();
+      const card=frame.locator(".hub-link[aria-label='Link details']");
+      await card.waitFor();
+      const enable=card.getByRole("button",{name:"Enable web previews"});
+      if(await enable.isVisible())await enable.click();
+      const shot=card.locator("[data-page-capture]");
+      await shot.waitFor({timeout:20000}).catch(async error=>{
+        console.log("Public preview diagnostic",await card.innerText());throw error;
+      });
+      const raster=await shot.evaluate(async img=>{
+        await img.decode();
+        const canvas=document.createElement("canvas");
+        canvas.width=80;canvas.height=50;
+        const ctx=canvas.getContext("2d");
+        ctx.drawImage(img,0,0,80,50);
+        return {width:img.naturalWidth,height:img.naturalHeight,colors:new Set(new Uint32Array(ctx.getImageData(0,0,80,50).data.buffer)).size,src:canvas.toDataURL()};
+      });
+      assert(raster.width>=800 && raster.height>=400 && raster.colors>10 && !images.has(raster.src));
+      images.add(raster.src);
+      await card.screenshot({path:path.join(output,name+".png")});
+      console.log(name,raster.width,raster.height,raster.colors);
+      await page.keyboard.press("Escape");
+      await frame.locator("#public-test").evaluate(el=>el.remove());
+    }
+  } else if (live) {
     const endpoint = await f
       .locator("[data-hub-permissions]")
       .first()

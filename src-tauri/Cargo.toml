@@ -16,6 +16,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 url = "2"
+png = "0.18"
+ego-tree = "0.11"
 scraper = { version = "0.29", default-features = false }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }

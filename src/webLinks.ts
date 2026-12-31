@@ -49,6 +49,9 @@ export function desktopLinks(doc: Document) {
   };
 }
 type Preview = {
+  capture?: string;
+  icon?: string;
+  reason?: string;
   kind: string;
   title: string;
   description: string;
@@ -81,7 +84,13 @@ function linkCards(doc: Document) {
     suppress = false,
     menu = false;
   let revision = 0;
+  let activePreview = "";
+  function cancelPreview() {
+    if (activePreview) void invoke("cancel_link_preview", {id:activePreview}).catch(()=>{});
+    activePreview = "";
+  }
   function hide() {
+    cancelPreview();
     revision++;
     menu = false;
     clearTimeout(enterTimer);
@@ -206,10 +215,12 @@ function linkCards(doc: Document) {
         const failure = failures.get(url);
         if (failure && failure.until > Date.now()) throw failure.message;
         const hit = previews.get(url);
-        const data = hit && hit.expires > Date.now() ? hit.data : await invoke<Preview>("link_preview", { url });
+        status.textContent = "Loading public preview…";
+        const data = hit && hit.expires > Date.now() ? hit.data :
+          await invoke<Preview>("link_preview", { url, id:activePreview=crypto.randomUUID() });
         if (token !== revision) return;
         previews.delete(url);
-        if (previews.size >= 64) previews.delete(previews.keys().next().value!);
+        if (previews.size >= 12) previews.delete(previews.keys().next().value!);
         previews.set(url, { data, expires: Date.now() + 300000 });
         save.hidden = !data.file && (data.kind === "page" || (!menu && !likely));
         meta.textContent = data.file
@@ -234,7 +245,25 @@ function linkCards(doc: Document) {
           more.ontoggle = position;
         }
         if (data.kind === "page" && !data.file) {
-          meta.textContent += " · Metadata only. Isolated page capture unavailable.";
+          if (data.capture) {
+            const img = doc.createElement("img");
+            img.dataset.pageCapture = "";
+            img.src = data.capture;
+            img.alt = "Page preview of " + new URL(url).hostname;
+            img.title = "Offline rendering · site scripts and external media blocked";
+            img.onload = position;
+            img.onerror = () => { img.remove(); meta.textContent = "Page image could not be decoded."; };
+            source.after(img);
+            if (data.icon) {
+              const icon = doc.createElement("img");
+              icon.alt = "";
+              icon.width = icon.height = 16;
+              icon.src = data.icon;
+              icon.onerror = () => icon.remove();
+              title.prepend(icon);
+            }
+            meta.textContent = data.title || data.description || new URL(url).hostname;
+          } else meta.textContent = data.reason || "This page could not be captured.";
         }
       } catch (error) {
         if (token !== revision) return;
@@ -242,6 +271,8 @@ function linkCards(doc: Document) {
         if ((failures.get(url)?.until ?? 0) <= Date.now())
           failures.set(url, { message: String(error), until: Date.now() + 30000 });
         meta.textContent = String(error);
+      } finally {
+        if (token === revision) { activePreview = ""; status.textContent = ""; }
       }
       position();
     };
@@ -253,6 +284,9 @@ function linkCards(doc: Document) {
       if (enabled) void lookup();
       else {
         revision++;
+        cancelPreview();
+        status.textContent = "";
+        card.querySelectorAll("img").forEach(img=>img.remove());
         previews.clear();
         if (file) return hide();
         meta.textContent = "";

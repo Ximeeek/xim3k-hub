@@ -1,4 +1,4 @@
-//! Public, credential-free link metadata and user-initiated downloads.
+//! Public, credential-free page previews and user-initiated downloads.
 use reqwest::{
     blocking::{Client, Response},
     redirect::Policy,
@@ -13,6 +13,7 @@ use std::{
 };
 use tauri_plugin_dialog::DialogExt;
 
+mod raster;
 const FAILED: &str = "Preview unavailable. Open in browser instead.";
 const LIMIT: u64 = 512 * 1024 * 1024;
 static ACTIVE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
@@ -129,7 +130,10 @@ fn successful(status: u16, download: bool) -> Result<(), String> {
         code => Err(format!("Server returned HTTP {code}.")),
     }
 }
-fn request(mut url: Url, download: bool) -> Result<Response, String> {
+fn request(url: Url, download: bool) -> Result<Response, String> {
+    fetch(url, download, false)
+}
+fn fetch(mut url: Url, download: bool, body: bool) -> Result<Response, String> {
     let deadline = Instant::now() + Duration::from_secs(if download { 180 } else { 8 });
     let mut cdn = false;
     for _ in 0..6 {
@@ -170,13 +174,13 @@ fn request(mut url: Url, download: bool) -> Result<Response, String> {
                 }
             })
         };
-        let mut res = if download {
+        let mut res = if download || body {
             send(build()?.get(url.clone()))?
         } else {
             send(build()?.head(url.clone()))?
         };
-        if !download && range_fallback(res.status().as_u16(), meta(&res).2) {
-            res = send(build()?.get(url.clone()).header("Range", "bytes=0-131071"))?;
+        if !body && !download && range_fallback(res.status().as_u16(), meta(&res).2) {
+            res = send(build()?.get(url.clone()).header("Range", "bytes=0-1048575"))?;
             if res.status().as_u16() == 416 {
                 res = send(build()?.get(url.clone()))?;
             }
@@ -331,8 +335,13 @@ fn extract(html: &str) -> (String, String) {
     (title, description)
 }
 #[tauri::command]
-pub async fn link_preview(url: String) -> Result<serde_json::Value, String> {
+pub fn cancel_link_preview(id: String) {
+    raster::cancel(&id);
+}
+#[tauri::command]
+pub async fn link_preview(url: String, id: Option<String>) -> Result<serde_json::Value, String> {
     super::blocking(move || {
+        let lease = raster::Lease::start(id)?;
         let res = request(super::web_url(&url)?, false)?;
         let (name, mime, file) = meta(&res);
         let size = if res.status().as_u16() == 206 {
@@ -356,15 +365,34 @@ pub async fn link_preview(url: String) -> Result<serde_json::Value, String> {
         } else {
             "unknown"
         };
+        if kind == "page"
+            && header(&res, "content-disposition")
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("attachment")
+        {
+            return Err("HTML downloads cannot be previewed.".into());
+        }
         let display = display_filename(header(&res, "content-disposition"), res.url().path());
+        let target = res.url().clone();
         let mut text = Vec::new();
         if kind == "page" {
-            res.take(128 * 1024)
+            res.take(1024 * 1024)
                 .read_to_end(&mut text)
                 .map_err(|_| FAILED)?;
         }
-        let (title, description) = extract(&String::from_utf8_lossy(&text));
+        let html = String::from_utf8_lossy(&text);
+        let (title, description) = extract(&html);
+        let (capture, icon, reason) = if kind == "page" {
+            match raster::preview(&target, &html, &lease) {
+                Ok((image, favicon)) => (Some(image), favicon, None),
+                Err(message) => (None, None, Some(message)),
+            }
+        } else {
+            (None, None, None)
+        };
         Ok(serde_json::json!({
+            "capture":capture,"icon":icon,"reason":reason,
             "kind":kind, "title":title, "description":description, "file":file,
             "name":if display.is_empty() {name} else {display}, "mime":mime, "size":size
         }))

@@ -416,6 +416,7 @@ pub fn run() {
             open_external,
             open_web,
             links::link_preview,
+            links::cancel_link_preview,
             links::save_download,
             links::cancel_download,
             links::reveal_download,
