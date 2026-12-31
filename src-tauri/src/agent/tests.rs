@@ -193,6 +193,119 @@ fn session_in(dir: &tempfile::TempDir, agent: &Agent) -> String {
 }
 
 #[test]
+fn context_survives_reload_but_rejects_replaced_adapters_and_threads() {
+    let (dir, agent) = agent();
+    let sid = session_in(&dir, &agent);
+    agent.with(|s| {
+        s.adapter_ids.insert(sid.clone(), 42);
+    });
+    event(
+        &agent,
+        &sid,
+        json!({"kind":"session","providerSessionId":"thread","model":"actual"}),
+    );
+    agent.on_adapter_event(
+        &sid,
+        42,
+        Event::Context {
+            used: 999,
+            capacity: Some(1000),
+        },
+    );
+    agent.on_adapter_event(
+        &sid,
+        41,
+        Event::Context {
+            used: 1,
+            capacity: None,
+        },
+    );
+    agent.flush().unwrap();
+    let reopened = Agent::new(dir.path());
+    let saved = reopened.get_session(&sid).unwrap().session.context.unwrap();
+    assert_eq!(saved.used, 999);
+    assert_eq!(saved.effective_model.as_deref(), Some("actual"));
+    assert_eq!(saved.model, None);
+    event(
+        &reopened,
+        &sid,
+        json!({"kind":"session","providerSessionId":"other"}),
+    );
+    assert!(reopened
+        .get_session(&sid)
+        .unwrap()
+        .session
+        .context
+        .is_none());
+}
+
+#[test]
+fn explicit_draft_access_is_bound_to_one_new_session_until_restart() {
+    let (dir, agent) = agent();
+    let other = session_in(&dir, &agent);
+    let account = default_provider(&agent);
+    let project = agent.get_session(&other).unwrap().session.project_id;
+    let session = agent
+        .create_with_access(&project, &account, None, true)
+        .unwrap();
+    agent.with(|s| {
+        assert_eq!(s.full_access.get(&session.id), Some(&account));
+        assert!(!s.full_access.contains_key(&other));
+    });
+    let api = agent.add_provider("api", "Text").unwrap();
+    assert!(agent
+        .create_with_access(&project, &api.id, None, true)
+        .is_err());
+    Agent::new(dir.path()).with(|s| assert!(s.full_access.is_empty()));
+}
+
+#[test]
+fn local_references_are_not_attachments_and_never_enter_api_handoff() {
+    let (dir, agent) = agent();
+    let sid = session_in(&dir, &agent);
+    let rx = fake(&agent);
+    let file = dir.path().join("żółć file.txt");
+    fs::write(&file, "local content").unwrap();
+    let paths = vec![
+        file.to_string_lossy().to_string(),
+        dir.path().to_string_lossy().to_string(),
+    ];
+    agent
+        .send(
+            &sid,
+            "inspect",
+            SendOpts {
+                local_paths: paths.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let launch = opened(&rx);
+    let request = sent(&rx);
+    let prompt = request["prompt"].as_str().unwrap();
+    assert!(prompt.contains(&json!(paths).to_string()));
+    assert!(!prompt.contains("local content"));
+    done(&launch);
+    let messages = agent.get_session(&sid).unwrap().messages;
+    assert_eq!(messages[0].local_paths, paths);
+    assert!(messages[0].attachments.is_none());
+    assert_eq!(messages[0].text, "inspect");
+    let api = agent.add_provider("api", "Text").unwrap();
+    assert!(agent
+        .send(
+            &sid,
+            "inspect",
+            SendOpts {
+                provider_id: Some(api.id),
+                local_paths: paths,
+                ..Default::default()
+            }
+        )
+        .is_err());
+    assert_eq!(fs::read_to_string(file).unwrap(), "local content");
+}
+
+#[test]
 fn attachment_names_are_sanitized() {
     assert_eq!(safe_name("../../etc/pass:wd"), "pass_wd");
     assert_eq!(safe_name(r"C:\Users\example\a?b.png"), "a_b.png");

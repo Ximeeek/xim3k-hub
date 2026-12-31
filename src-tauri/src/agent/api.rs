@@ -438,6 +438,12 @@ impl Adapter for Chat {
                     .ok_or_else(|| ("No text in API response".into(), false))?
                     .to_owned();
                 let usage = &v["usage"];
+                if let Some(used) = usage["prompt_tokens"].as_u64() {
+                    emit(Event::Context {
+                        used,
+                        capacity: None,
+                    });
+                }
                 let tokens = usage["prompt_tokens"]
                     .as_u64()
                     .zip(usage["completion_tokens"].as_u64())

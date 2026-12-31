@@ -1,7 +1,9 @@
 //! ChatGPT (Codex) driver over `codex app-server` JSON-RPC 2.0.
 use crate::{
     agent::{
-        adapter::{Adapter, Driver, Emit, Event, Launch, Probe, TokenUsage, ToolState, Turn},
+        adapter::{
+            Adapter, CompactReply, Driver, Emit, Event, Launch, Probe, TokenUsage, ToolState, Turn,
+        },
         jsonrpc::{Incoming, Peer, Rpc},
         Effort, Mode, ModelInfo, Status,
     },
@@ -81,6 +83,31 @@ impl Adapter for CodexAdapter {
         };
         if let Some(ev) = running {
             (self.emit)(ev);
+        }
+        Ok(())
+    }
+
+    fn compact(&mut self, reply: CompactReply) -> Result<(), String> {
+        let thread_id = {
+            let mut state = lock(&self.state);
+            if state.active || state.thread_id.is_empty() {
+                return Err("Wait for a live Codex thread to become idle.".into());
+            }
+            state.begin_turn();
+            state.compaction = Some((reply, false));
+            state.thread_id.clone()
+        };
+        if let Err(error) = self.rpc.call(
+            "thread/compact/start",
+            json!({"threadId":thread_id}),
+            START_TIMEOUT,
+        ) {
+            let mut state = lock(&self.state);
+            if state.compaction.is_some() && state.turn_id.is_none() {
+                state.compaction = None;
+                state.cancel_pending_turn();
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -300,7 +327,14 @@ fn initialize_params() -> Value {
 
 fn thread_open_request(launch: &Launch) -> (&'static str, Value) {
     let mut obj = Map::new();
-    obj.insert("approvalPolicy".into(), json!("on-request"));
+    obj.insert(
+        "approvalPolicy".into(),
+        json!(if launch.full_access {
+            "never"
+        } else {
+            "on-request"
+        }),
+    );
     obj.insert(
         "sandbox".into(),
         json!(if launch.full_access {
@@ -371,7 +405,10 @@ fn turn_start_params(
     obj.insert("threadId".into(), json!(thread_id));
     obj.insert("input".into(), Value::Array(input));
     obj.insert("cwd".into(), json!(cwd));
-    obj.insert("approvalPolicy".into(), json!("on-request"));
+    obj.insert(
+        "approvalPolicy".into(),
+        json!(if full_access { "never" } else { "on-request" }),
+    );
     obj.insert(
         "sandboxPolicy".into(),
         json!({ "type": "workspaceWrite", "networkAccess":false, "excludeTmpdirEnvVar":true,"excludeSlashTmp":true,"writableRoots":[cwd] }),
@@ -490,6 +527,7 @@ struct SessionState {
     cwd: String,
     default_model: Option<String>,
     active: bool,
+    compaction: Option<(CompactReply, bool)>,
     running_emitted: bool,
     turn_id: Option<String>,
     turn_started: Option<Instant>,
@@ -509,6 +547,7 @@ impl SessionState {
             cwd,
             default_model: None,
             active: false,
+            compaction: None,
             running_emitted: false,
             turn_id: None,
             turn_started: None,
@@ -661,6 +700,16 @@ impl SessionState {
                 }
             }
             "item/completed" => {
+                if self.accepts_turn_update(params)
+                    && params["item"]["type"] == "contextCompaction"
+                    && params["threadId"] == self.thread_id
+                    && params["turnId"].as_str().is_some()
+                    && params["turnId"].as_str() == self.turn_id.as_deref()
+                {
+                    if let Some((_, observed)) = &mut self.compaction {
+                        *observed = true;
+                    }
+                }
                 if self.active {
                     self.ensure_running(&mut events);
                     self.map_item(&params["item"], true, &mut events);
@@ -724,6 +773,18 @@ impl SessionState {
                     }
                 }
                 let status = turn["status"].as_str().unwrap_or("completed");
+                if let Some((reply, observed)) = self.compaction.take() {
+                    let verified = observed
+                        && !self.interrupted
+                        && turn["status"] == "completed"
+                        && !turn_id.is_empty()
+                        && params["threadId"] == self.thread_id;
+                    let _ = reply.send(if verified {
+                        Ok(())
+                    } else {
+                        Err("Codex did not confirm completion of context compaction.".into())
+                    });
+                }
                 let usage = self
                     .turn_tokens
                     .remove(turn_id)
@@ -771,6 +832,7 @@ impl SessionState {
     }
 
     fn handle_closed(&mut self, stderr: &str) -> Vec<Event> {
+        self.compaction = None;
         let mut events = Vec::new();
         if self.active {
             if self.interrupted {
@@ -1347,6 +1409,11 @@ mod tests {
         );
         assert!(params.get("threadId").is_none());
 
+        let mut unrestricted = test_launch(None, false, None);
+        unrestricted.full_access = true;
+        let (_, full) = thread_open_request(&unrestricted);
+        assert_eq!(full["approvalPolicy"], "never");
+        assert_eq!(full["sandbox"], "danger-full-access");
         let resume = test_launch(Some("thr_123"), false, None);
         let (method, params) = thread_open_request(&resume);
         assert_eq!(method, "thread/resume");
@@ -1371,6 +1438,10 @@ mod tests {
             mode: Mode::Plan,
         };
         let params = turn_start_params("thr_1", "/work", None, &turn, false);
+        assert_eq!(
+            turn_start_params("thr_1", "/work", None, &turn, true)["approvalPolicy"],
+            "never"
+        );
         assert_eq!(params["threadId"], "thr_1");
         assert_eq!(params["model"], "gpt-5.4");
         assert_eq!(params["effort"], "xhigh");
@@ -1481,6 +1552,31 @@ mod tests {
         let empty = parse_rate_limits(&json!({ "rateLimits": {} }));
         assert!(empty.windows.is_empty());
         assert!(empty.unavailable.is_some());
+    }
+
+    #[test]
+    fn compaction_needs_an_item_and_terminal_event_from_the_same_thread() {
+        for thread in ["original", "other"] {
+            let mut state = SessionState::new("workspace".into());
+            state.thread_id = "original".into();
+            state.begin_turn();
+            let (tx, rx) = std::sync::mpsc::channel();
+            state.compaction = Some((tx, false));
+            state.handle_notification(
+                "turn/started",
+                &json!({"threadId":"original","turn":{"id":"a"}}),
+            );
+            state.handle_notification(
+                "item/completed",
+                &json!({"threadId":thread,"turnId":"a","item":{"type":"contextCompaction"}}),
+            );
+            assert!(rx.try_recv().is_err());
+            state.handle_notification(
+                "turn/completed",
+                &json!({"threadId":"original","turn":{"id":"a","status":"completed"}}),
+            );
+            assert_eq!(rx.try_recv().unwrap().is_ok(), thread == "original");
+        }
     }
 
     #[test]

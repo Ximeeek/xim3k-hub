@@ -19,7 +19,7 @@
         "minHeight": 760,
         "center": true,
         "decorations": false,
-        "dragDropEnabled": false,
+        "dragDropEnabled": true,
         "browserAcceleratorKeys": false,
         "shadow": true,
         "backgroundColor": "#090a0b"

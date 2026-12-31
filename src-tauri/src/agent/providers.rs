@@ -276,7 +276,7 @@ pub(super) fn parse_version(text: &str) -> Option<Vec<u64>> {
     (parts.len() >= 2).then_some(parts)
 }
 
-const LATEST_OK_TTL: Duration = Duration::from_secs(6 * 3600);
+const LATEST_OK_TTL: Duration = Duration::from_secs(15 * 60);
 const LATEST_FAILED_TTL: Duration = Duration::from_secs(600);
 type LatestEntry = (&'static str, Instant, Option<String>);
 static LATEST_CACHE: Mutex<Vec<LatestEntry>> = Mutex::new(Vec::new());

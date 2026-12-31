@@ -612,6 +612,18 @@ fn handle_line(
             }
             match ev["type"].as_str() {
                 Some("message_start") => {
+                    let usage = &ev["message"]["usage"];
+                    if let Some(input) = usage["input_tokens"].as_u64() {
+                        let used = input
+                            .saturating_add(usage["cache_read_input_tokens"].as_u64().unwrap_or(0))
+                            .saturating_add(
+                                usage["cache_creation_input_tokens"].as_u64().unwrap_or(0),
+                            );
+                        (shared.emit)(Event::Context {
+                            used,
+                            capacity: None,
+                        });
+                    }
                     if let Some(id) = ev["message"]["id"].as_str() {
                         let mut st = lock(&shared.stream);
                         st.message_id = id.to_owned();

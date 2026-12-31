@@ -132,6 +132,7 @@ impl State {
             session.provider_session_id = None;
             session.needs_handoff = true;
             session.effective_model = None;
+            session.context = None;
             self.dirty_data = true;
         }
         if session.model != settings.model || session.effort != settings.effort {

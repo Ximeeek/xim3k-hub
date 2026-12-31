@@ -1246,6 +1246,12 @@ fn handle_session_update(state: &Mutex<SharedState>, params: &Value) {
             }
         }
         "usage_update" => {
+            if let Some(used) = upd["used"].as_u64() {
+                st.emit(Event::Context {
+                    used,
+                    capacity: upd["size"].as_u64(),
+                });
+            }
             let cost = (upd["cost"]["currency"].as_str() == Some("USD"))
                 .then(|| upd["cost"]["amount"].as_f64())
                 .flatten()
@@ -2268,7 +2274,7 @@ mod tests {
         );
 
         let events = log.lock().unwrap();
-        assert_eq!(events.len(), 5);
+        assert_eq!(events.len(), 6);
         assert!(matches!(&events[0], Event::Thinking { message_id, delta }
             if message_id == "a-thinking-1" && delta == "thinking..."));
         let events = &events[1..];
@@ -2305,7 +2311,14 @@ mod tests {
             }
             _ => panic!("expected tool done event"),
         }
-        assert!(matches!(&events[3], Event::Tokens { usage }
+        assert!(matches!(
+            &events[3],
+            Event::Context {
+                used: 100,
+                capacity: Some(1000)
+            }
+        ));
+        assert!(matches!(&events[4], Event::Tokens { usage }
             if !usage.has_tokens() && usage.cost_usd == Some(0.02)));
         assert_eq!(lock(&state).last_cost_usd, Some(0.02));
     }

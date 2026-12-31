@@ -389,6 +389,7 @@ impl Agent {
                 session.provider_session_id = None;
                 session.needs_handoff = true;
                 session.effective_model = None;
+                session.context = None;
                 s.dirty_data = true;
                 s.flush()?;
                 Ok::<_, String>(worker.zip(adapter_id))

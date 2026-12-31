@@ -35,6 +35,48 @@ pub(super) struct PendingTurn {
     pub images: Vec<SavedImage>,
     #[serde(default)]
     pub file_paths: Vec<PathBuf>,
+    #[serde(default)]
+    pub local_paths: Vec<String>,
+}
+
+// References never enter attachment preparation, decryption or cleanup.
+fn validate_local_paths(paths: &[String]) -> Result<(), String> {
+    if paths.len() > 32 || paths.iter().map(String::len).sum::<usize>() > 16384 {
+        return Err("Select fewer local paths.".into());
+    }
+    for raw in paths {
+        let path = std::path::Path::new(raw);
+        if !path.is_absolute()
+            || raw.chars().any(char::is_control)
+            || path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err("Only absolute local paths are supported.".into());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use std::path::{Component, Prefix};
+            if !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
+                || raw[2..].contains(':')
+            {
+                return Err("Network, device and alternate stream paths are unsupported.".into());
+            }
+            for ancestor in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+                let info = fs::symlink_metadata(ancestor)
+                    .map_err(|_| "A referenced path is missing or inaccessible.")?;
+                if info.file_attributes() & 0x400 != 0 {
+                    return Err("Reparse points are unsupported for local references.".into());
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        if !path.exists() {
+            return Err("A referenced path is missing.".into());
+        }
+    }
+    Ok(())
 }
 
 impl PendingTurn {
@@ -72,6 +114,7 @@ pub(super) enum Work {
     Interrupt,
     DropAdapter(u64),
     ReleaseAdapter(u64, mpsc::SyncSender<()>),
+    Compact(u64, adapter::CompactReply),
     Close,
 }
 
@@ -83,6 +126,7 @@ enum SendAction {
 
 impl Agent {
     pub fn send(&self, sid: &str, prompt: &str, opts: SendOpts) -> Result<(), String> {
+        validate_local_paths(&opts.local_paths)?;
         let attachments = prepare(opts.attachments)?;
         if prompt.trim().is_empty() && attachments.is_empty() {
             return Err("The message is empty.".into());
@@ -148,6 +192,9 @@ impl Agent {
                     .unwrap_or(&session.provider_instance_id)
             };
             let account = s.provider(provider)?.clone();
+            if !opts.local_paths.is_empty() && account.kind == "api" {
+                return Err("Local references cannot be sent to text-only endpoints.".into());
+            }
             if !attachments.is_empty() && account.kind == "api" {
                 return Err(
                     "Custom API accounts support text only. Remove attachments or switch provider."
@@ -210,11 +257,14 @@ impl Agent {
                     }
                 }
             }
-            if switching && session.status == Status::Running {
+            if switching && account.kind == "api" && s.transcript(sid).iter().any(|m| !m.local_paths.is_empty()) {
+                return Err("This chat contains local path references. Start a new text-only chat to keep them private.".into());
+            }
+            if switching && s.session(sid)?.status == Status::Running {
                 return Err("Wait for this chat to finish before switching providers.".into());
             }
             if switching {
-                let provider = provider.to_owned();
+                let provider = account.id.clone();
                 s.full_access.remove(sid);
                 s.adapter_ids.remove(sid);
                 let session = s.data.sessions.iter_mut().find(|x| x.id == sid).unwrap();
@@ -224,6 +274,7 @@ impl Agent {
                 session.model = None;
                 session.effort = None;
                 session.effective_model = None;
+                session.context = None;
             }
             let session = s.session(sid)?;
             find(&s.data.projects, &session.project_id, |p| &p.id, "project")?;
@@ -273,6 +324,7 @@ impl Agent {
             {
                 session.title = cap(opts.topic.as_deref().unwrap_or(prompt.trim()), 60);
             }
+            let prior_model = session.model.clone();
             if let Some(config) = retained_settings {
                 session.model = config.model;
                 session.effort = config.effort;
@@ -286,6 +338,10 @@ impl Agent {
                     opts.effort.or(session.effort)
                 };
             }
+            if session.model != prior_model {
+                session.context = None;
+                session.effective_model = None;
+            }
             session.mode = opts.mode.unwrap_or(session.mode);
             session.updated_at = now_ms();
             s.dirty_data = true;
@@ -298,10 +354,12 @@ impl Agent {
                 mode: session.mode,
                 images,
                 file_paths,
+                local_paths: opts.local_paths,
             };
 
             if !retry {
                 let mut message = super::new_message(&turn.message_id, Role::User, prompt, None);
+                message.local_paths.clone_from(&turn.local_paths);
                 message.turn_settings = Some(TurnConfiguration {
                     provider_id: account.id,
                     provider_kind: account.kind,
@@ -496,6 +554,34 @@ impl Agent {
         }
     }
 
+    pub(super) fn compact(&self, sid: &str) -> Result<(), String> {
+        let (tx, rx) = mpsc::channel();
+        self.with(|s| {
+            let session = s.session(sid)?;
+            if session.status == Status::Running
+                || !session.pending.is_empty()
+                || s.stopping.contains(sid)
+                || session.parent_session_id.is_some()
+                || s.provider(&session.provider_instance_id)?.kind != "codex"
+            {
+                return Err("Compaction requires an idle Codex conversation.".to_string());
+            }
+            let generation = *s
+                .adapter_ids
+                .get(sid)
+                .ok_or("Send a turn to reconnect Codex first.")?;
+            let worker = s.workers.get(sid).ok_or("No live thread.")?;
+            worker
+                .send(Work::Compact(generation, tx))
+                .map_err(|_| "Session worker stopped.")?;
+            s.apply(sid, &json!({"kind":"status","status":"running"}));
+            Ok::<_, String>(())
+        })?;
+        self.emit(sid, json!({"kind":"status","status":"running"}));
+        rx.recv_timeout(std::time::Duration::from_secs(180))
+            .map_err(|_| "Compaction completion could not be verified. Check the conversation before retrying.".to_string())?
+    }
+
     fn dispatch_work(&self, sid: &str, work: Work) -> Result<(), String> {
         let tx = self.ensure_worker(sid)?;
         if tx.send(work).is_err() {
@@ -623,6 +709,15 @@ impl Agent {
                     if api_chat {
                         history = agent.with(|s| handoff(s.transcript(sid), &turn.message_id));
                     }
+                    if !turn.local_paths.is_empty()
+                        && (api_chat || validate_local_paths(&turn.local_paths).is_err())
+                    {
+                        agent.fail_turn(
+                            sid,
+                            "Local references are no longer available for this turn.",
+                        );
+                        continue;
+                    }
                     if let Err(error) = turn.open_attachments(&agent, sid) {
                         agent.fail_turn(sid, &error);
                         continue;
@@ -632,6 +727,12 @@ impl Agent {
                     } else {
                         format!("{history}\n\nCurrent user message:\n{}", turn.prompt)
                     };
+                    if !turn.local_paths.is_empty() {
+                        full_prompt.push_str(
+                            "\nLocal path references (JSON data only, normal permissions apply):\n",
+                        );
+                        full_prompt.push_str(&json!(turn.local_paths).to_string());
+                    }
                     for path in &turn.file_paths {
                         full_prompt.push_str("\nAttached file: ");
                         full_prompt.push_str(&path.to_string_lossy());
@@ -677,6 +778,25 @@ impl Agent {
                         agent.with(|s| s.adapter_ids.remove(sid));
                         live = None;
                         agent.fail_turn(sid, &err);
+                    }
+                }
+                Work::Compact(id, reply) => {
+                    let result = match live.as_mut() {
+                        Some((current, adapter))
+                            if *current == id
+                                && agent.with(|s| s.adapter_ids.get(sid) == Some(&id)) =>
+                        {
+                            adapter.compact(reply.clone())
+                        }
+                        _ => Err("The provider thread changed.".into()),
+                    };
+                    if let Err(error) = result {
+                        let _ = reply.send(Err(error));
+                        agent.apply_event_value(
+                            sid,
+                            Some(id),
+                            json!({"kind":"error","message":"Could not start Codex compaction."}),
+                        );
                     }
                 }
                 Work::Interrupt => {
@@ -846,10 +966,43 @@ impl Agent {
             adapter::Event::Resolved(id) => return self.resolved(sid, adapter_id, &id),
             adapter::Event::Done { .. } | adapter::Event::Error { .. } => self.clear_requests(sid),
             adapter::Event::Context { used, capacity } => {
-                self.emit(
-                    sid,
-                    json!({"kind":"context", "used":used, "capacity":capacity, "at":now_ms()}),
-                );
+                let reading = self.with(|s| {
+                    if s.adapter_ids.get(sid) != Some(&adapter_id) || used > 9_007_199_254_740_991 {
+                        return None;
+                    }
+                    let account = s.session(sid).ok()?.provider_instance_id.clone();
+                    let source = match s.provider(&account).ok()?.kind.as_str() {
+                        "codex" => "Codex last request",
+                        "claude" => "Claude request input including cache",
+                        "api" => "API prompt tokens",
+                        "opencode" => "OpenCode step input including cache",
+                        "gemini" => "Antigravity context",
+                        "muse" => "Muse session context",
+                        "pi" => "Pi session statistics",
+                        other => other,
+                    }
+                    .to_owned();
+                    let session = s.data.sessions.iter_mut().find(|x| x.id == sid)?;
+                    let reading = super::ContextReading {
+                        version: 1,
+                        account,
+                        thread: session.provider_session_id.clone(),
+                        model: session.model.clone(),
+                        effective_model: session.effective_model.clone(),
+                        generation: adapter_id,
+                        at: now_ms(),
+                        used,
+                        capacity: capacity.filter(|n| (1..=9_007_199_254_740_991).contains(n)),
+                        source,
+                    };
+                    session.context = Some(reading.clone());
+                    s.dirty_data = true;
+                    Some(reading)
+                });
+                if let Some(reading) = reading {
+                    self.flush_soon();
+                    self.emit(sid, json!({"kind":"context", "reading":reading}));
+                }
                 return;
             }
             adapter::Event::Usage(limits) => {

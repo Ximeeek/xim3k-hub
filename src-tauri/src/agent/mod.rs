@@ -179,12 +179,29 @@ pub struct Session {
     /// Model the provider reported for display; never the user's choice.
     #[serde(default)]
     effective_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    context: Option<ContextReading>,
     /// Set for sub-agent sessions created by a delegation.
     #[serde(default)]
     parent_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     pending: VecDeque<PendingTurn>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextReading {
+    version: u8,
+    account: String,
+    thread: Option<String>,
+    model: Option<String>,
+    effective_model: Option<String>,
+    generation: u64,
+    at: u64,
+    used: u64,
+    capacity: Option<u64>,
+    source: String,
+}
+
 impl Session {
     pub(crate) fn id(&self) -> &str {
         &self.id
@@ -245,6 +262,7 @@ pub struct SendOpts {
     pub clear_effort: bool,
     pub mode: Option<Mode>,
     pub attachments: Vec<AttachmentIn>,
+    pub local_paths: Vec<String>,
     pub steer: bool,
     pub message_id: Option<String>,
     pub retry_message_id: Option<String>,
@@ -269,6 +287,8 @@ pub struct Message {
     tool: Option<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attachments: Option<Vec<AttachmentRef>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    local_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     child_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -407,6 +427,7 @@ fn new_message(id: &str, role: Role, text: &str, tool: Option<ToolCall>) -> Mess
         text: text.into(),
         tool,
         attachments: None,
+        local_paths: vec![],
         child_session_id: None,
         turn_settings: None,
         error: false,
@@ -825,6 +846,7 @@ impl State {
             effort: None,
             mode: Mode::Chat,
             effective_model: None,
+            context: None,
             parent_session_id: parent.map(Into::into),
             pending: VecDeque::new(),
         };
@@ -976,6 +998,7 @@ impl State {
             session.provider_session_id = None;
             session.needs_handoff = true;
             session.effective_model = None;
+            session.context = None;
             session.model = None;
             session.effort = None;
         }
@@ -1007,8 +1030,20 @@ impl State {
                 }
             }
             "session" => {
-                session.provider_session_id = Some(ev["providerSessionId"].as_str()?.into());
+                let thread = ev["providerSessionId"].as_str()?;
+                if session.provider_session_id.as_deref() != Some(thread) {
+                    session.context = None;
+                    session.effective_model = None;
+                }
+                session.provider_session_id = Some(thread.into());
                 if let Some(model) = ev["model"].as_str() {
+                    if session
+                        .effective_model
+                        .as_deref()
+                        .is_some_and(|old| old != model)
+                    {
+                        session.context = None;
+                    }
                     session.effective_model = Some(cap(model, 200));
                 }
             }
@@ -1201,13 +1236,26 @@ impl Agent {
         gone.iter().for_each(|s| self.drop_session(s));
         self.flush()
     }
+    #[cfg(test)]
     pub fn create_session(
         &self,
         project_id: &str,
         provider_id: &str,
         title: Option<&str>,
     ) -> Result<Session, String> {
+        self.create_with_access(project_id, provider_id, title, false)
+    }
+    fn create_with_access(
+        &self,
+        project_id: &str,
+        provider_id: &str,
+        title: Option<&str>,
+        full: bool,
+    ) -> Result<Session, String> {
         let session = self.with(|s| {
+            if full && s.provider(provider_id)?.kind == "api" {
+                return Err("Text-only endpoints cannot use local tools.".to_string());
+            }
             if project_id == STANDALONE_PROJECT_ID
                 && !s.data.projects.iter().any(|p| p.id == project_id)
             {
@@ -1222,7 +1270,11 @@ impl Agent {
                 });
                 s.dirty_data = true;
             }
-            s.create_session(project_id, provider_id, title, None)
+            let session = s.create_session(project_id, provider_id, title, None)?;
+            if full {
+                s.full_access.insert(session.id.clone(), provider_id.into());
+            }
+            Ok::<_, String>(session)
         })?;
         self.flush()?;
         Ok(session)
@@ -1443,10 +1495,19 @@ pub async fn agent_create_session(
     project_id: String,
     provider_instance_id: String,
     title: Option<String>,
+    full_access: Option<bool>,
     agent: tauri::State<'_, Agent>,
 ) -> Result<Session, String> {
     let agent = agent.inner().clone();
-    run(move || agent.create_session(&project_id, &provider_instance_id, title.as_deref())).await
+    run(move || {
+        agent.create_with_access(
+            &project_id,
+            &provider_instance_id,
+            title.as_deref(),
+            full_access.unwrap_or(false),
+        )
+    })
+    .await
 }
 #[tauri::command]
 pub async fn agent_rename_session(
@@ -1494,6 +1555,7 @@ pub async fn agent_send(
     clear_effort: Option<bool>,
     mode: Option<Mode>,
     attachments: Option<Vec<AttachmentIn>>,
+    local_paths: Option<Vec<String>>,
     steer: Option<bool>,
     provider_id: Option<String>,
     message_id: Option<String>,
@@ -1509,11 +1571,20 @@ pub async fn agent_send(
         clear_effort: clear_effort.unwrap_or_default(),
         mode,
         attachments: attachments.unwrap_or_default(),
+        local_paths: local_paths.unwrap_or_default(),
         steer: steer.unwrap_or_default(),
         message_id,
         retry_message_id,
     };
     run(move || agent.send(&session_id, &prompt, opts)).await
+}
+#[tauri::command(rename_all = "camelCase")]
+pub async fn agent_compact(
+    session_id: String,
+    agent: tauri::State<'_, Agent>,
+) -> Result<(), String> {
+    let agent = agent.inner().clone();
+    run(move || agent.compact(&session_id)).await
 }
 #[tauri::command(rename_all = "camelCase")]
 pub async fn agent_interrupt(

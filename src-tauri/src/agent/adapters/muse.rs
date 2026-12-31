@@ -87,6 +87,7 @@ struct ActiveTurn {
 
 #[derive(Default)]
 struct SessionState {
+    session_id: Option<String>,
     active: Option<ActiveTurn>,
     approval_tx: Option<mpsc::Sender<ApprovalDecision>>,
 }
@@ -379,6 +380,7 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
     let workspace_root = muse_workspace_root(&launch.cwd);
     let (approval_tx, approval_rx) = mpsc::channel::<ApprovalDecision>();
     let state = Arc::new(Mutex::new(SessionState {
+        session_id: None,
         active: None,
         approval_tx: Some(approval_tx.clone()),
     }));
@@ -519,6 +521,7 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    lock(&state).session_id = Some(session_id.clone());
     (launch.emit)(Event::Session {
         provider_session_id: session_id.clone(),
         model: model.clone(),
@@ -653,6 +656,20 @@ fn handle_closed(state: &Mutex<SessionState>, stderr: &str) -> Vec<Event> {
 
 fn handle_notification(state: &Mutex<SessionState>, method: &str, params: &Value) -> Vec<Event> {
     match method {
+        "session/contextUsage" => {
+            let state = lock(state);
+            if let (Some(id), Some(used)) =
+                (state.session_id.as_deref(), params["usedTokens"].as_u64())
+            {
+                if params["sessionId"].as_str() == Some(id) {
+                    return vec![Event::Context {
+                        used,
+                        capacity: params["windowTokens"].as_u64(),
+                    }];
+                }
+            }
+            return Vec::new();
+        }
         "usage/changed" => {
             return parse_usage_changed(params)
                 .into_iter()
@@ -1188,6 +1205,7 @@ mod tests {
     #[test]
     fn streams_deltas_without_duplicating_completed_text_and_maps_tools() {
         let state = Mutex::new(SessionState {
+            session_id: Some("test".into()),
             active: Some(ActiveTurn {
                 turn_id: "t1".into(),
                 started_at: Instant::now(),
@@ -1337,6 +1355,29 @@ mod tests {
             Event::Status {
                 status: Status::Idle
             }
+        ));
+    }
+
+    #[test]
+    fn context_is_scoped_to_native_session() {
+        let state = Mutex::new(SessionState {
+            session_id: Some("main".into()),
+            ..Default::default()
+        });
+        let read = |id: &str| {
+            handle_notification(
+                &state,
+                "session/contextUsage",
+                &json!({"sessionId":id,"usedTokens":32,"windowTokens":128}),
+            )
+        };
+        assert!(read("other").is_empty());
+        assert!(matches!(
+            read("main").as_slice(),
+            [Event::Context {
+                used: 32,
+                capacity: Some(128)
+            }]
         ));
     }
 

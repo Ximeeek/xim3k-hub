@@ -8,27 +8,51 @@ pub enum Notice {
     Done,
     Error,
     Test,
+    ProviderUpdate,
 }
 
 #[tauri::command]
-pub fn agent_notify(app: tauri::AppHandle, kind: Notice, session_id: String) -> Result<(), String> {
+pub fn agent_notify(
+    app: tauri::AppHandle,
+    kind: Notice,
+    session_id: String,
+    ticket: Option<String>,
+) -> Result<(), String> {
     #[cfg(windows)]
     {
         if !session_id.is_empty() && uuid::Uuid::parse_str(&session_id).is_err() {
             return Err("Unknown chat".into());
         }
-        show(app, kind, session_id)
+        let ticket = if matches!(kind, Notice::Approval | Notice::Input) {
+            let id = ticket.ok_or("Missing request")?;
+            uuid::Uuid::parse_str(&id).map_err(|_| "Invalid request")?;
+            Some(id)
+        } else if matches!(kind, Notice::ProviderUpdate) {
+            let kind = ticket.ok_or("Missing provider")?;
+            if kind.len() > 32 || !kind.bytes().all(|c| c.is_ascii_lowercase()) {
+                return Err("Invalid provider".into());
+            }
+            Some(kind)
+        } else {
+            None
+        };
+        show(app, kind, session_id, ticket)
             .map_err(|_| "Windows notifications are unavailable or disabled.".into())
     }
     #[cfg(not(windows))]
     {
-        let _ = (app, kind, session_id);
+        let _ = (app, kind, session_id, ticket);
         Err("Windows only".into())
     }
 }
 
 #[cfg(windows)]
-fn show(app: tauri::AppHandle, kind: Notice, sid: String) -> windows_core::Result<()> {
+fn show(
+    app: tauri::AppHandle,
+    kind: Notice,
+    sid: String,
+    ticket: Option<String>,
+) -> windows_core::Result<()> {
     use std::{collections::VecDeque, sync::Mutex};
     use tauri::{Emitter, Manager};
     use windows::{
@@ -43,6 +67,7 @@ fn show(app: tauri::AppHandle, kind: Notice, sid: String) -> windows_core::Resul
         Notice::Input => "A chat needs your input.",
         Notice::Done => "An agent finished working.",
         Notice::Error => "An agent stopped with an error.",
+        Notice::ProviderUpdate => "A provider update is available. Click to review.",
         Notice::Test => "Test notification. Click to return to Hub.",
     };
     let xml = XmlDocument::new()?;
@@ -61,8 +86,13 @@ fn show(app: tauri::AppHandle, kind: Notice, sid: String) -> windows_core::Resul
             let _ = window.show();
             let _ = window.unminimize();
             let _ = window.set_focus();
-            if !sid.is_empty() {
-                let _ = window.emit("agent-activated", &sid);
+            if matches!(kind, Notice::ProviderUpdate) {
+                let _ = window.emit("provider-update-activated", &ticket);
+            } else if !sid.is_empty() {
+                let _ = window.emit(
+                    "agent-activated",
+                    serde_json::json!({"sessionId":sid,"ticket":ticket}),
+                );
             }
         }
         Ok(())

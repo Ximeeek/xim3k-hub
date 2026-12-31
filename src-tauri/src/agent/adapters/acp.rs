@@ -1340,13 +1340,23 @@ fn handle_session_update(
                 return;
             }
             "usage_update" => {
-                if let Some(usage) = parse_token_usage(update.get("usage").unwrap_or(update)) {
-                    if !suppress_updates.load(Ordering::Acquire) {
-                        guard.turn_usage = Some(usage);
-                        drop(guard);
-                        if let Some(emit) = emit {
-                            emit(Event::Tokens { usage });
-                        }
+                if suppress_updates.load(Ordering::Acquire) {
+                    return;
+                }
+                let usage = parse_token_usage(update.get("usage").unwrap_or(update));
+                if usage.is_some() {
+                    guard.turn_usage = usage;
+                }
+                drop(guard);
+                if let Some(emit) = emit {
+                    if let Some(used) = update["used"].as_u64() {
+                        emit(Event::Context {
+                            used,
+                            capacity: update["size"].as_u64(),
+                        });
+                    }
+                    if let Some(usage) = usage {
+                        emit(Event::Tokens { usage });
                     }
                 }
                 return;
@@ -2035,7 +2045,7 @@ mod tests {
     }
 
     #[test]
-    fn streams_explicit_usage_and_ignores_context_size() {
+    fn streams_billing_and_context_separately() {
         let config = AcpConfig::new(&["acp"]);
         let state = Arc::new(Mutex::new(SharedState::new()));
         let suppressed = AtomicBool::new(false);
@@ -2055,8 +2065,15 @@ mod tests {
             );
         }
         let events = logged.lock().unwrap();
-        assert_eq!(events.len(), 1);
-        assert!(matches!(&events[0], Event::Tokens { usage }
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            &events[0],
+            Event::Context {
+                used: 999,
+                capacity: Some(1000)
+            }
+        ));
+        assert!(matches!(&events[1], Event::Tokens { usage }
             if usage.input_tokens == 12 && usage.output_tokens == 5));
     }
 

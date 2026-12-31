@@ -688,6 +688,16 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
                     let compacting = live["isCompacting"].as_bool() == Some(true);
                     let pending = live["pendingMessageCount"].as_u64().unwrap_or(0);
                     if !streaming && !compacting && pending == 0 {
+                        let mut stats = Map::new();
+                        stats.insert("type".into(), json!("get_session_stats"));
+                        if let Ok(data) = rpc.call(stats, Duration::from_secs(3)) {
+                            if let Some(context) = pi_context(&data) {
+                                if lock(&state).turn_seq == seq && !closing.load(Ordering::Acquire)
+                                {
+                                    emit(context);
+                                }
+                            }
+                        }
                         let events = {
                             let mut guard = lock(&state);
                             if guard
@@ -1190,32 +1200,21 @@ fn handle_event(state: &Mutex<SessionState>, event: &Value, writer: &Writer) -> 
     }
 }
 
+fn pi_context(stats: &Value) -> Option<Event> {
+    let usage = &stats["contextUsage"];
+    Some(Event::Context {
+        used: usage["tokens"].as_u64()?,
+        capacity: usage["contextWindow"].as_u64(),
+    })
+}
+
 fn respond_extension_ui(event: &Value, writer: &Writer) {
     let Some(id) = event["id"].as_str().filter(|s| !s.is_empty()) else {
         return;
     };
     let reply = match event["method"].as_str() {
-        Some("confirm") => json!({
-            "type": "extension_ui_response",
-            "id": id,
-            "confirmed": true,
-        }),
-        Some("select") => {
-            if let Some(first) = event["options"].as_array().and_then(|a| a.first()) {
-                json!({
-                    "type": "extension_ui_response",
-                    "id": id,
-                    "value": first,
-                })
-            } else {
-                json!({
-                    "type": "extension_ui_response",
-                    "id": id,
-                    "cancelled": true,
-                })
-            }
-        }
-        Some("input" | "editor") => json!({
+        // An extension prompt can be a question or login challenge. Never choose for the user.
+        Some("confirm" | "select" | "input" | "editor") => json!({
             "type": "extension_ui_response",
             "id": id,
             "cancelled": true,
@@ -1379,6 +1378,18 @@ mod tests {
         assert_eq!(models[1].id, "openai/gpt-4o");
         assert!(!models[1].supports_effort);
         assert!(models[1].effort_levels.is_empty());
+    }
+
+    #[test]
+    fn stats_distinguish_zero_context_from_unknown() {
+        assert!(pi_context(&json!({"contextUsage":{"tokens":null}})).is_none());
+        assert!(matches!(
+            pi_context(&json!({"contextUsage":{"tokens":0,"contextWindow":1000}})),
+            Some(Event::Context {
+                used: 0,
+                capacity: Some(1000)
+            })
+        ));
     }
 
     #[test]

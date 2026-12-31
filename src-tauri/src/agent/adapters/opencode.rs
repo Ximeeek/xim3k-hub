@@ -718,6 +718,9 @@ fn handle_sse_payload(ctx: &StreamContext, raw: &str) {
                         if !st.active {
                             return;
                         }
+                        if st.counted_steps.contains(part_id) {
+                            return;
+                        }
                         accumulate_tokens(
                             &mut st,
                             Some(part_id),
@@ -726,6 +729,16 @@ fn handle_sse_payload(ctx: &StreamContext, raw: &str) {
                         );
                         st.token_usage()
                     };
+                    let tokens = &part["tokens"];
+                    if let Some(input) = tokens["input"].as_u64() {
+                        let used = input
+                            .saturating_add(tokens["cache"]["read"].as_u64().unwrap_or_default())
+                            .saturating_add(tokens["cache"]["write"].as_u64().unwrap_or_default());
+                        (ctx.emit)(Event::Context {
+                            used,
+                            capacity: None,
+                        });
+                    }
                     if let Some(usage) = usage {
                         (ctx.emit)(Event::Tokens { usage });
                     }
@@ -1753,6 +1766,10 @@ mod tests {
         );
         let mut emitted = emitted;
         emitted.drain(1..3);
+        assert_eq!(
+            emitted.remove(6),
+            json!({"kind":"context","used":14,"capacity":null})
+        );
         let kinds: Vec<_> = emitted
             .iter()
             .map(|e| e["kind"].as_str().unwrap())

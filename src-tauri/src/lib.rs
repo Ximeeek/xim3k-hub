@@ -446,6 +446,7 @@ pub fn run() {
             agent::agent_get_session,
             agent::agent_send,
             agent::agent_interrupt,
+            agent::agent_compact,
             agent::api::agent_api_models,
             agent::api::agent_api_add,
             agent::api::agent_api_settings,

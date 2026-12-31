@@ -76,7 +76,11 @@ impl Agent {
         }
     }
     pub(super) fn terminal_notice(&self, sid: &str, failed: bool) {
-        if let Some(id) = self.with(|s| s.notice_turns.remove(sid)) {
+        if let Some(id) = self.with(|s| {
+            let id = s.notice_turns.remove(sid)?;
+            let session = s.session(sid).ok()?;
+            (session.parent_session_id.is_none() && session.pending.is_empty()).then_some(id)
+        }) {
             self.notice(sid, if failed { "error" } else { "done" }, &id);
         }
     }

@@ -154,7 +154,11 @@ pub struct Turn<'a> {
 }
 
 /// One live provider conversation. Dropping it must kill its processes.
+pub type CompactReply = std::sync::mpsc::Sender<Result<(), String>>;
 pub trait Adapter: Send {
+    fn compact(&mut self, _reply: CompactReply) -> Result<(), String> {
+        Err("This adapter does not support native context compaction.".into())
+    }
     /// Starts a turn and returns without waiting for it; progress arrives through `Launch::emit`.
     fn send(&mut self, turn: &Turn) -> Result<(), String>;
     fn interrupt(&mut self) -> Result<(), String>;
