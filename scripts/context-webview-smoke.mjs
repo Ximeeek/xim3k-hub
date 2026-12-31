@@ -1,0 +1,328 @@
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import path from "node:path";
+import { chromium } from "playwright-core";
+import assert from "node:assert/strict";
+import { setTimeout as pause } from "node:timers/promises";
+
+// Start a packaged Hub with an isolated home and a local, deterministic app-server.
+const root = await mkdtemp(path.resolve(".test-data/context-"));
+const output = path.resolve("artifacts/context");
+await mkdir(output, { recursive: true });
+const agent = path.join(root, "hub/agent");
+await mkdir(agent, { recursive: true });
+const createdAt = Date.now();
+const account = crypto.randomUUID();
+await writeFile(
+  path.join(agent, "state.json"),
+  JSON.stringify({
+    projects: [],
+    sessions: [],
+    providers: [
+      { id: account, kind: "codex", label: "Demo account", createdAt },
+    ],
+  }),
+);
+await writeFile(
+  path.join(root, "codex.cmd"),
+  '@echo off\r\n"' + process.execPath + '" "%~dp0provider.cjs" %*\r\n',
+);
+await writeFile(
+  path.join(root, "provider.cjs"),
+  String.raw`
+if (process.argv[2] !== "app-server") {
+  console.log(process.argv.includes("--version") ? "codex-cli 0.177.3" : "Logged in using ChatGPT");
+  process.exit();
+}
+const write = packet => console.log(JSON.stringify({jsonrpc:"2.0",...packet}));
+const threadId = crypto.randomUUID();
+require("readline").createInterface({input:process.stdin}).on("line",line=>{
+  const {id,method} = JSON.parse(line);
+  if(id==null)return;
+  const turnId = crypto.randomUUID();
+  const turn = {id:turnId,status:"inProgress"};
+  const model = "fixture-v1";
+  const result = {
+    "model/list":{data:[{id:model,model,displayName:"Fixture",isDefault:true,hidden:false}]},
+    "account/read":{account:{type:"chatgpt",email:"fixture@example.invalid"}},
+    "thread/start":{thread:{id:threadId},model},
+    "thread/resume":{thread:{id:threadId},model},
+    "turn/start":{turn},
+  }[method] ?? {};
+  write({id,result});
+  if(method!=="turn/start" && method!=="thread/compact/start")return;
+  const notify=(method,params)=>write({method,params:{threadId,turnId,...params}});
+  if(method==="thread/compact/start"){
+    setTimeout(()=>{
+      notify("turn/started",{turn});
+      notify("item/completed",{item:{type:"contextCompaction",id:"compact"}});
+      const last={totalTokens:5000,inputTokens:4900,outputTokens:100,cachedInputTokens:0,reasoningOutputTokens:0};
+      notify("thread/tokenUsage/updated",{tokenUsage:{last,total:{...last,totalTokens:30000,inputTokens:29800,outputTokens:200},modelContextWindow:100000}});
+      notify("turn/completed",{turn:{...turn,status:"completed"}});
+    },700);
+    return;
+  }
+  const last={totalTokens:25000,inputTokens:24900,outputTokens:100,cachedInputTokens:0,reasoningOutputTokens:0};
+  setTimeout(()=>{
+    notify("turn/started",{turn});
+    notify("thread/tokenUsage/updated",{tokenUsage:{last,total:last,modelContextWindow:100000}});
+    notify("item/agentMessage/delta",{itemId:"one",delta:"Fixture response"});
+  },300);
+  setTimeout(()=>notify("turn/completed",{turn:{...turn,status:"completed"}}),6000);
+});
+`,
+);
+const server = createServer();
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const port = server.address().port;
+await new Promise((r) => server.close(r));
+const env = {
+  ...process.env,
+  XIM3K_HUB_DATA_DIR: path.join(root, "hub"),
+  XIM3K_HUB_CLIENTS_ROOT: path.join(root, "clients"),
+  CODEX_HOME: path.join(root, "profile"),
+  WEBVIEW2_USER_DATA_FOLDER: path.join(root, "webview"),
+  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
+    "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" + port,
+};
+for (const key of Object.keys(env))
+  if (key.toLowerCase() === "path") env[key] = root + ";" + env[key];
+const live = process.argv.includes("--live-codex");
+if (live) {
+  for (const key of Object.keys(env))
+    if (key.toLowerCase() === "path") env[key] = process.env[key];
+  if (process.env.CODEX_HOME) env.CODEX_HOME = process.env.CODEX_HOME;
+  else delete env.CODEX_HOME;
+}
+const launch = () =>
+  spawn(path.resolve(process.argv[2]), [], { env, stdio: "ignore" });
+let child = launch();
+let browser, page;
+async function connect() {
+  for (let i = 0; i < 100 && !browser; i++) {
+    await pause(180);
+    browser = await chromium
+      .connectOverCDP("http://127.0.0.1:" + port, { timeout: 600 })
+      .catch(() => null);
+  }
+  assert(browser);
+  for (let i = 0; i < 60 && !page; i++) {
+    await pause(150);
+    page = browser
+      .contexts()
+      .flatMap((c) => c.pages())
+      .find((p) => p.url().startsWith("http://tauri.localhost/"));
+  }
+  assert(page);
+  page.setDefaultTimeout(15000);
+  await page
+    .getByRole("button", { name: "Agent", exact: true })
+    .first()
+    .click();
+  return page.frameLocator('iframe[title="LibreChat"]');
+}
+try {
+  let f = await connect();
+  const initialBrowser = browser;
+  const input = f.getByTestId("text-input").first();
+  await input.waitFor();
+  await f.getByLabel("Permissions", { exact: true }).first().waitFor();
+  if (live) {
+    const endpoint = await f
+      .locator("[data-hub-permissions]")
+      .first()
+      .getAttribute("data-hub-permissions");
+    const configured = await page
+      .frames()
+      .find((frame) => frame.url().includes("/librechat/"))
+      .evaluate(async () => await (await fetch("/api/endpoints")).json());
+    assert.equal(configured[endpoint]?.ximAccount, account);
+    await input.fill(
+      "Reply with only the word ready. Do not use any tools, read files or run commands.",
+    );
+    await pause(2500);
+    await input.press("Enter");
+    const reading = f.getByRole("button", { name: /% context used/ });
+    await reading.click({ timeout: 45000 }).catch(async error=>{
+      const body=await f.locator("body").innerText();
+      console.log("Diagnostic flags",["ready","quota exhausted","failed","unavailable","error","sign in","retry"].filter(word=>body.toLowerCase().includes(word)), "draft length",(await input.inputValue()).length);
+      throw error;
+    });
+    const meter = f.getByRole("meter", { name: "Context used" });
+    await meter.waitFor();
+    console.log(
+      "Live Codex tokens",
+      await meter.getAttribute("aria-valuenow"),
+      await meter.getAttribute("aria-valuemax"),
+    );
+    await pause(500);
+    await meter
+      .locator("..")
+      .screenshot({ path: path.join(output, "live.png") });
+    await page.keyboard.press("Escape");
+    await pause(1500);
+    await input.fill("/compact");
+    const compact = f.getByRole("button", { name: /^\/compact/ });
+    await compact.waitFor();
+    assert(await compact.isEnabled());
+    await input.press("Enter");
+    await f
+      .getByText(/Codex confirmed compaction|Compaction was not confirmed/)
+      .waitFor({ timeout: 95000 });
+    assert(await f.getByText(/Codex confirmed compaction/).isVisible());
+    console.log("Live Codex compaction confirmed");
+  } else {
+    await page.screenshot({ path: path.join(output, "composer.png") });
+    await input.fill("/perm");
+    await f.getByText("/permissions", { exact: true }).waitFor();
+    await input.press("Enter");
+    await pause(150);
+    assert.equal(await input.inputValue(), "");
+    await input.fill("/");
+    await f.getByText("/help", { exact: true }).waitFor();
+    await page.screenshot({ path: path.join(output, "commands.png") });
+    await input.press("Escape");
+    await input.fill("");
+    await f.getByTestId("model-selector-button").first().click();
+    await f
+      .locator('[role="presentation"]')
+      .filter({ hasText: /^ChatGPT$/ })
+      .first()
+      .waitFor();
+    await page.screenshot({ path: path.join(output, "picker.png") });
+    await page.keyboard.press("Escape");
+    const paste = "  zażółć 👋 fixture\r\n".repeat(900);
+    const clip = spawn(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-STA",
+        "-Command",
+        `
+    Add-Type -AssemblyName System.Windows.Forms
+    $old = [Windows.Forms.Clipboard]::GetDataObject()
+    $ErrorActionPreference='Stop'
+    $saved = New-Object Windows.Forms.DataObject
+    if ($old) {
+      foreach ($format in $old.GetFormats($false)) {
+        if ($format -notin @('UnicodeText','Text','System.String','OEMText','Locale','HTML Format','Rich Text Format','Csv','Chromium Web Custom MIME Data Format','Chromium internal source RFH token','Chromium internal source URL')) { exit 1 }
+        $item = $old.GetData($format,$false)
+        if ($null -eq $item) { exit 2 }
+        $saved.SetData($format,$false,$item)
+      }
+    }
+    $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))
+    try {
+      [Windows.Forms.Clipboard]::SetText($text)
+      [Console]::WriteLine("ready")
+      [Console]::ReadLine() | Out-Null
+    } finally {
+      if ([Windows.Forms.Clipboard]::GetText() -ceq $text) {
+        if ($old) { [Windows.Forms.Clipboard]::SetDataObject($saved,$true) }
+        else { [Windows.Forms.Clipboard]::Clear() }
+      }
+    }
+  `,
+      ],
+      { windowsHide: true },
+    );
+    try {
+      clip.stdin.write(Buffer.from(paste).toString("base64") + "\n");
+      await new Promise((resolve, reject) => {
+        clip.stdout.once("data", (b) =>
+          b.toString().includes("ready")
+            ? resolve()
+            : reject(Error("Clipboard unavailable")),
+        );
+        clip.once("exit", (code) =>
+          reject(Error("Clipboard helper failed " + code)),
+        );
+      });
+      await input.click();
+      await input.press("Control+v");
+      await pause(1200);
+      await page.screenshot({ path: path.join(output, "paste.png") });
+    } finally {
+      clip.stdin.end("\n");
+    }
+    await f
+      .getByRole("button", { name: /Edit pasted text/ })
+      .first()
+      .click();
+    const draft = f.getByRole("dialog").locator("textarea");
+    await draft.waitFor({ timeout: 4000 });
+    assert.equal(
+      (await draft.inputValue()).replaceAll("\r\n", "\n") ===
+        paste.replaceAll("\r\n", "\n"),
+      true,
+    );
+    await page.keyboard.press("Escape");
+    await input.fill("Measure context");
+    await input.press("Enter");
+    const preview = async () => {
+      await f
+        .getByRole("button", { name: "pasted-text.txt", exact: true })
+        .first()
+        .click({ timeout: 4000 });
+      const pre = f.locator("dialog[open] pre");
+      await pre.waitFor({ timeout: 4000 });
+      const actual = await pre.textContent();
+      assert.equal(
+        actual.replaceAll("\r\n", "\n") === paste.replaceAll("\r\n", "\n"),
+        true,
+      );
+      await page.screenshot({
+        path: path.join(
+          output,
+          browser === initialBrowser ? "preview.png" : "restart.png",
+        ),
+      });
+      await page.keyboard.press("Escape");
+    };
+    await preview();
+    const gauge = f.getByRole("button", { name: "25% context used" });
+    await gauge.click();
+    await f.getByRole("meter", { name: "Context used" }).waitFor();
+    assert.equal(
+      await f
+        .getByRole("meter", { name: "Context used" })
+        .getAttribute("aria-valuenow"),
+      "25000",
+    );
+    await pause(350);
+    await page.screenshot({ path: path.join(output, "context.png") });
+    await page.keyboard.press("Escape");
+    await input.fill("/compact");
+    await input.press("Enter");
+    await f.getByText(/Codex confirmed compaction/).waitFor();
+    await f
+      .getByRole("button", { name: "5% context used", exact: true })
+      .waitFor();
+    await page.screenshot({ path: path.join(output, "compact.png") });
+    await browser.close();
+    child.kill();
+    await pause(1200);
+    browser = page = undefined;
+    child = launch();
+    f = await connect();
+    await f.getByText("Measure context", { exact: true }).first().click();
+    await f
+      .getByRole("button", { name: "5% context used", exact: true })
+      .waitFor();
+    await preview();
+    console.log(
+      "Verified clipboard draft, first-send preview, numeric context and restart with a native app-server fixture",
+      output,
+    );
+  }
+} catch (error) {
+  if (!live)
+    await page
+      ?.screenshot({ path: path.join(output, "failure.png") })
+      .catch(() => {});
+  throw error;
+} finally {
+  await browser?.close();
+  child.kill();
+}
