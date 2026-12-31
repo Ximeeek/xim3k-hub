@@ -478,6 +478,27 @@ export async function applyOverlay(source) {
   await patch("hooks/Input/useAutoSave.ts", [
     ["attached: live ? (live.attached ?? false) : true,", "attached: live ? (live.attached ?? false) : !fileToRecover.filepath?.startsWith('/api/files/download/'),"],
   ], client);
+  // Preserve the authorized message/session URL. The local API has no exclusion operation.
+  await patch("../Chat/Session/rows.ts", [
+    ["  name: string;", "  name: string;\n  filepath?: string;"],
+    ["    id: file.file_id,", "    id: file.file_id,\n    filepath: file.filepath,"],
+  ]);
+  const sessionFiles = join(nav, "../Chat/Session/Files.tsx");
+  const original = await readFile(sessionFiles, "utf8");
+  if (!original.includes("const FileItem = memo(")) throw Error("Session files changed");
+  await writeFile(sessionFiles, `import type { SessionFilesView } from './useFiles';
+import Section from '../BackgroundTasks/Section';
+import LocalFile from '../../Nav/SettingsTabs/Xim3k/LocalFile';
+
+export default function Files({ view }: { view: SessionFilesView }) {
+  if (!view.rows.length) return null;
+  return <Section dense label="Files" count={view.rows.length}>
+    {view.rows.map(row => <li data-testid="session-file" key={row.id}>
+      <LocalFile compact file={{file_id:row.id, filename:row.name || 'Attachment',
+        filepath:row.filepath, type:row.type, bytes:row.bytes}} />
+    </li>)}
+  </Section>;
+}`);
   await cp(join(overlay, "LocalFile.tsx"), join(messages, "LocalFile.tsx"));
   await patch("Files.tsx", [
     ["import { Fragment,", "import LocalFile from './LocalFile';\nimport { Fragment,"],

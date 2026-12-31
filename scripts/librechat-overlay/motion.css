@@ -137,3 +137,10 @@ div:not(.grid) > .xim-profile { margin-top: .85rem; width:min(24rem,80vw); }
 }
 :root[data-motion=full] [data-composer-band] button:active {scale:.97}
 :root[data-motion=full] [data-composer-band] button {transition:scale 120ms,background-color 140ms}
+
+dialog.xim-viewer {position:fixed;inset:0;margin:auto;padding:0;width:min(48rem,90vw);border:1px solid var(--border-light);border-radius:16px;overflow:hidden}
+dialog.xim-viewer > div {max-height:78dvh}
+dialog.xim-viewer::backdrop {background:rgb(0 0 0 / .56)}
+.xim-viewer .xim-dismiss {width:32px;height:32px;border-radius:8px;font-size:22px}
+.xim-viewer .xim-dismiss:is(:hover,:focus-visible) {background:#dc262626;color:#ef4444}
+:root[data-motion=full] .xim-viewer[open] {animation:xim-rise 190ms var(--xim-ease) backwards}
