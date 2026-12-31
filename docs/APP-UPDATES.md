@@ -170,8 +170,7 @@ write check waits up to five seconds for the executable to be released and
 aborts if another copy is active. The interactive setup wizard still handles
 first installs. No secondary runtime or resident helper is installed.
 
- The public manifest currently includes
-Windows x64 only; it does not claim macOS, Linux, ARM, or 32-bit support.
+The public manifest currently includes Windows x64 only.
 
 ## Sources
 

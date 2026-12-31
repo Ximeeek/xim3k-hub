@@ -33,3 +33,5 @@ Windows protects Hub-managed chat data and credentials for the current user. Sen
 See the [guides](docs/README.md) or [contribute](CONTRIBUTING.md). Use Node.js 24 to match CI. The first LibreChat build needs Git on PATH and network access.
 
 Agents draws on [LibreChat](public/LICENSE-LIBRECHAT.txt) and [T3 Code](src-tauri/src/agent/LICENSE-T3CODE.txt). Their notices cover the upstream work.
+
+[Agents preferences, web previews and project files](docs/AGENTS-INTERACTIONS.md)
