@@ -419,6 +419,22 @@ try {
     child = launch();
     f = await connect();
     input = f.getByTestId("text-input").first();
+    await f.getByText("Measure context", { exact: true }).first().waitFor();
+    const frame = page
+      .frames()
+      .find((frame) => frame.url().includes("/librechat/"));
+    await frame.evaluate(() => {
+      const previous = window.fetch;
+      window.fetch = function (...args) {
+        const url = new URL(args[0]?.url ?? args[0], location.href);
+        if (
+          url.pathname.startsWith("/api/files/download/") &&
+          url.searchParams.has("message")
+        )
+          window.fixtureLink ??= url.href;
+        return previous.apply(this, args);
+      };
+    });
     await f.getByText("Measure context", { exact: true }).first().click();
     await f
       .getByRole("button", { name: "5% context used", exact: true })
@@ -468,6 +484,32 @@ try {
       [241, 137, 255, 215, 0, 255],
     );
     await page.screenshot({ path: path.join(output, "image.png") });
+    await page.keyboard.press("Escape");
+    const verify = () =>
+      frame.evaluate(async () => {
+        const link = new URL(window.fixtureLink);
+        return [
+          (await fetch(link.href)).status,
+          (await fetch(link.pathname)).status,
+        ];
+      });
+    assert.deepEqual(await verify(), [200, 200]);
+    await pause(6200);
+    await input.fill("/new");
+    await f.getByText("/new", { exact: true }).waitFor();
+    await input.press("Enter");
+    await attachments.first().waitFor({ state: "hidden", timeout: 4000 });
+    assert.deepEqual(await verify(), [404, 404]);
+    await input.fill("Second chat isolation test");
+    await input.press("Enter");
+    await f.getByRole("button", { name: "25% context used" }).waitFor();
+    assert.deepEqual(await verify(), [404, 404]);
+    await f.getByText("Measure context", { exact: true }).first().click();
+    await attachments.first().waitFor({ timeout: 5000 });
+    assert.deepEqual(await verify(), [200, 200]);
+    console.log(
+      "Verified attachment isolation in a new draft and a second chat and restored access after navigation",
+    );
     console.log(
       "Verified new and reopened chat text and image previews, first-turn permissions, numeric context and restart with a native app-server fixture",
       output,
