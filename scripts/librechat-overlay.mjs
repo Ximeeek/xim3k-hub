@@ -437,6 +437,31 @@ export async function applyOverlay(source) {
     ["              align: isCreatedByUser ? 'end' : 'start',\n", "              align: isCreatedByUser ? 'end' : 'start',\n              meterMessageId: isCreatedByUser ? undefined : message?.messageId,\n"],
   ], join(source, "packages", "chat", "src", "components", "messages"));
   const messages = join(source, "packages", "chat", "src", "components", "messages");
+  await patch("ImagePreview.tsx", [
+    ["import { useState, useCallback, useRef }", "import { useState, useEffect, useCallback, useRef }"],
+    ["  const imageUrl = imageBase64 ?? url ?? '';", `  const sourceUrl = imageBase64 ?? url ?? '';
+  const local = sourceUrl.startsWith('/api/files/download/');
+  const [restored, setRestored] = useState<{ path: string; url: string }>();
+  useEffect(() => {
+    if (!local) return;
+    let active = true;
+    let object = '';
+    void (async () => {
+      const response = await fetch(new URL(sourceUrl, location.origin).href);
+      if (!response.ok) throw Error();
+      const blob = await response.blob();
+      if (!active || !/^image\\/(png|jpeg|gif|webp)$/.test(blob.type)) return;
+      object = URL.createObjectURL(blob);
+      setRestored({path:sourceUrl,url:object});
+    })().catch(() => { if (active) setThumbFailedSrc(sourceUrl); });
+    return () => {active = false; if (object) URL.revokeObjectURL(object);};
+  }, [sourceUrl,local]);
+  const imageUrl = !local ? sourceUrl : restored?.path === sourceUrl ? restored.url :
+    thumbFailedSrc === sourceUrl ? sourceUrl : '';`],
+  ], join(messages, "..", "composer", "files"));
+  await patch("hooks/Input/useAutoSave.ts", [
+    ["attached: live ? (live.attached ?? false) : true,", "attached: live ? (live.attached ?? false) : !fileToRecover.filepath?.startsWith('/api/files/download/'),"],
+  ], client);
   await cp(join(overlay, "LocalFile.tsx"), join(messages, "LocalFile.tsx"));
   await patch("Files.tsx", [
     ["import { Fragment,", "import LocalFile from './LocalFile';\nimport { Fragment,"],
