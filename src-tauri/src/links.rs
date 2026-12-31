@@ -28,91 +28,175 @@ fn public(ip: Ipv4Addr) -> bool {
         && !(a == 198 && (18..20).contains(&b))
         && !(a == 192 && ((b == 0 && c == 0) || (b == 88 && c == 99)))
 }
+fn routable(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v) => public(v) && v.octets() != [168, 63, 129, 16],
+        std::net::IpAddr::V6(v) => {
+            let [a, b, ..] = v.segments();
+            (0x2000..0x4000).contains(&a)
+                && !(a == 0x2001 && (b < 0x200 || b == 0xdb8))
+                && a != 0x2002
+                && a & 0xfff0 != 0x3ff0
+        }
+    }
+}
 fn safe(url: &Url) -> bool {
     let path = percent_encoding::percent_decode_str(url.path())
         .decode_utf8_lossy()
         .to_lowercase();
-    url.query().is_none()
-        && url.fragment().is_none()
-        && url.port().is_none()
-        && url.username().is_empty()
+    url.query_pairs().all(|(k, v)| {
+        matches!(
+            k.as_ref(),
+            "page" | "v" | "lang" | "sort" | "tab" | "download" | "ref"
+        ) && v.len() <= 16
+            && v.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    }) && path.split('/').all(|part| {
+        let commit = matches!(part.len(), 40 | 64) && part.bytes().all(|c| c.is_ascii_hexdigit());
+        !part.contains(['%', ';', '=', '@', '?', '#'])
+            && part.len() <= 200
+            && !part.split(|c: char| !c.is_alphanumeric()).any(|word| {
+                matches!(
+                    word,
+                    "token"
+                        | "secret"
+                        | "login"
+                        | "logout"
+                        | "oauth"
+                        | "sign"
+                        | "signin"
+                        | "auth"
+                        | "reset"
+                        | "invite"
+                        | "verify"
+                        | "unsubscribe"
+                        | "password"
+                        | "session"
+                        | "access"
+                        | "magic"
+                        | "authorize"
+                        | "callback"
+                )
+            })
+            && (commit
+                || !part
+                    .split(['.', '-', '_'])
+                    .any(|w| w.len() >= 20 && w.bytes().any(|c| c.is_ascii_digit())))
+    }) && destination(url)
+}
+fn destination(url: &Url) -> bool {
+    url.username().is_empty()
         && url.password().is_none()
         && matches!(url.scheme(), "http" | "https")
-        && url.domain().is_some_and(|d| {
-            d.contains('.')
-                && ![".local", ".internal", ".localhost", ".lan", ".home"]
+        && matches!(url.port(), None | Some(8080 | 8443))
+        && match url.host() {
+            Some(url::Host::Domain(d)) => {
+                d.contains('.')
+                    && !d.ends_with('.')
+                    && ![
+                        ".local",
+                        ".internal",
+                        ".localhost",
+                        ".lan",
+                        ".home",
+                        ".arpa",
+                    ]
                     .iter()
                     .any(|suffix| d.ends_with(suffix))
-        })
-        && ![
-            "token",
-            "secret",
-            "login",
-            "logout",
-            "oauth",
-            "sign",
-            "auth",
-            "reset",
-            "invite",
-            "verify",
-            "unsubscribe",
-            "password",
-            "session",
-            "access",
-            "magic",
-            "@",
-        ]
-        .iter()
-        .any(|s| path.contains(s))
-        && path.split('/').all(|part| {
-            part.len() < 48
-                && !part.contains(['%', ';', '='])
-                && !(part.len() >= 20 && part.bytes().any(|b| b.is_ascii_digit()))
-        })
+            }
+            Some(url::Host::Ipv4(v)) => routable(v.into()),
+            Some(url::Host::Ipv6(v)) => routable(v.into()),
+            None => false,
+        }
+}
+fn asset_redirect(from: &Url, to: &Url) -> bool {
+    from.scheme() == "https"
+        && from.domain() == Some("github.com")
+        && from.port().is_none()
+        && from.path().contains("/releases/download/")
+        && to.scheme() == "https"
+        && to.port().is_none()
+        && to.domain() == Some("release-assets.githubusercontent.com")
+        && to.path().starts_with("/github-production-release-asset/")
+}
+fn range_fallback(status: u16, file: bool) -> bool {
+    matches!(status, 400 | 403 | 405 | 501) || ((200..300).contains(&status) && !file)
+}
+fn successful(status: u16, download: bool) -> Result<(), String> {
+    match status {
+        200 => Ok(()),
+        206 if !download => Ok(()),
+        code => Err(format!("Server returned HTTP {code}.")),
+    }
 }
 fn request(mut url: Url, download: bool) -> Result<Response, String> {
-    let deadline = Instant::now() + Duration::from_secs(if download { 180 } else { 5 });
-    for _ in 0..4 {
-        if !safe(&url) {
-            return Err(FAILED.into());
+    let deadline = Instant::now() + Duration::from_secs(if download { 180 } else { 8 });
+    let mut cdn = false;
+    for _ in 0..6 {
+        url.set_fragment(None);
+        if !destination(&url) || (!download && !cdn && !safe(&url)) {
+            return Err("Blocked by public preview policy.".into());
         }
-        let host = url.domain().ok_or(FAILED)?;
-        let port = url.port_or_known_default().ok_or(FAILED)?;
-        // Pin the validated address. A second DNS lookup could yield a different network.
-        let address = (host, port)
+        let host = url.host_str().ok_or(FAILED)?.trim_matches(['[', ']']);
+        let addresses: Vec<_> = (host, url.port_or_known_default().ok_or(FAILED)?)
             .to_socket_addrs()
-            .map_err(|_| FAILED)?
-            .find(|a| a.is_ipv4())
-            .ok_or(FAILED)?;
-        if !matches!(address.ip(),std::net::IpAddr::V4(ip) if public(ip)) {
-            return Err(FAILED.into());
+            .map_err(|_| "DNS lookup failed.")?
+            .collect();
+        if addresses.is_empty() || addresses.iter().any(|a| !routable(a.ip())) {
+            return Err("Blocked non-public address.".into());
         }
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or(FAILED)?;
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(Policy::none())
-            .referer(false)
-            .resolve(host, address)
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(remaining)
-            .build()
-            .map_err(|_| FAILED)?;
-        let res = client.get(url.clone()).send().map_err(|_| FAILED)?;
-        if res.status().is_redirection() {
-            let next = url.join(header(&res, "location")).map_err(|_| FAILED)?;
-            if url.scheme() == "https" && next.scheme() != "https" {
-                return Err(FAILED.into());
-            }
-            url = next;
-        } else if res.status().as_u16() == 200 {
-            return Ok(res);
+        let build = || {
+            Client::builder()
+                .no_proxy()
+                .redirect(Policy::none())
+                .referer(false)
+                .user_agent("xim3k-Hub/1.0 (public link metadata)")
+                .resolve_to_addrs(host, &addresses)
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(
+                    deadline
+                        .checked_duration_since(Instant::now())
+                        .ok_or("Request timed out.")?,
+                )
+                .build()
+                .map_err(|_| FAILED)
+        };
+        let send = |req: reqwest::blocking::RequestBuilder| {
+            req.send().map_err(|e| {
+                if e.is_timeout() {
+                    "Request timed out."
+                } else {
+                    "Direct connection failed. Check network or proxy."
+                }
+            })
+        };
+        let mut res = if download {
+            send(build()?.get(url.clone()))?
         } else {
-            return Err(FAILED.into());
+            send(build()?.head(url.clone()))?
+        };
+        if !download && range_fallback(res.status().as_u16(), meta(&res).2) {
+            res = send(build()?.get(url.clone()).header("Range", "bytes=0-131071"))?;
+            if res.status().as_u16() == 416 {
+                res = send(build()?.get(url.clone()))?;
+            }
+        }
+        match res.status().as_u16() {
+            301 | 302 | 303 | 307 | 308 => {
+                let next = url.join(header(&res, "location")).map_err(|_| FAILED)?;
+                if url.scheme() == "https" && next.scheme() != "https" {
+                    return Err("Insecure redirect.".into());
+                }
+                cdn = asset_redirect(&url, &next);
+                url = next;
+            }
+            code => {
+                successful(code, download)?;
+                return Ok(res);
+            }
         }
     }
-    Err(FAILED.into())
+    Err("Too many redirects.".into())
 }
 fn header<'a>(res: &'a Response, key: &str) -> &'a str {
     res.headers()
@@ -139,7 +223,7 @@ fn filename(disposition: &str, path: &str) -> String {
         .next()
         .unwrap_or("")
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || " ._-".contains(*c))
+        .filter(|c| c.is_alphanumeric() || " ._-".contains(*c))
         .take(112)
         .collect();
     let plain = plain.trim_matches([' ', '.']);
@@ -158,53 +242,112 @@ fn meta(res: &Response) -> (String, String, bool) {
         .trim()
         .to_lowercase();
     let name = filename(disposition, res.url().path());
-    let file = disposition
-        .split(';')
-        .next()
-        .is_some_and(|s| s.trim().eq_ignore_ascii_case("attachment"))
-        || matches!(
-            mime.as_str(),
-            "application/pdf"
-                | "application/zip"
-                | "application/octet-stream"
-                | "application/gzip"
-                | "text/csv"
-        )
-        || mime.starts_with("image/")
-        || mime.starts_with("audio/")
-        || mime.starts_with("video/");
+    let file = downloadable(disposition, &mime);
     (name, mime, file)
 }
-fn extract(html: &str, pattern: &str) -> String {
-    regex::Regex::new(pattern)
-        .ok()
-        .and_then(|r| r.captures(html))
-        .and_then(|c| c.get(1))
-        .map(|v| {
-            v.as_str()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .replace("&amp;", "&")
-                .chars()
-                .take(240)
-                .collect()
-        })
-        .unwrap_or_default()
+fn downloadable(disposition: &str, mime: &str) -> bool {
+    !mime.contains("html")
+        && (disposition.to_ascii_lowercase().starts_with("attachment")
+            || disposition.to_ascii_lowercase().contains("filename=")
+            || disposition.contains("filename*=")
+            || matches!(
+                mime,
+                "application/pdf"
+                    | "application/zip"
+                    | "application/x-zip-compressed"
+                    | "application/octet-stream"
+                    | "application/gzip"
+                    | "application/x-gzip"
+                    | "application/x-tar"
+                    | "application/x-7z-compressed"
+                    | "application/x-msdownload"
+                    | "application/x-msi"
+                    | "application/x-dosexec"
+                    | "application/vnd.microsoft.portable-executable"
+                    | "application/msword"
+                    | "text/csv"
+                    | "text/plain"
+            )
+            || [
+                "application/vnd.openxmlformats-officedocument.",
+                "application/vnd.ms-",
+                "image/",
+                "audio/",
+                "video/",
+            ]
+            .iter()
+            .any(|prefix| mime.starts_with(prefix)))
+}
+fn extract(html: &str) -> (String, String) {
+    let dom = scraper::Html::parse_document(html);
+    let clean = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(240)
+            .collect::<String>()
+    };
+    let mut title = String::new();
+    let mut description = String::new();
+    for el in dom.select(&scraper::Selector::parse("title,meta").unwrap()) {
+        if el.value().name() == "title" && title.is_empty() {
+            title = clean(&el.text().collect::<String>());
+        }
+        let value = el.attr("content").unwrap_or_default();
+        match el
+            .attr("property")
+            .or(el.attr("name"))
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "og:title" => title = clean(value),
+            "og:description" | "description" => description = clean(value),
+            _ => (),
+        }
+    }
+    (title, description)
 }
 #[tauri::command]
 pub async fn link_preview(url: String) -> Result<serde_json::Value, String> {
-    super::blocking(move ||{
- let res=request(super::web_url(&url)?,false)?;
- let (name,mime,file)=meta(&res);
- let size=res.content_length();
- let mut text=Vec::new();
- if !file && mime=="text/html"{res.take(128*1024).read_to_end(&mut text).map_err(|_|FAILED)?;}
- let html=String::from_utf8_lossy(&text);
- let title=extract(&html,r"(?is)<title[^>]*>([^<]+)");
- let description=extract(&html,r#"(?is)<meta\s+[^>]*(?:name|property)=["'](?:og:)?description["'][^>]*content=["']([^"']+)"#);
- Ok(serde_json::json!({ "title":title,"description":description,"file":file,"name":name,"mime":mime,"size":size }))
- }).await
+    super::blocking(move || {
+        let res = request(super::web_url(&url)?, false)?;
+        let (name, mime, file) = meta(&res);
+        let size = if res.status().as_u16() == 206 {
+            header(&res, "content-range")
+                .rsplit_once('/')
+                .and_then(|(_, n)| n.parse().ok())
+        } else {
+            header(&res, "content-length").parse::<u64>().ok()
+        };
+        let kind = if file {
+            if ["image/", "video/", "audio/"]
+                .iter()
+                .any(|p| mime.starts_with(p))
+            {
+                "media"
+            } else {
+                "file"
+            }
+        } else if mime.contains("html") {
+            "page"
+        } else {
+            "unknown"
+        };
+        let mut text = Vec::new();
+        if kind == "page" {
+            res.take(128 * 1024)
+                .read_to_end(&mut text)
+                .map_err(|_| FAILED)?;
+        }
+        let (title, description) = extract(&String::from_utf8_lossy(&text));
+        Ok(serde_json::json!({
+            "kind":kind, "title":title, "description":description, "file":file,
+            "name":name, "mime":mime, "size":size
+        }))
+    })
+    .await
 }
 #[tauri::command]
 pub fn cancel_download(id: String) {
@@ -225,12 +368,18 @@ pub async fn save_download(
     }
     let result = super::blocking(move || {
         let mut res = request(super::web_url(&url)?, true)?;
-        let (name, _, file) = meta(&res);
-        if !file {
-            return Err(FAILED.into());
+        let (name, mime, file) = meta(&res);
+        if !file
+            || (mime.starts_with("text/")
+                && ["exe", "msi", "zip", "7z"]
+                    .iter()
+                    .any(|ext| name.to_lowercase().ends_with(&format!(".{ext}"))))
+        {
+            return Err("The server did not return a downloadable file.".into());
         }
         let too_big = "File exceeds 512 MiB. Open in browser.";
-        if res.content_length().is_some_and(|n| n > LIMIT) {
+        let expected = res.content_length();
+        if expected.is_some_and(|n| n > LIMIT) {
             return Err(too_big.into());
         }
         let check = || {
@@ -248,35 +397,9 @@ pub async fn save_download(
             .blocking_save_file()
             .and_then(|p| p.into_path().ok())
             .ok_or("Cancelled")?;
-        if path.exists() {
-            return Err("Choose a new filename.".into());
-        }
-        let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or(FAILED)?)
-            .map_err(|_| "Cannot create download.")?;
-        let mut total = 0;
-        let mut last = Instant::now();
-        let mut buf = [0; 65536];
-        loop {
-            check()?;
-            let n = res.read(&mut buf).map_err(|_| "Download interrupted.")?;
-            if n == 0 {
-                break;
-            }
-            total += n as u64;
-            if total > LIMIT {
-                return Err(too_big.into());
-            }
-            tmp.write_all(&buf[..n])
-                .map_err(|_| "Cannot write download.")?;
-            if last.elapsed().as_millis() > 100 {
-                progress.send(total).map_err(|_| "Cancelled")?;
-                last = Instant::now();
-            }
-        }
-        check()?;
-        tmp.persist_noclobber(path)
-            .map_err(|_| "Cannot save. Choose a new filename.")?;
-        Ok(())
+        persist_download(&mut res, &path, expected, check, |n| {
+            progress.send(n).map_err(|_| "Cancelled")
+        })
     })
     .await;
     cancel_download(key);
@@ -306,5 +429,201 @@ fn rejects_sensitive_and_non_public() {
     assert_eq!(
         filename("attachment; filename*=UTF-8''..%2Freports%20June.csv", ""),
         "download-reports June.csv"
+    );
+}
+
+#[test]
+fn public_links() {
+    assert!(safe(&Url::parse(ASSET).unwrap()));
+    assert!(safe(
+        &Url::parse("https://example.org/design?page=2#top").unwrap()
+    ));
+    assert!(!routable("::1".parse().unwrap()));
+    assert_eq!(
+        extract("<meta content='A &amp; B' name=description><title>ok</title>"),
+        ("ok".into(), "A & B".into())
+    );
+}
+#[cfg(test)]
+const ASSET: &str =
+    "https://github.com/Ximeeek/treaddock/releases/download/v0.3.0/TreadDock_0.3.0_x64-setup.exe";
+#[test]
+#[ignore]
+fn live_asset() {
+    let res = request(Url::parse(ASSET).unwrap(), false).unwrap();
+    assert!(meta(&res).2);
+    println!("{:?} {}", meta(&res), header(&res, "content-length"));
+}
+
+#[test]
+fn classification_and_redirect_scope() {
+    for mime in [
+        "application/x-7z-compressed",
+        "application/pdf",
+        "text/csv",
+        "application/vnd.ms-excel",
+        "audio/ogg",
+        "video/mp4",
+        "image/png",
+    ] {
+        assert!(downloadable("", mime))
+    }
+    assert!(downloadable("attachment; filename=x", ""));
+    assert!(!downloadable("attachment; filename=x.exe", "text/html"));
+    let cdn=Url::parse("https://release-assets.githubusercontent.com/github-production-release-asset/a?sig=example").unwrap();
+    assert!(asset_redirect(&Url::parse(ASSET).unwrap(), &cdn));
+    assert!(!safe(&cdn));
+    assert!(!asset_redirect(
+        &Url::parse("https://example.org/releases/download/a").unwrap(),
+        &cdn
+    ));
+    for blocked in [
+        "http://[::ffff:7f00:1]/",
+        "http://[fd00::1]/",
+        "http://169.254.169.254/",
+        "https://user@example.com",
+        "https://example.com/?token=abc",
+    ] {
+        assert!(!safe(&Url::parse(blocked).unwrap()))
+    }
+    assert!(safe(
+        &Url::parse(
+            "https://github.com/Ximeeek/xim3k-hub/commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"
+        )
+        .unwrap()
+    ))
+}
+
+#[test]
+#[ignore]
+fn live_public_examples() {
+    for raw in [
+        "https://github.com/Ximeeek/xim3k-hub",
+        "https://github.com/Ximeeek/xim3k-hub/releases/tag/v0.10.8",
+        "https://github.com/Ximeeek/xim3k-hub/commit/b0381fae6d9d869d77825695cd7af853f1f27f57",
+    ] {
+        let res = request(Url::parse(raw).unwrap(), false).unwrap();
+        assert_eq!(meta(&res).1, "text/html");
+        let mut bytes = Vec::new();
+        res.take(128 * 1024).read_to_end(&mut bytes).unwrap();
+        let title = extract(&String::from_utf8_lossy(&bytes)).0;
+        assert!(!title.is_empty());
+        println!("{title}");
+    }
+    let mut res = request(
+        Url::parse("https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf")
+            .unwrap(),
+        true,
+    )
+    .unwrap();
+    assert!(meta(&res).2);
+    let mut bytes = Vec::new();
+    let expected = res.content_length();
+    (&mut res).take(100000).read_to_end(&mut bytes).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    assert_eq!(Some(bytes.len() as u64), expected);
+    println!("Downloaded {} PDF bytes", bytes.len());
+}
+
+fn persist_download(
+    res: &mut impl Read,
+    path: &std::path::Path,
+    expected: Option<u64>,
+    check: impl Fn() -> Result<(), &'static str>,
+    progress: impl Fn(u64) -> Result<(), &'static str>,
+) -> Result<(), String> {
+    let too_big = "File exceeds 512 MiB. Open in browser.";
+    if path.exists() {
+        return Err("Choose a new filename.".into());
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or(FAILED)?)
+        .map_err(|_| "Cannot create download.")?;
+    let mut total = 0;
+    let mut last = Instant::now();
+    let mut buf = [0; 65536];
+    loop {
+        check()?;
+        let n = res.read(&mut buf).map_err(|_| "Download interrupted.")?;
+        if n == 0 {
+            break;
+        }
+        if total == 0 {
+            let start = String::from_utf8_lossy(&buf[..n])
+                .trim_start()
+                .to_ascii_lowercase();
+            if start.starts_with("<!doctype html") || start.starts_with("<html") {
+                return Err("The server returned a web page instead of a file.".into());
+            }
+        }
+        total += n as u64;
+        if total > LIMIT {
+            return Err(too_big.into());
+        }
+        tmp.write_all(&buf[..n])
+            .map_err(|_| "Cannot write download.")?;
+        if last.elapsed().as_millis() > 100 {
+            progress(total)?;
+            last = Instant::now();
+        }
+    }
+    check()?;
+    if total == 0 || expected.is_some_and(|size| size != total) {
+        return Err("Incomplete download.".into());
+    }
+    tmp.persist_noclobber(path)
+        .map_err(|_| "Cannot save. Choose a new filename.")?;
+    Ok(())
+}
+
+#[test]
+fn download_integrity_and_cancel_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("archive.zip");
+    let bytes = vec![42u8; 130000];
+    let calls = std::cell::Cell::new(0);
+    let cancel = || {
+        calls.set(calls.get() + 1);
+        if calls.get() > 1 {
+            Err("Cancelled")
+        } else {
+            Ok(())
+        }
+    };
+    assert!(persist_download(&mut bytes.as_slice(), &path, None, cancel, |_| Ok(())).is_err());
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    assert!(persist_download(
+        &mut bytes.as_slice(),
+        &path,
+        Some(130001),
+        || Ok(()),
+        |_| Ok(())
+    )
+    .is_err());
+    assert!(
+        persist_download(&mut &b"<html>Login"[..], &path, None, || Ok(()), |_| Ok(())).is_err()
+    );
+    assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    persist_download(&mut bytes.as_slice(), &path, None, || Ok(()), |_| Ok(())).unwrap();
+    assert!(persist_download(&mut &b"overwrite"[..], &path, None, || Ok(()), |_| Ok(())).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn metadata_status_fixtures() {
+    assert!(range_fallback(405, false));
+    assert!(range_fallback(200, false));
+    assert!(!range_fallback(200, true));
+    assert!(!range_fallback(429, false));
+    assert!(successful(206, false).is_ok());
+    assert!(successful(206, true).is_err());
+    for code in [403, 429] {
+        assert_eq!(
+            successful(code, false).unwrap_err(),
+            format!("Server returned HTTP {code}.")
+        )
+    }
+    assert_eq!(
+        filename("attachment; filename*=UTF-8''%C5%BC%C3%B3%C5%82ty.zip", ""),
+        "download-żółty.zip"
     );
 }
