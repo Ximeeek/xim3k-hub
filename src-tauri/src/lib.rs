@@ -12,6 +12,7 @@ mod git;
 mod health;
 mod install_jobs;
 mod io;
+mod links;
 mod manager;
 mod mcp_usage;
 mod repository;
@@ -413,6 +414,9 @@ pub fn run() {
             get_diagnostics,
             open_external,
             open_web,
+            links::link_preview,
+            links::save_download,
+            links::cancel_download,
             agent::shell::run_shell,
             agent::shell::cancel_shell,
             probe_mcp,
