@@ -24,6 +24,7 @@ function ProviderVersion({ provider }: { provider: ProviderKindInfo }) {
     showToast({ message: 'Could not open the official update instructions.', status: 'error' }),
   );
 
+  const current = data?.installed && !data.outdated && !data.error && !data.canUpdate;
   return <li className="flex flex-wrap items-center justify-between gap-2 border-t border-border-light py-2">
     <div className="min-w-0">
       <strong className="text-sm">{label}</strong>
@@ -37,7 +38,8 @@ function ProviderVersion({ provider }: { provider: ProviderKindInfo }) {
     <div className="flex gap-2">
       {update.isLoading ? <span role="status" className={note}>Updating…</span> : <>
         {data?.canUpdate && <Button variant="outline" aria-label={'Update ' + label} onClick={() => update.mutate()}>Update</Button>}
-        {data?.instructions && (!data.canUpdate || data.error) &&
+        {current && <span className={note}>{data?.installed === data?.available ? 'Up to date' : 'Installed'}</span>}
+        {data?.instructions && (!provider.installed || (data.outdated && !data.canUpdate)) &&
           <Button variant="outline" aria-label={label + ' update instructions'} onClick={instructions}>Instructions</Button>}
         {(isError || data?.error) && <Button variant="outline" disabled={isFetching} onClick={() => void refetch()}>Check again</Button>}
       </>}

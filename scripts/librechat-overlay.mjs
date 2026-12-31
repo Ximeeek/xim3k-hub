@@ -75,6 +75,9 @@ export async function applyOverlay(source) {
   ], client);
   // Keep the real encrypted draft field mounted even before a provider exists.
   await patch("components/Chat/Input/ChatForm.tsx", [
+    ["        <Suspense fallback={null}>\n          <CodeApprovalMenu", `        {index === 0 && <span data-hub-permissions={conversation?.endpoint ?? ''} />}
+        <Suspense fallback={null}>
+          <CodeApprovalMenu`],
     ["  const submitComposerText = useCallback(", "  const quota = useQuota(conversation?.endpoint,conversation?.model,true);\n  const submitComposerText = useCallback("],
     ["      hints={\n        <DraftHints", "      hints={<>\n        <QuotaStrip quota={quota} />\n        <DraftHints"],
     ["          idleActions={idleActions}\n        />", "          idleActions={idleActions}\n        /></>"],
@@ -84,6 +87,15 @@ export async function applyOverlay(source) {
     ["      ) : (\n        <ComposerFieldPlaceholder />\n      )}", ""],
     ["      playground || !target.ready || routePending", "      !!quota.reason || !endpoint || playground || !target.ready || routePending"],
     ["    [answerMode, steering, submitMessage, methods, index, target.ready,", "    [quota.reason, endpoint, answerMode, steering, submitMessage, methods, index, target.ready,"],
+  ], client);
+  await patch("hooks/Files/usePastedTextEdit.ts", [
+    ["      const stored = fileList?.find", `      if (file.filepath?.startsWith('/api/files/download/')) {
+        try {
+          const response = await fetch(new URL(file.filepath, location.origin));
+          if (response.ok) return new TextDecoder('utf-8', {fatal:true, ignoreBOM:true}).decode(await response.arrayBuffer());
+        } catch { /* The editor also supports a draft with an inline text copy. */ }
+      }
+      const stored = fileList?.find`],
   ], client);
   await patch("hooks/Files/useFileHandling.ts", [
     ["    callbacks.body = formData;", "    if (pastedText != null) formData.set('provenance', 'paste');\n    callbacks.body = formData;"],
@@ -398,18 +410,40 @@ export async function applyOverlay(source) {
     ["    [agentsMap, announcePolite, getModelDisplayName,", "    [endpointsConfig, agentsMap, announcePolite, getModelDisplayName,"],
     ["import type { Endpoint, SelectedValues }", "import {quotaDenied} from '../../../Nav/SettingsTabs/Xim3k/Quota';\nimport type { Endpoint, SelectedValues }"],
   ]);
+  await patch("../Chat/Menus/Endpoints/ModelSelector.tsx", [
+    ["renderEndpoints(mappedEndpoints ?? [])", "renderEndpoints(mappedEndpoints ?? [], endpointsConfig)"],
+  ]);
   for (const model of [false,true]) {
     const anchor = model ? "  return (\n    <OverflowTooltip" : "  if (endpoint.hasModels) {\n    const placeholder";
     const hook = model ? "  const avatarUrl =" : "  const isEndpointSelected =";
     await patch("../Chat/Menus/Endpoints/components/" + (model ? "EndpointModelItem" : "EndpointItem") + ".tsx", [
       ["import type { Endpoint }", "import {useQuota} from '../../../../Nav/SettingsTabs/Xim3k/Quota';\nimport type { Endpoint }"],
-      ...(model ? [] : [['    <div className="flex min-w-0 items-center gap-2">', `    <div className="flex min-w-0 flex-wrap items-center gap-2">
-      {quota.group && <span className="w-full border-t pt-2 text-xs font-semibold text-text-secondary">{quota.group}</span>}`]]),
+      ...(model ? [] : [
+        ['<span dir="auto" className="min-w-0 truncate">', '<span dir="auto" title={endpoint.label} className="min-w-0 truncate">'],
+        ["renderEndpoints(mappedEndpoints: Endpoint[])", "renderEndpoints(mappedEndpoints: Endpoint[], config: unknown)"],
+        ["return mappedEndpoints.map((endpoint, index) => (", `const groups = config as Record<string,{ximGroup?:string}> | undefined;
+  let previous: string | undefined;
+  return mappedEndpoints.filter(shouldRenderEndpointOption).flatMap((endpoint, index) => {
+    const group = groups?.[endpoint.value]?.ximGroup;
+    const heading = group && group !== previous;
+    previous = group;
+    const row = (`],
+        ["    />\n  ));\n}", `    />
+    );
+    return heading ? [
+      <div role="presentation" key={'heading-' + endpoint.value}
+        className={'pointer-events-none w-full px-2 pb-1 text-xs font-semibold text-text-secondary ' +
+          (index ? 'mt-1 border-t border-border-light pt-2' : 'pt-1')}>{group}</div>,
+      row,
+    ] : [row];
+  });
+}`],
+      ]),
       [hook, "  const quota = useQuota(endpoint.value" + (model ? ",modelId" : "") + ");\n" + hook],
       [anchor, `  if (quota.reason) return <button type="button" aria-disabled="true" aria-description={quota.reason}
-      title={quota.reason} className="xim-exhausted w-full rounded-lg px-2 py-1 text-start text-sm"
+      title={quota.reason} className="xim-exhausted flex w-full items-center justify-between gap-2 rounded-lg px-2 py-2 text-start text-sm"
       onClick={e=>{e.preventDefault();e.stopPropagation()}}>
-      {${model ? 'modelName' : 'renderIconLabel()'}} <small className="text-red-500">● Exhausted</small>
+      {${model ? 'modelName' : 'renderIconLabel()'}} <small className="shrink-0 text-red-500">● Exhausted</small>
     </button>;
 ` + anchor],
     ]);

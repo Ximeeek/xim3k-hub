@@ -891,6 +891,48 @@ describe("librechatBridge", () => {
     expect(send.data.message).toMatch(/reattach/);
   });
 
+  it("passes references and scoped draft consent separately without uploading bytes", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+    const localPaths = ["C:\\Test folder\\żółć.txt"];
+    const pathsAccepted = vi.fn();
+    const response = await f.bridge.request(new Request("http://localhost/api/agents/chat/Work", {
+      method:"POST",body:JSON.stringify({conversationId:"new",text:"Inspect"}),
+    }), {sessionId:"",projectId:async()=>"",openGraph:()=>{},back:()=>{},localPaths,
+      pathsAccepted, consumeDraftAccess: id => id === "prov-claude"});
+    expect(response.status).toBe(200);
+    expect(f.call).toHaveBeenCalledWith("agent_send",expect.objectContaining({localPaths,attachments:undefined,prompt:"Inspect"}));
+    expect(f.call).toHaveBeenCalledWith("agent_create_session",expect.objectContaining({fullAccess:true}));
+    expect(pathsAccepted).toHaveBeenCalledWith(localPaths);
+    f.bridge.dispose();
+  });
+
+  it("binds first-send previews to the promoted draft until navigation and rejects cross-chat access", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+    const request = (sessionId: string, path: string, init?: RequestInit) =>
+      f.bridge.request(new Request("http://localhost/api/" + path, init),
+        { sessionId, projectId: async () => "", openGraph: () => {}, back: () => {} });
+    const text = "  zażółć 👋\r\n\n".repeat(900);
+    const form = new FormData();
+    form.append("file", new File([text], "paste.txt", { type: "text/plain" }));
+    form.append("provenance", "paste");
+    const file = await (await request("", "files", {method:"POST",body:form})).json();
+    const path = "files/download/local-user/" + file.file_id;
+    expect(await (await request("",path)).text()).toBe(text);
+    vi.spyOn(f.store, "attachment").mockResolvedValue(Buffer.from(text).toString("base64"));
+    const response = await request("", "agents/chat/Work", {method:"POST",body:JSON.stringify({
+      conversationId:"new", text:"Read this", files:[{file_id:file.file_id}],
+    })});
+    expect(response.status).toBe(200);
+    const { conversationId } = await response.json();
+    expect(await (await request("",path)).text()).toBe(text);
+    expect(await (await request(conversationId,path)).text()).toBe(text);
+    expect((await request("",path)).status).toBe(404);
+    expect((await request("sess-older",path)).status).toBe(404);
+    f.bridge.dispose();
+  });
+
   it("keeps a failed upload recoverable and scopes committed retrieval to the open chat", async () => {
     const f = createTestFixture();
     await f.store.load();

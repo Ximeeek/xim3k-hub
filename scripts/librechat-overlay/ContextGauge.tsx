@@ -3,7 +3,7 @@ import { Popover, PopoverContent, PopoverPortal, PopoverTrigger } from '@librech
 import type { TConversation } from 'librechat-data-provider';
 import { contextWindow } from './agentMeterModel';
 
-type Reading = { used:number; capacity:number|null; at:number };
+type Reading = { source:string; effectiveModel?:string; model?:string; used:number; capacity:number|null; at:number };
 export default function ContextGauge({conversation}:{conversation:TConversation|null}) {
   const id = conversation?.conversationId;
   const [snapshot, set] = useState<{id:string; context:Reading|null}>();
@@ -17,21 +17,29 @@ export default function ContextGauge({conversation}:{conversation:TConversation|
   }, [id]);
   const reading = id && snapshot?.id === id ? snapshot.context : null;
   const data = reading && contextWindow(reading.used, reading.capacity);
-  const label = data ? data.percent + '% context used' : 'Context usage unavailable';
+  const count = reading?.used.toLocaleString();
+  const overflow = data && data.used > data.capacity;
+  const label = data ? data.percent + '% context used' + (overflow ? ' · Over capacity' : '') :
+    reading ? count + ' tokens · capacity not reported' : 'No context reading received for this conversation';
   return <Popover>
     <PopoverTrigger asChild>
       <button type="button" aria-label={label} title={label} className="text-text-secondary hover:bg-surface-hover rounded-md px-2 py-1 text-xs tabular-nums">
-        {data ? data.percent + '%' : 'Context —'}
+        {data ? (overflow ? '⚠ ' : '') + data.percent + '%' : reading ? count + ' tokens' : 'Context —'}
       </button>
     </PopoverTrigger>
     <PopoverPortal>
       <PopoverContent align="end" sideOffset={8} className="w-[min(19rem,calc(100vw-1rem))] space-y-2 p-3 text-sm">
         {data ? <>
           <strong>{data.used.toLocaleString()} / {data.capacity.toLocaleString()} tokens</strong>
-          <meter className="block w-full" aria-label="Context used" min={0} max={data.capacity} value={data.used}/>
+          <div role="meter" aria-label="Context used" aria-valuetext={label} aria-valuemin={0} aria-valuemax={data.capacity}
+            aria-valuenow={Math.min(data.used,data.capacity)} className="h-1.5 overflow-hidden rounded-full bg-surface-hover">
+            <div className={'h-full motion-safe:transition-all ' + (overflow ? 'bg-red-500' : 'bg-green-500')}
+              style={{width:Math.min(data.percent,100)+'%'}}/>
+          </div>
+          {overflow && <strong role="alert">Over capacity</strong>}
           <p>{data.remaining.toLocaleString()} tokens remaining</p>
         </> : <strong>{label}</strong>}
-        {reading && <p className="text-text-secondary text-xs">Latest Codex request · {new Date(reading.at).toLocaleString()}</p>}
+        {reading && <p className="text-text-secondary text-xs">Last observed · {reading.source} · {reading.effectiveModel || reading.model || "default model"} · {new Date(reading.at).toLocaleString()}</p>}
       </PopoverContent>
     </PopoverPortal>
   </Popover>;

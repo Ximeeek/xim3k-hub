@@ -10,6 +10,9 @@ import type { AgentStore } from "./agentStore";
 import { errorText } from "./model";
 
 export type Xim3kActions = {
+  localPaths?: string[];
+  pathsAccepted?: (paths: string[]) => void;
+  consumeDraftAccess?: (providerId: string) => boolean;
   sessionId: string;
   projectId: () => Promise<string>;
   takeVaultDrop?: (projectId: string, token: string) => string[];

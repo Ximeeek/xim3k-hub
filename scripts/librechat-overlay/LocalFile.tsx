@@ -2,6 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { TFile } from 'librechat-data-provider';
 
 export default function LocalFile({file, compact}: {file: Partial<TFile>; compact?: boolean}) {
+  return <FilePreview key={file.filepath} file={file} compact={compact}/>;
+}
+
+function FilePreview({file, compact}: {file: Partial<TFile>; compact?: boolean}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [url,setUrl] = useState('');
   const [text,setText] = useState<string>();
@@ -13,22 +17,30 @@ export default function LocalFile({file, compact}: {file: Partial<TFile>; compac
   const outside = useRef(false);
   useEffect(() => {
     if (!load || !file.filepath) return;
+    const controller = new AbortController();
+    setError('');
+    setUrl('');
+    setText(undefined);
     let active = true;
     let object = '';
     void (async () => {
       const path = new URL(file.filepath!, location.origin);
       if (path.origin !== location.origin || !path.pathname.startsWith('/api/files/download/')) throw Error();
-      const response = await fetch(path.href);
-      if (!response.ok) throw Error();
+      const response = await fetch(path.href, {signal: controller.signal});
+      if (!response.ok) {
+        if (active) setError(response.status === 404 ? 'Attachment not found in this chat.' : 'Could not load attachment (' + response.status + ').');
+        return;
+      }
       const blob = await response.blob();
       const value = blob.type.split(';')[0] === 'text/plain' ?
         new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await blob.arrayBuffer()) : undefined;
       if (!active) return;
       object = URL.createObjectURL(blob);
+      setError('');
       setUrl(object);
       setText(value);
-    })().catch(() => { if (active) setError('Attachment unavailable'); });
-    return () => {active = false; if (object) URL.revokeObjectURL(object);};
+    })().catch(error => { if (active) setError(error instanceof TypeError ? 'Could not read attachment or decode UTF-8.' : 'Attachment unavailable.'); });
+    return () => {active = false; controller.abort(); if (object) URL.revokeObjectURL(object);};
   }, [file.filepath,load,attempt]);
   if (!file.filepath) return <span>{file.filename} · Attachment unavailable</span>;
   return <div className="my-1">

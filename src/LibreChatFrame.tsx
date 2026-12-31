@@ -1,3 +1,4 @@
+import { HubCommands } from "./HubCommands";
 import { AccessSelector, AgentRequests } from "./AgentRequests";
 import { useAppUpdates } from "./AppUpdates";
 import { desktopLinks } from "./webLinks";
@@ -8,7 +9,8 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentStore } from "./agentStore";
-import type { LibreChatBridge } from "./librechatBridge";
+import { createPortal } from "react-dom";
+import { buildProviderEndpointMap, type LibreChatBridge } from "./librechatBridge";
 import { ProjectGraph } from "./ProjectGraph";
 import { chatSessionId, settingsProjectId } from "./librechatSettingsContext";
 import "./librechat-frame.css";
@@ -19,6 +21,14 @@ declare global {
     xim3kDrafts?: Awaited<ReturnType<typeof openDrafts>>;
     xim3kLibreChatRequest?: (request: Request) => Promise<Response>;
   }
+}
+
+function referenceKey(id: string) { return "localPaths:" + (id || "new"); }
+function references(id: string): string[] {
+  try {
+    const value = JSON.parse(window.xim3kDrafts?.get(referenceKey(id)) ?? "[]");
+    return Array.isArray(value) ? value.filter(path => typeof path === "string") : [];
+  } catch { return []; }
 }
 
 const isDraft = (key: string) => /^(textDraft_|filesDraft_)/.test(key);
@@ -42,7 +52,7 @@ async function openDrafts() {
     get: (key: string) => drafts.get(key) ?? null,
     keys: () => [...drafts.keys()],
     update(key: string, value: string | null) {
-      if ((!isDraft(key) && !key.startsWith("upload:")) || (drafts.get(key) ?? null) === value) return;
+      if ((!isDraft(key) && !key.startsWith("upload:") && !key.startsWith("localPaths:")) || (drafts.get(key) ?? null) === value) return;
       if (value === null) drafts.delete(key);
       else drafts.set(key, value);
       if (pending) return;
@@ -58,7 +68,7 @@ async function openDrafts() {
 
 export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
   visible: boolean;
-  target?: { id: string };
+  target?: { id: string; ticket?: string };
   store: AgentStore;
   bridge: LibreChatBridge | null;
   onBack: () => void;
@@ -144,11 +154,21 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       (!models[p.id] || models[p.id]?.loading || (models[p.id]?.models.length && usableProvider(p, models[p.id], providerStatus[p.id]))));
   });
   const [activeId, setActiveId] = useState("");
+  const [, refreshPaths] = useState(0);
+  const updatePaths = useCallback((id: string, paths: string[]) => {
+    window.xim3kDrafts?.update(referenceKey(id), paths.length ? JSON.stringify(paths) : null);
+    refreshPaths(n => n + 1);
+  }, []);
+  const paths = references(activeId);
   // Cached conversations can change the route without making a bridge request.
   useEffect(() => {
     const view = frame.current?.contentWindow;
     if (!ready || !view || !visible) return;
-    const sync = () => setActiveId(chatSessionId(view.location));
+    const sync = () => {
+      const id = chatSessionId(view.location);
+      if (id) bridge?.leaveDraft?.();
+      setActiveId(id);
+    };
     const navigation = (view as Window & { navigation?: EventTarget }).navigation;
     sync();
     navigation?.addEventListener("currententrychange", sync);
@@ -157,15 +177,36 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       navigation?.removeEventListener("currententrychange", sync);
       view.removeEventListener("popstate", sync);
     };
-  }, [ready, visible]);
+  }, [ready, visible, bridge]);
   const activeState = useSyncExternalStore(store.subscribe, () => store.getSnapshot().state);
   const chat = activeId ? findSession(activeState, activeId) : undefined;
-  const account = chat && activeState.providers.find(p=>p.id===chat.providerInstanceId);
+  const [slot, setSlot] = useState<{node: HTMLElement; endpoint: string}>();
+  const draftAccess = useRef("");
+  useEffect(() => {
+    const doc = frame.current?.contentDocument;
+    if (!ready || !doc?.body) return;
+    let last: HTMLElement | null = null;
+    let previous = "";
+    const sync = () => {
+      const node = doc.querySelector<HTMLElement>("[data-hub-permissions]");
+      const endpoint = node?.dataset.hubPermissions ?? "";
+      if (node === last && endpoint === previous) return;
+      last = node;
+      previous = endpoint;
+      draftAccess.current = "";
+      setSlot(node ? {node, endpoint} : undefined);
+    };
+    const observer = new MutationObserver(records => {
+      if (!last?.isConnected || records.some(record => record.type === "attributes")) sync();
+    });
+    observer.observe(doc.body, {subtree:true, childList:true, attributeFilter:["data-hub-permissions"]});
+    sync();
+    return () => observer.disconnect();
+  }, [ready, activeId]);
+  const account = slot && buildProviderEndpointMap(activeState.providers).endpointToProvider.get(slot.endpoint);
+  const switching = chat && chat.providerInstanceId !== account?.id;
   const context = useSyncExternalStore(store.subscribe, () => {
-    const { state, contexts } = store.getSnapshot();
-    const session = findSession(state, activeId);
-    const value = contexts?.[activeId];
-    return value && session && value.account === session.providerInstanceId && value.model === session.model ? value : null;
+    return findSession(store.getSnapshot().state, activeId)?.context ?? null;
   });
   useEffect(() => {
     const send = () => frame.current?.contentWindow?.postMessage({ type: "xim3k-context", id: activeId, context }, location.origin);
@@ -222,16 +263,26 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       const x = payload.position.x / window.devicePixelRatio;
       const y = payload.position.y / window.devicePixelRatio;
       const rect = iframe.getBoundingClientRect();
-      const zone = document.elementFromPoint(x, y) === iframe
+      const hit = document.elementFromPoint(x, y) === iframe
         ? iframe.contentDocument?.elementFromPoint(x - rect.left, y - rect.top)
-            ?.closest<HTMLElement>("[data-vault-drop]") ?? undefined
         : undefined;
+      const zone = hit?.closest<HTMLElement>("[data-vault-drop]") ?? undefined;
       if (payload.type !== "drop") {
         highlight(zone);
         return;
       }
       highlight();
       const projectId = zone?.dataset.vaultDrop;
+      if (!zone && hit?.closest("form")?.querySelector("[data-hub-permissions]") && payload.paths.length) {
+        const id = chatSessionId(iframe.contentWindow?.location);
+        const next = [...new Set([...references(id), ...payload.paths])];
+        if (next.length > 32 || next.some(path => !/^[a-z]:\\[^:\x00-\x1f]+$/i.test(path))) {
+          window.alert("Drop up to 32 files or folders from a local drive.");
+          return;
+        }
+        updatePaths(id, next);
+        return;
+      }
       if (!projectId || !payload.paths.length) return;
       const token = crypto.randomUUID();
       drop = { token, projectId, paths: payload.paths };
@@ -250,6 +301,16 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       setActiveId(chatSessionId(route));
       return bridge.request(incoming, {
         sessionId: chatSessionId(route),
+        localPaths: references(chatSessionId(route)),
+        pathsAccepted: used => {
+          const id = chatSessionId(route);
+          updatePaths(id, references(id).filter(path => !used.includes(path)));
+        },
+        consumeDraftAccess: id => {
+          const approved = draftAccess.current === id && !chatSessionId(frame.current?.contentWindow?.location);
+          draftAccess.current = "";
+          return approved;
+        },
         projectId: () => settingsProjectId(store, bridge, route),
         takeVaultDrop: (id, token) => {
           if (drop?.token !== token || drop.projectId !== id) return [];
@@ -315,9 +376,22 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
   }, [visible,ready]);
   return (
     <section className="librechat-frame" inert={!visible} style={visible ? undefined : { display: "none" }} aria-label="Agent workspace">
-      {ready && chat && account && account.kind!=="api" && !chat.parentSessionId &&
-        <AccessSelector key={chat.id+":"+account.id} sessionId={chat.id} providerId={account.id} kind={account.kind} running={chat.status==="running"}/>}
-      {ready && activeId && <AgentRequests key={activeId} sessionId={activeId}/>}
+      {ready && visible && slot && <HubCommands key={activeId+":"+slot.endpoint} node={slot.node} store={store} account={account?.id}/>}
+      {ready && slot && account && createPortal(
+        account.kind === "api" ? <span className="text-xs">Text only · no PC access</span> :
+        chat?.parentSessionId ? <span className="text-xs">Subagent · restricted</span> :
+        switching ? <span className="text-xs">Switching resets access to Ask</span> :
+        <AccessSelector key={activeId+":"+account.id} sessionId={activeId} providerId={account.id}
+          kind={account.kind} running={chat?.status==="running"}
+          onDraft={full => { draftAccess.current = full ? account.id : ""; }}/>, slot.node)}
+      {ready && paths.length > 0 && <div className="agent-access" aria-label="Local path references">
+        {paths.map(path => <button key={path} type="button" title={path}
+          aria-label={"Remove reference " + path} onClick={() => updatePaths(activeId,paths.filter(p=>p!==path))}>
+          ↗ {path.split(String.fromCharCode(92)).at(-1)} ×</button>)}
+        <span>{account?.kind === "api" ? "Remove local paths to use a text-only endpoint." :
+          "The agent may read these paths under its current permissions."}</span>
+      </div>}
+      {ready && activeId && <AgentRequests key={activeId} sessionId={activeId} target={target?.id === activeId ? target : undefined}/>}
       {ready && repair && <div className="agent-banner">
         <button type="button" onClick={async () => {
           const session = findSession(store.getSnapshot().state, activeId);

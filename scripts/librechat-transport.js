@@ -52,13 +52,16 @@
   }
   // Keep the source on the multipart request, including files renamed by the composer.
   const source = new WeakMap();
-  for (const type of ["paste", "drop"]) {
-    document.addEventListener(type, event => {
-      for (const file of (event.clipboardData ?? event.dataTransfer)?.files ?? []) {
-        source.set(file, type === "paste" ? "clipboard" : "drop");
-      }
-    }, true);
-  }
+  // Explorer paths arrive through Tauri only. Never let a shell drop also
+  // become a LibreChat upload or a browser navigation.
+  document.addEventListener("drop", event => {
+    if (!event.dataTransfer?.files.length && !event.dataTransfer?.types.includes("text/uri-list")) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+  document.addEventListener("paste", event => {
+    for (const file of event.clipboardData?.files ?? []) source.set(file, "clipboard");
+  }, true);
   const append = FormData.prototype.append;
   FormData.prototype.append = function (name, value, ...rest) {
     if (name === "file" && source.has(value)) this.set("provenance", source.get(value));

@@ -48,7 +48,7 @@ function RequestCard({
     }
   };
   return (
-    <section className="agent-request" aria-label="Agent request">
+    <section tabIndex={-1} id={"agent-request-" + ticket} className="agent-request" aria-label="Agent request">
       {detail.kind === "tool" ? (
         <>
           <strong>
@@ -140,7 +140,7 @@ function RequestCard({
   );
 }
 
-export function AgentRequests({ sessionId }: { sessionId: string }) {
+export function AgentRequests({ sessionId, target }: { sessionId: string; target?: {ticket?:string} }) {
   const [cards, setCards] = useState<Card[]>([]);
   useEffect(() => {
     if (!sessionId) return;
@@ -164,6 +164,13 @@ export function AgentRequests({ sessionId }: { sessionId: string }) {
       void subscription.then((dispose) => dispose());
     };
   }, [sessionId]);
+  const live = cards.some(card => card.ticket === target?.ticket);
+  useEffect(() => {
+    if (!live || !target?.ticket) return;
+    const card = document.getElementById("agent-request-" + target.ticket);
+    card?.scrollIntoView({block:"nearest"});
+    card?.focus({preventScroll:true});
+  }, [live, target]);
   return cards.length ? (
     <div className="agent-requests" aria-live="polite">
       {cards.map((card) => (
@@ -174,6 +181,7 @@ export function AgentRequests({ sessionId }: { sessionId: string }) {
 }
 
 export function AccessSelector({
+  onDraft,
   sessionId,
   providerId,
   kind,
@@ -183,12 +191,14 @@ export function AccessSelector({
   providerId: string;
   kind: string;
   running: boolean;
+  onDraft: (full: boolean) => void;
 }) {
   const [full, setFull] = useState<boolean>();
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
   useEffect(() => {
     let closed = false;
+    if (!sessionId) { setFull(false); return; }
     void invoke<boolean>("agent_access", { sessionId, providerId })
       .then((value) => {
         if (!closed) setFull(value);
@@ -209,6 +219,11 @@ export function AccessSelector({
       )
     )
       return;
+    if (!sessionId) {
+      onDraft(next);
+      setFull(next);
+      return;
+    }
     setPending(true);
     try {
       setFull(
@@ -226,10 +241,14 @@ export function AccessSelector({
     }
   }
   return (
-    <div className="agent-access">
-      <label>
-        <Shield size={15} aria-hidden="true" /> Permissions
+    <div className="flex items-center gap-1 text-xs">
+      <label className="flex items-center gap-1 rounded-lg px-1 hover:bg-surface-hover"
+        title={running ? "Stop the turn before changing access" : "Permissions for this chat"}>
+        <Shield size={15} aria-hidden="true" />
         <select
+          aria-label="Permissions"
+          aria-describedby="hub-access-scope"
+          className="w-44 rounded-md bg-surface-primary py-1 text-text-primary"
           value={full === undefined ? "loading" : full ? "full" : "ask"}
           disabled={pending || running || full === undefined}
           onChange={(e) => void change(e.target.value === "full")}
@@ -239,8 +258,9 @@ export function AccessSelector({
           <option value="full">Full access</option>
         </select>
       </label>
-      <span role="status">
-        {message ||
+      <span id="hub-access-scope" role="status" className={message || (!full && !["codex","claude"].includes(kind)) ? "text-xs" : "sr-only"}>
+        {message || (running && "Stop this turn before changing permissions") ||
+          (full && "Local files, commands and network allowed within your OS permissions") ||
           (full === false &&
             (kind === "codex"
               ? "Workspace writes allowed · command escalation requires approval"

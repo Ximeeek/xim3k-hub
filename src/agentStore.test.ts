@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { usedInstallations } from "./ProviderAlerts";
 import { AgentStore } from "./agentStore";
 import type { AgentEnvelope, AgentState, ProviderUsage } from "./agentModel";
 
@@ -30,6 +31,46 @@ function fixture(initial: string[] = []) {
 }
 
 describe("agent store", () => {
+  it("checks only used installed drivers and shares in-flight work across account views",async()=>{
+    const f=fixture(["a","b"]);
+    await f.store.load();
+    const snap=f.store.getSnapshot();
+    const state=structuredClone(snap.state);
+    state.providers.push({...provider,id:"second"},{...provider,kind:"api",id:"api"});
+    state.projects[0].sessions[1].providerInstanceId="second";
+    const providerKinds=["claude","api","codex"].map(kind=>({kind,label:kind,installed:true}));
+    expect(usedInstallations({...snap,state,providerKinds}).map(k=>k.kind)).toEqual(["claude"]);
+    const status={installed:"1.2.3",available:"1.2.4",outdated:true,canUpdate:true,instructions:true};
+    f.call.mockResolvedValueOnce(status as never);
+    const check=f.store.checkProviderUpdate("claude");
+    expect(f.store.checkProviderUpdate("claude")).toBe(check);
+    await check;
+    f.call.mockRejectedValueOnce(Error("offline"));
+    const job=f.store.updateProvider("claude");
+    expect(f.store.getSnapshot().updates?.claude.running).toBe(true);
+    expect(f.store.updateProvider("claude")).toBe(job);
+    await expect(job).rejects.toThrow("offline");
+    expect(f.store.getSnapshot().updates?.claude).toMatchObject({running:false,failure:"offline",status});
+  });
+  it("hydrates readings and isolates live events by conversation, identity and time", async () => {
+    const f = fixture(["a","b"]);
+    const state = tree(["a","b"]);
+    const reading = {version:1 as const, account:"c", model:null, effectiveModel:"real", thread:null,
+      generation:1, at:10, used:999, capacity:1000, source:"ACP"};
+    state.projects[0].sessions[0].context = reading;
+    f.call.mockResolvedValueOnce(state);
+    await f.store.load();
+    const sessions = () => f.store.getSnapshot().state.projects[0].sessions;
+    expect(sessions()[0].context).toEqual(reading);
+    for (const patch of [{account:"other"}, {thread:"old"}, {model:"different"}, {at:9}]) {
+      f.store.handleEvent({sessionId:"a",event:{kind:"context",reading:{...reading, used:0,...patch}}});
+    }
+    expect(sessions()[0].context?.used).toBe(999);
+    f.store.handleEvent({sessionId:"b",event:{kind:"context",reading:{...reading,used:0}}});
+    expect(sessions().map(s=>s.context?.used)).toEqual([999,0]);
+    f.store.handleEvent({sessionId:"a",event:{kind:"session",providerSessionId:"replacement"}});
+    expect(sessions()[0].context).toBeNull();
+  });
   it("finds the new session in the tree instead of relying on a return value", async () => {
     const f = fixture(["old"]); await f.store.load();
     expect(await f.store.createSession("p", "c", "t")).toBe("new");
@@ -62,7 +103,7 @@ describe("agent store", () => {
     expect(transcripts.a.messages[0].attachments).toEqual([{ name: "s.png", kind: "image", mime: "image/png", bytes: 1 }]);
     expect(state.projects[0].sessions[0]).toMatchObject({ model: "opus", effort: "high", mode: "plan", status: "running" });
     f.store.handleEvent({ sessionId: "a", event: { kind: "session", providerSessionId: "x", model: "sonnet" } });
-    expect(f.store.getSnapshot().state.projects[0].sessions[0].model).toBe("sonnet");
+    expect(f.store.getSnapshot().state.projects[0].sessions[0]).toMatchObject({model:"opus", effectiveModel:"sonnet"});
   });
   it("keeps a failed model load as inline state and retries it on the next request", async () => {
     const f = fixture(); f.fail.models = true;

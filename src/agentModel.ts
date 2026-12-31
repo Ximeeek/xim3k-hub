@@ -14,7 +14,21 @@ export const effortLabel = (effort: string): string =>
   EFFORT_LABELS[effort] ?? (effort ? `${effort[0].toUpperCase()}${effort.slice(1)}` : "");
 /** The backend may send epoch seconds, epoch milliseconds or an ISO string. */
 export type Stamp = number | string;
+export interface ContextReading {
+  version: 1;
+  account: string;
+  thread: string | null;
+  model: string | null;
+  effectiveModel: string | null;
+  generation: number;
+  used: number;
+  capacity: number | null;
+  at: number;
+  source: string;
+}
 export interface AgentSession {
+  context?: ContextReading | null;
+  effectiveModel?: string | null;
   titleSetByUser?: boolean | null;
   id: string;
   projectId: string;
@@ -159,7 +173,7 @@ export type AgentEvent =
   | { kind: "done"; durationMs: number; costUsd: number | null }
   | { kind: "error"; message: string; retryable?: boolean }
   | { kind: "retrying"; attempt: number; total: number }
-  | { kind: "context"; used: number; capacity: number | null; at: number }
+  | { kind: "context"; reading: ContextReading }
   | { kind: "tokens"; usage: Omit<UsageTotals, "runs"> }
   | { kind: "usage" }
   | { kind: "exited" };
@@ -433,12 +447,16 @@ export function sessionSettings(source: Partial<SessionSettings> | null | undefi
   return { model: typeof source.model === "string" && source.model && source.model !== "default" ? source.model : null,
     effort: effort || null, mode: source.mode === "plan" ? "plan" : "chat" };
 }
-export function setSessionSettings(state: AgentState, sessionId: string, patch: Partial<SessionSettings & Pick<AgentSession, "providerInstanceId">>): AgentState {
+export function setSessionSettings(state: AgentState, sessionId: string, patch: Partial<SessionSettings & Pick<AgentSession, "providerInstanceId" | "effectiveModel" | "providerSessionId" | "context">>): AgentState {
   const current = findSession(state, sessionId);
   if (!current) return state;
   const before = sessionSettings(current);
   const next = { ...before, ...patch };
-  if (next.model === before.model && next.effort === before.effort && next.mode === before.mode
+  if (next.model !== before.model || (patch.providerInstanceId && current.providerInstanceId !== patch.providerInstanceId)) {
+    next.context ??= null;
+    next.effectiveModel ??= null;
+  }
+  if (!("context" in next || "effectiveModel" in next || "providerSessionId" in next) && next.model === before.model && next.effort === before.effort && next.mode === before.mode
     && (patch.providerInstanceId === undefined || patch.providerInstanceId === current.providerInstanceId)) return state;
   return { ...state, projects: state.projects.map((p) => ({ ...p, sessions: p.sessions.map((s) => s.id === sessionId ? { ...s, ...next } : s) })) };
 }

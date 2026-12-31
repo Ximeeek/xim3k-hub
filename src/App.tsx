@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ProviderAlerts } from "./ProviderAlerts";
 import { NotificationSettings, useAgentNotifications } from "./AgentNotifications";
 import { findSession } from "./agentModel";
 import { createPortal } from "react-dom";
@@ -283,7 +284,7 @@ export default function App() {
   const appUpdates = useAppUpdates();
   const sidebar = useSidebarController("xim3k-hub:sidebar-expanded:v1", true);
   const [agentsOpened, setAgentsOpened] = useState(false);
-  const [targetChat, setTargetChat] = useState<{ id: string }>();
+  const [targetChat, setTargetChat] = useState<{ id: string; ticket?: string }>();
   const [dashboard, setDashboard] = useState<Dashboard>(PREVIEW);
   const [page, setPage] = useState<Page>("catalog");
   useLayoutEffect(() => {
@@ -474,9 +475,9 @@ export default function App() {
     sidebar.closeOnMobile();
   };
   const openAgent = () => navigate("agent");
-  const unreadNotice = useAgentNotifications(native,id=>{
+  const unreadNotice = useAgentNotifications(native,(id,ticket)=>{
     if (findSession(agent.getSnapshot().state,id)) {
-      setTargetChat({id});
+      setTargetChat({id,ticket});
       openAgent();
     }
   });
@@ -594,6 +595,7 @@ export default function App() {
 
   const updateChrome = <>
     <AppUpdateScheduler />
+    {native && <ProviderAlerts store={agent} />}
     <Titlebar />
     <AppUpdateBanner updates={appUpdates} busy={Object.keys(operations).length > 0} />
   </>;

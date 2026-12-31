@@ -21,6 +21,7 @@ export type AgentSnapshot = {
   loading: boolean;
   error: string;
   transcripts: Readonly<Record<string, Transcript>>;
+  updates?: Readonly<Record<string, {status?: ProviderUpdate; running: boolean; failure?: string; completed?: boolean}>>;
   providerStatus: Readonly<Record<string, ProviderStatus>>;
   /** By provider instance id. */
   models: Readonly<Record<string, ModelsState>>;
@@ -28,9 +29,8 @@ export type AgentSnapshot = {
   git: Readonly<Record<string, GitState>>;
   /** By provider instance id; filled by `refreshUsage` and the `agent-usage` event. */
   usage: Readonly<Record<string, ProviderUsage>>;
-  contexts?: Record<string, {used:number; capacity:number|null; at:number; account:string; model?:string|null}>;
 };
-export interface SendOptions { topic?: string; providerId?: string; model?: string | null; effort?: Effort | null; mode?: AgentMode; attachments?: AttachmentPayload[]; messageId?: string; turnSettings?: TurnConfiguration; retryMessageId?: string }
+export interface SendOptions { localPaths?: string[]; topic?: string; providerId?: string; model?: string | null; effort?: Effort | null; mode?: AgentMode; attachments?: AttachmentPayload[]; messageId?: string; turnSettings?: TurnConfiguration; retryMessageId?: string }
 
 /** App-owned so sessions keep updating their status dots while another page is open.
  * Checkpoint commands propagate errors to their dialog.
@@ -92,14 +92,25 @@ export class AgentStore {
     const { sessionId, event } = envelope;
     if (event.kind === "context") {
       const session = findSession(previousState, sessionId);
-      if (session) this.publish({ contexts: { ...this.snapshot.contexts, [sessionId]: {
-        ...event, account: session.providerInstanceId, model: session.model,
-      } } });
+      const value = event.reading;
+      if (session && value.version === 1 && session.providerInstanceId === value.account &&
+          (session.model ?? null) === value.model && (session.providerSessionId ?? null) === value.thread &&
+          (!session.context || session.context.at <= value.at)) {
+        this.publish({ state: setSessionSettings(previousState, sessionId, { context: value }) });
+      }
       return;
     }
     const status = event.kind === "status" ? event.status : event.kind === "done" ? "idle" : event.kind === "error" ? "error" : null;
     let state = status ? setSessionStatus(previousState, sessionId, status) : previousState;
-    if (event.kind === "session" && event.model) state = setSessionSettings(state, sessionId, { model: event.model });
+    if (event.kind === "session") {
+      const current = findSession(state, sessionId);
+      const changed = current?.providerSessionId !== event.providerSessionId;
+      const effectiveModel = event.model ?? (changed ? null : current?.effectiveModel);
+      state = setSessionSettings(state, sessionId, {
+        providerSessionId: event.providerSessionId, effectiveModel,
+        ...((changed || (current?.effectiveModel && current.effectiveModel !== effectiveModel)) && { context: null }),
+      });
+    }
     // A session that was never opened has no transcript; get_session supplies it later.
     const open = this.snapshot.transcripts[sessionId];
     const updated = open && applyAgentEvent(open, event);
@@ -123,7 +134,6 @@ export class AgentStore {
     try { return await this.transport.call<string | null>("agent_pick_folder"); }
     catch (failure) { this.fail(failure); return null; }
   };
-  /** The commands' return values are not relied on: the new id is whatever appeared in the tree. */
   createProject = async (path: string, name?: string) => {
     const before = this.snapshot.state.projects.map((p) => p.id);
     if (!await this.run("agent_create_project", { path, name })) return null;
@@ -136,11 +146,16 @@ export class AgentStore {
     if (ok) this.dropTranscripts(doomed);
     return ok;
   };
-  createSession = async (projectId: string, providerInstanceId: string, title?: string) => {
+  createSession = async (projectId: string, providerInstanceId: string, title?: string, fullAccess = false) => {
     const all = (s: AgentState) => s.projects.flatMap((p) => p.sessions.map((x) => x.id));
     const before = all(this.snapshot.state);
-    if (!await this.run("agent_create_session", { projectId, providerInstanceId, title })) return null;
-    return newIds(before, all(this.snapshot.state))[0] ?? null;
+    try {
+      const session = await this.transport.call<AgentSession | undefined>("agent_create_session", {
+        projectId, providerInstanceId, title, ...(fullAccess && {fullAccess}),
+      });
+      await this.load();
+      return session?.id ?? newIds(before, all(this.snapshot.state))[0] ?? null;
+    } catch (failure) { this.fail(failure); return null; }
   };
   renameSession = (id: string, title: string) => this.run("agent_rename_session", { id, title });
   deleteSession = async (id: string) => {
@@ -161,20 +176,33 @@ export class AgentStore {
     try {
       const { session, messages } = await this.transport.call<{ session: AgentSession; messages: AgentMessage[] }>("agent_get_session", { id: sessionId });
       if (before !== this.snapshot.transcripts[sessionId]) return;
-      this.publish({ state: setSessionSettings(setSessionStatus(this.snapshot.state, sessionId, session.status), sessionId, sessionSettings(session)),
+      this.publish({ state: setSessionSettings(setSessionStatus(this.snapshot.state, sessionId, session.status), sessionId, {
+          ...sessionSettings(session), providerInstanceId: session.providerInstanceId, providerSessionId: session.providerSessionId,
+          effectiveModel: session.effectiveModel, context: session.context,
+        }),
         transcripts: { ...this.snapshot.transcripts, [sessionId]: { messages, status: session.status, lastRun: null } } });
     } catch (failure) { this.fail(failure); }
   };
+  // Read through without replacing a transcript that may be streaming.
+  attachmentMessage = async (sessionId: string, id: string, messageId: string | null) => {
+    const matches = (m: AgentMessage) => m.role === "user" && (!messageId || m.id === messageId) &&
+      m.attachments?.some(a => a.id === id);
+    const cached = this.snapshot.transcripts[sessionId]?.messages.find(matches);
+    if (cached) return cached;
+    if (!findSession(this.snapshot.state, sessionId)) return;
+    const { messages } = await this.transport.call<{ messages: AgentMessage[] }>("agent_get_session", { id: sessionId });
+    return messages.find(matches);
+  };
   attachment = (sessionId: string, messageId: string, id: string) =>
     this.transport.call<string>("agent_attachment", { sessionId, messageId, id });
-  send = async (sessionId: string, prompt: string, { topic, providerId, model, effort, mode, attachments, messageId, turnSettings, retryMessageId }: SendOptions = {}) => {
+  send = async (sessionId: string, prompt: string, { topic, providerId, model, effort, mode, attachments, localPaths, messageId, turnSettings, retryMessageId }: SendOptions = {}) => {
     const names = attachments?.map((a) => ({ id: a.id, mime: a.mime, provenance: a.provenance, bytes: Math.floor(a.dataBase64.replace(/=+$/, "").length * 3 / 4), name: a.name, kind: attachmentKind(a.mime) }));
     const transcript = this.snapshot.transcripts[sessionId] ?? emptyTranscript();
-    // Optimistic: the backend persists the same values with the turn and a `session` event corrects the model.
+    // Keep the configured model separate from provider-reported aliases.
     const previous = findSession(this.snapshot.state, sessionId);
     const switching = !!providerId && providerId !== previous?.providerInstanceId;
     const settings = setSessionSettings(this.snapshot.state, sessionId, {
-      ...(switching && { providerInstanceId: providerId, model: null, effort: null }),
+      ...(switching && { providerInstanceId: providerId, providerSessionId: null, model: null, effort: null }),
       ...(model !== undefined && { model }),
       ...(effort !== undefined && { effort }),
       ...(mode && { mode }),
@@ -190,7 +218,7 @@ export class AgentStore {
       await this.transport.call("agent_send", {
         sessionId, prompt, topic, model: model === null ? "" : model, effort: effort ?? undefined,
         ...(effort === null && { clearEffort: true }),
-        mode, attachments, messageId, retryMessageId, ...(providerId && { providerId }),
+        mode, attachments, ...(localPaths?.length && {localPaths}), messageId, retryMessageId, ...(providerId && { providerId }),
       });
       return true;
     }
@@ -222,6 +250,7 @@ export class AgentStore {
     await this.transport.call("plugin:agent-checkpoints|revert", { sessionId, messageId });
     await Promise.all([this.open(sessionId), this.load()]);
   };
+  compact = (sessionId: string) => this.transport.call<void>("agent_compact", {sessionId});
   interrupt = async (sessionId: string) => {
     try { await this.transport.call("agent_interrupt", { sessionId }); }
     catch (failure) { this.fail(failure); }
@@ -234,8 +263,40 @@ export class AgentStore {
   openSignIn = (attemptId: string) => this.transport.call<void>("agent_open_sign_in", { attemptId });
   submitSignIn = (attemptId: string, code: string) => this.transport.call<void>("agent_submit_sign_in", { attemptId, code });
   accountEmail = (id: string) => this.transport.call<string | null>("agent_account_email", { id });
-  checkProviderUpdate = (kind: string) => this.transport.call<ProviderUpdate>("agent_provider_update_status", { kind });
-  updateProvider = (kind: string) => this.transport.call<ProviderUpdate>("agent_update_provider", { kind });
+  private checks = new Map<string, Promise<ProviderUpdate>>();
+  private jobs = new Map<string, Promise<ProviderUpdate>>();
+  checkProviderUpdate = (kind: string) => {
+    const active = this.jobs.get(kind) ?? this.checks.get(kind);
+    if (active) return active;
+    const pending = this.transport.call<ProviderUpdate>("agent_provider_update_status", { kind }).then(status => {
+      if (!this.jobs.has(kind) && !status.error) {
+        this.publish({ updates: {...this.snapshot.updates, [kind]: {status, running:false}} });
+      }
+      return status;
+    }).finally(() => this.checks.delete(kind));
+    this.checks.set(kind, pending);
+    return pending;
+  };
+  updateProvider = (kind: string) => {
+    const active = this.jobs.get(kind);
+    if (active) return active;
+    const status = this.snapshot.updates?.[kind]?.status;
+    const pending = this.transport.call<ProviderUpdate>("agent_update_provider", { kind }).then(result => {
+      const failure = result.error || (result.outdated || !result.installed ? "Update could not be verified." : undefined);
+      this.publish({updates:{...this.snapshot.updates,[kind]:{status:result,running:false,failure,completed:!failure}}});
+      if (!failure) for (const p of this.snapshot.state.providers.filter(p=>p.kind===kind)) {
+        void this.refreshProviderStatus(p);
+        if (this.snapshot.models[p.id]) void this.loadModels(p.id,true);
+      }
+      return failure ? {...result,error:failure} : result;
+    }, error => {
+      this.publish({updates:{...this.snapshot.updates,[kind]:{status,running:false,failure:errorText(error)}}});
+      throw error;
+    }).finally(()=>this.jobs.delete(kind));
+    this.jobs.set(kind,pending);
+    this.publish({updates:{...this.snapshot.updates,[kind]:{status,running:true}}});
+    return pending;
+  };
   openProviderInstructions = (kind: string) => this.transport.call<void>("agent_open_provider_instructions", { kind });
   renameProvider = (id: string, label: string) => this.run("agent_rename_provider", { id, label });
   apiSettings = (id: string) => this.transport.call("agent_api_settings", { id });

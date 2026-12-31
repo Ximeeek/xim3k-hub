@@ -27,7 +27,7 @@ export function shouldNotify(
 
 export function useAgentNotifications(
   native: boolean,
-  open: (id: string) => void,
+  open: (id: string, ticket?: string) => void,
 ) {
   const route = useRef(open);
   route.current = open;
@@ -64,15 +64,21 @@ export function useAgentNotifications(
           return;
         void invoke("agent_notify", {
           kind: payload.kind,
+          ticket: payload.kind === "approval" || payload.kind === "input" ? payload.id : undefined,
           sessionId: payload.sessionId,
         }).catch(() => {
           if (!closed) setUnread(payload.sessionId);
         });
       }),
-      listen<string>("agent-activated", ({ payload }) => {
+      listen<{sessionId:string;ticket:string|null}>("agent-activated", async ({ payload }) => {
+        const { sessionId, ticket } = payload;
+        if (ticket) {
+          const pending = await invoke<{ticket:string}[]>("agent_requests", {sessionId}).catch(() => []);
+          if (!pending.some(item => item.ticket === ticket)) return;
+        }
         if (!closed) {
           setUnread("");
-          route.current(payload);
+          route.current(sessionId, ticket ?? undefined);
         }
       }),
     ];
@@ -131,6 +137,19 @@ export function NotificationSettings() {
       {(Object.keys(labels) as Key[]).map((name) => (
         <Preference key={name} name={name} />
       ))}
+      <label className="setting-row">Windows provider update alerts
+        <input type="checkbox" defaultChecked={localStorage.getItem("provider-toasts") === "on"}
+          onChange={e=>localStorage.setItem("provider-toasts",e.target.checked ? "on" : "off")}/>
+      </label>
+      <label className="setting-row">Check used providers
+        <select defaultValue={localStorage.getItem("provider-interval") ?? "30"} onChange={e=>{
+          localStorage.setItem("provider-interval",e.target.value);
+          window.dispatchEvent(new Event("provider-schedule"));
+        }}>
+          <option value="15">Every 15 minutes</option><option value="30">Every 30 minutes</option>
+          <option value="60">Hourly</option><option value="0">Off</option>
+        </select>
+      </label>
       <button
         className="btn"
         onClick={() =>
