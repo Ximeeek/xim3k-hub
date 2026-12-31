@@ -901,7 +901,7 @@ describe("librechatBridge", () => {
       "agent_send",
       expect.objectContaining({
         sessionId: "sess-older",
-        attachments: [{ name: "notes.txt", mime: "text/plain", dataBase64: "AQIDBA==" }],
+        attachments: [{ id: fileId, provenance: "file", name: "notes.txt", mime: "text/plain", dataBase64: "AQIDBA==" }],
       }),
     );
 

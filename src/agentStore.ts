@@ -155,8 +155,10 @@ export class AgentStore {
         transcripts: { ...this.snapshot.transcripts, [sessionId]: { messages, status: session.status, lastRun: null } } });
     } catch (failure) { this.fail(failure); }
   };
+  attachment = (sessionId: string, messageId: string, id: string) =>
+    this.transport.call<string>("agent_attachment", { sessionId, messageId, id });
   send = async (sessionId: string, prompt: string, { topic, providerId, model, effort, mode, attachments, messageId, turnSettings, retryMessageId }: SendOptions = {}) => {
-    const names = attachments?.map((a) => ({ name: a.name, kind: attachmentKind(a.mime) }));
+    const names = attachments?.map((a) => ({ id: a.id, mime: a.mime, provenance: a.provenance, bytes: Math.floor(a.dataBase64.replace(/=+$/, "").length * 3 / 4), name: a.name, kind: attachmentKind(a.mime) }));
     const transcript = this.snapshot.transcripts[sessionId] ?? emptyTranscript();
     // Optimistic: the backend persists the same values with the turn and a `session` event corrects the model.
     const previous = findSession(this.snapshot.state, sessionId);
@@ -180,11 +182,13 @@ export class AgentStore {
         ...(effort === null && { clearEffort: true }),
         mode, attachments, messageId, retryMessageId, ...(providerId && { providerId }),
       });
+      return true;
     }
     catch (failure) {
       const state = switching && previous ? setSessionSettings(this.snapshot.state, sessionId,
         { ...sessionSettings(previous), providerInstanceId: previous.providerInstanceId }) : this.snapshot.state;
       this.handleEvent({ sessionId, event: { kind: "error", message: errorText(failure) } }, state);
+      return false;
     }
   };
   projectSettings = (projectId: string) => this.transport.call<ProjectSettings>("agent_project_settings", { projectId });

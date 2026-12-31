@@ -175,6 +175,8 @@ fn provider_rules() {
 
 fn att(name: &str, mime: &str, bytes: &[u8]) -> AttachmentIn {
     AttachmentIn {
+        id: None,
+        provenance: None,
         name: name.into(),
         mime: mime.into(),
         data_base64: STANDARD.encode(bytes),
@@ -208,6 +210,8 @@ fn attachment_limits() {
     let three = (0..4).map(|_| one(MAX_ATTACHMENT_BYTES)).collect();
     assert!(prepare(three).err().unwrap().contains("total"));
     let bad = AttachmentIn {
+        id: None,
+        provenance: None,
         name: "x".into(),
         mime: "image/png".into(),
         data_base64: "***".into(),

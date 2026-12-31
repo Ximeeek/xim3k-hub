@@ -417,6 +417,7 @@ pub fn run() {
             agent::shell::cancel_shell,
             probe_mcp,
             agent::agent_state,
+            agent::agent_attachment,
             agent::storage::agent_drafts,
             agent::storage::agent_save_drafts,
             agent::agent_pick_folder,

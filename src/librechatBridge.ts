@@ -83,6 +83,8 @@ const LOCAL_USER = {
 };
 
 type StagedFile = {
+  owner: string;
+  provenance: string;
   fileId: string;
   name: string;
   mime: string;
@@ -365,6 +367,28 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
   const projectToHex = new Map<string, string>();
   const hexToProject = new Map<string, string>();
   const stagedFiles = new Map<string, StagedFile>();
+  let restored = false;
+  const drafts = () => typeof window === "undefined" ? undefined : window.xim3kDrafts;
+  function restoreUploads() {
+    const saved = drafts();
+    if (restored || !saved) return;
+    restored = true;
+    for (const key of saved.keys().filter(key => key.startsWith("upload:"))) {
+      const file: StagedFile = JSON.parse(saved.get(key)!);
+      if (file.owner && !findSession(store.getSnapshot().state, file.owner)) saved.update(key, null);
+      else stagedFiles.set(file.fileId, file);
+    }
+  }
+  function forgetUpload(id: string) {
+    drafts()?.update("upload:" + id, null);
+    return stagedFiles.delete(id);
+  }
+  function fileInfo(file: StagedFile) {
+    return { _id: file.fileId, file_id: file.fileId, user: LOCAL_USER_ID, filename: file.name,
+      filepath: "/api/files/download/" + LOCAL_USER_ID + "/" + file.fileId,
+      type: file.mime, bytes: file.bytes, source: "local", embedded: false,
+      context: "message_attachment", createdAt: file.createdAt, updatedAt: file.createdAt };
+  }
   const streamsById = new Map<string, ActiveStream>();
   const latestStreamByConvo = new Map<string, ActiveStream>();
   const historyRefreshes = new Map<string, Xim3kActions["modelsReady"]>();
@@ -614,10 +638,11 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           content: [{ type: "text", text: m.text }],
           ...(m.attachments?.length && {
             files: m.attachments.map((att, idx) => ({
-              file_id: `${m.id}:att:${idx}`,
-              filename: att.name,
-              type: att.kind === "image" ? "image/png" : "application/octet-stream",
-              filepath: "",
+              file_id: att.id || m.id + ":att:" + idx,
+              filename: att.name, bytes: att.bytes, source: "local", provenance: att.provenance,
+              type: att.mime || "application/octet-stream",
+              filepath: att.id ? "/api/files/download/" + LOCAL_USER_ID + "/" + att.id +
+                "?session=" + encodeURIComponent(sessionId) + "&message=" + encodeURIComponent(m.id) : "",
             })),
           }),
           createdAt: ts,
@@ -1190,8 +1215,9 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       if (typeof id !== "string" || !id) return apiError("Incomplete upload. Remove and reattach the file.", 400);
       const staged = stagedFiles.get(id);
       if (!staged) return apiError(`Uploaded attachment "${id}" was not found or expired.`, 400);
+      if (consumedIds.includes(id) || (staged.owner && staged.owner !== body.conversationId)) return apiError("Attachment belongs to another draft.", 400);
       checkInput.push({ name: staged.name, size: staged.bytes });
-      attachments.push({ name: staged.name, mime: staged.mime, dataBase64: staged.dataBase64 });
+      attachments.push({ id, provenance: staged.provenance, name: staged.name, mime: staged.mime, dataBase64: staged.dataBase64 });
       consumedIds.push(id);
     }
 
@@ -1245,7 +1271,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       const requestedProject = typeof body.chatProjectId === "string" ? body.chatProjectId : "";
       const project = resolveProject(requestedProject);
       if (requestedProject && !project) return apiError("Project not found.", 404);
-      const createdId = await store.createSession(project?.id ?? STANDALONE_PROJECT_ID, provider.id, titleFromPrompt(rawText || attachments[0]?.name || ""));
+      const createdId = await store.createSession(project?.id ?? STANDALONE_PROJECT_ID, provider.id, titleFromPrompt(rawText.trim() || (attachments[0]?.provenance === "paste" ? new TextDecoder().decode(base64ToBytes(attachments[0].dataBase64)) : attachments[0]?.name) || ""));
       if (!createdId) {
         return apiError(store.getSnapshot().error || "Failed to create chat session.", 400);
       }
@@ -1398,9 +1424,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       syncStreamProgress(stream);
     });
 
-    for (const id of consumedIds) stagedFiles.delete(id);
-
-    void store.send(session.id, rawText, {
+    const accepted = await store.send(session.id, rawText, {
       messageId: userMessageId, turnSettings,
       ...(session.titleSetByUser === false && session.title === "New chat" && { topic: titleFromPrompt(rawText) }),
       ...(retryingUser && { retryMessageId: retryingUser.id }),
@@ -1410,6 +1434,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       ...(modeToSend && { mode: modeToSend }),
       ...(attachments.length > 0 && { attachments }),
     });
+    if (accepted) for (const id of consumedIds) forgetUpload(id);
 
     return json({
       streamId,
@@ -1487,7 +1512,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     });
   };
 
-  const handleUpload = async (request: Request) => {
+  const handleUpload = async (request: Request, owner = "") => {
     let form: FormData;
     try {
       form = await request.formData();
@@ -1522,6 +1547,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       return apiError("Too many pending uploads. Remove unused attachments from drafts and try again.", 400);
     }
     stagedFiles.set(fileId, {
+      owner, provenance: String(form.get("provenance") || "file"),
       fileId,
       name: fileName,
       mime,
@@ -1530,24 +1556,11 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       createdAt: nowIso,
     });
 
-    return json({
-      _id: fileId,
-      file_id: fileId,
-      temp_file_id: form.get("file_id") || fileId,
-      user: LOCAL_USER_ID,
-      filename: fileName,
-      originalName: fileName,
-      filepath: `/api/files/download/${LOCAL_USER_ID}/${fileId}`,
-      object: "file",
-      type: mime,
-      bytes: bytes.byteLength,
-      embedded: false,
-      usage: 0,
-      source: "local",
-      context: "message_attachment",
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    });
+    const file = stagedFiles.get(fileId)!;
+    drafts()?.update("upload:" + fileId, JSON.stringify(file));
+    await drafts()?.flush();
+    return json({ ...fileInfo(file), originalName: fileName, object: "file", usage: 0,
+      temp_file_id: form.get("file_id") || fileId });
   };
 
   const isUnsupportedFeaturePath = (path: string): string | null => {
@@ -1621,6 +1634,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       const parsed = normalizeApiPath(request.url);
       if (!parsed) return apiError("Not found.", 404);
       const { path, url } = parsed;
+      restoreUploads();
       if (path === "/api/xim3k/retry-status" && method === "GET") {
         const stream = latestStreamByConvo.get(actions?.sessionId ?? "");
         return json(stream?.retryStatus ?? null);
@@ -2156,7 +2170,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
 
       // ---- Files (upload, download staged, delete) ----
       if (path === "/api/files" || path === "/api/files/images") {
-        if (method === "POST") return handleUpload(request);
+        if (method === "GET") return json([...stagedFiles.values()].map(fileInfo));
+        if (method === "POST") return handleUpload(request, actions?.sessionId);
         if (method === "DELETE" && path === "/api/files") {
           const body = await readJsonBody(request);
           const list = Array.isArray(body?.files) ? body.files : [];
@@ -2166,7 +2181,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
               item && typeof item === "object"
                 ? ((item as { file_id?: unknown }).file_id as string | undefined)
                 : undefined;
-            if (id && stagedFiles.delete(id)) deletedFileIds.push(id);
+            if (id && forgetUpload(id)) deletedFileIds.push(id);
           }
           return json({ message: "Files deleted", deletedFileIds });
         }
@@ -2177,14 +2192,25 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       if (fileDownloadMatch) {
         if (method !== "GET") return apiError("Method not allowed.", 405);
         const fileId = decodeURIComponent(fileDownloadMatch[2]);
+        if (fileDownloadMatch[1] !== LOCAL_USER_ID) return apiError("File not found.", 404);
         const staged = stagedFiles.get(fileId);
-        if (!staged) return apiError("File not found.", 404);
-        const rawBytes = base64ToBytes(staged.dataBase64);
+        const sid = actions?.sessionId;
+        if (staged?.owner && staged.owner !== sid) return apiError("File not found.", 404);
+        const message = sid && (!url.searchParams.has("session") || url.searchParams.get("session") === sid)
+          ? store.getSnapshot().transcripts[sid]?.messages.find(m =>
+            (!url.searchParams.has("message") || m.id === url.searchParams.get("message")) &&
+            m.attachments?.some(a => a.id === fileId)) : undefined;
+        const ref = message?.attachments?.find(a => a.id === fileId);
+        const data = staged?.dataBase64 ?? (sid && message && ref
+          ? await store.attachment(sid, message.id, fileId).catch(() => undefined) : undefined);
+        if (data == null) return apiError("File not found.", 404);
+        const mime = staged?.mime ?? ref?.mime ?? "";
+        const rawBytes = base64ToBytes(data);
         const copy = new Uint8Array(rawBytes.byteLength);
         copy.set(rawBytes);
         return new Response(copy.buffer, {
           status: 200,
-          headers: { "Content-Type": staged.mime },
+          headers: { "X-Content-Type-Options": "nosniff", "Content-Type": /^(image\/(png|jpeg|gif|webp)|text\/plain)$/.test(mime) ? mime : "application/octet-stream" },
         });
       }
 

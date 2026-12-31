@@ -255,7 +255,10 @@ impl Agent {
             let Some(session) = s.data.sessions.iter_mut().find(|x| x.id == sid) else {
                 return Err("Unknown session.".into());
             };
-            if session.title_set_by_user == Some(false) && session.title == DEFAULT_TITLE && !prompt.trim().is_empty() {
+            if session.title_set_by_user == Some(false)
+                && session.title == DEFAULT_TITLE
+                && !prompt.trim().is_empty()
+            {
                 session.title = cap(opts.topic.as_deref().unwrap_or(prompt.trim()), 60);
             }
             if let Some(config) = retained_settings {
@@ -298,7 +301,16 @@ impl Agent {
                     message.attachments = Some(
                         attachments
                             .iter()
-                            .map(|a| AttachmentRef {
+                            .zip(&saved)
+                            .map(|(a, path)| AttachmentRef {
+                                id: Some(a.id.clone()),
+                                storage_key: path
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .map(str::to_owned),
+                                mime: a.mime.clone(),
+                                bytes: a.bytes.len(),
+                                provenance: a.provenance.clone(),
                                 name: a.name.clone(),
                                 kind: if a.image { "image" } else { "file" }.into(),
                             })

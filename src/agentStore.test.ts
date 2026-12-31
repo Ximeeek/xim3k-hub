@@ -59,7 +59,7 @@ describe("agent store", () => {
     await f.store.send("a", "hi", { model: "opus", effort: "high", mode: "plan", attachments: [{ name: "s.png", mime: "image/png", dataBase64: "AA==" }] });
     expect(f.call).toHaveBeenCalledWith("agent_send", expect.objectContaining({ sessionId: "a", model: "opus", effort: "high", mode: "plan", attachments: [expect.objectContaining({ name: "s.png" })] }));
     const { transcripts, state } = f.store.getSnapshot();
-    expect(transcripts.a.messages[0].attachments).toEqual([{ name: "s.png", kind: "image" }]);
+    expect(transcripts.a.messages[0].attachments).toEqual([{ name: "s.png", kind: "image", mime: "image/png", bytes: 1 }]);
     expect(state.projects[0].sessions[0]).toMatchObject({ model: "opus", effort: "high", mode: "plan", status: "running" });
     f.store.handleEvent({ sessionId: "a", event: { kind: "session", providerSessionId: "x", model: "sonnet" } });
     expect(f.store.getSnapshot().state.projects[0].sessions[0].model).toBe("sonnet");

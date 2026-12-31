@@ -35,10 +35,11 @@ async function openDrafts() {
   let pending = false;
   return {
     isDraft,
+    flush: () => draftWrites,
     get: (key: string) => drafts.get(key) ?? null,
     keys: () => [...drafts.keys()],
     update(key: string, value: string | null) {
-      if (!isDraft(key) || (drafts.get(key) ?? null) === value) return;
+      if ((!isDraft(key) && !key.startsWith("upload:")) || (drafts.get(key) ?? null) === value) return;
       if (value === null) drafts.delete(key);
       else drafts.set(key, value);
       if (pending) return;

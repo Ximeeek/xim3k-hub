@@ -142,7 +142,7 @@ export interface AgentMessage {
   tool?: AgentTool;
   createdAt: Stamp;
   /** Names only; the bytes are never kept after sending. */
-  attachments?: { name: string; kind: string }[];
+  attachments?: { id?: string; mime?: string; bytes?: number; provenance?: string; name: string; kind: string }[];
   turnSettings?: TurnConfiguration;
   retryable?: boolean;
   /** An inline error row produced by an `error` event. */
@@ -482,7 +482,7 @@ export const reconcileEffort = (effort: Effort | null, choice: ModelChoice) => e
 
 // ---- attachments ----
 export const ATTACH_LIMITS = { files: 8, fileBytes: 8 * 1024 * 1024, totalBytes: 24 * 1024 * 1024 } as const;
-export interface AttachmentPayload { name: string; mime: string; dataBase64: string }
+export interface AttachmentPayload { id?: string; provenance?: string; name: string; mime: string; dataBase64: string }
 export interface PendingAttachment { id: string; name: string; mime: string; size: number; dataUrl: string }
 export const attachmentKind = (mime: string) => mime.startsWith("image/") ? "image" : "file";
 export const toPayload = (a: PendingAttachment): AttachmentPayload => ({ name: a.name, mime: a.mime, dataBase64: a.dataUrl.slice(a.dataUrl.indexOf(",") + 1) });

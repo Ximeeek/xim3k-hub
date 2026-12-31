@@ -63,6 +63,7 @@ export async function applyOverlay(source) {
     ["import CodeOutput from '~/components/Messages/Content/CodeOutput';", ""],
   ], client);
   await patch("hooks/Files/useFileHandling.ts", [
+    ["    callbacks.body = formData;", "    if (pastedText != null) formData.set('provenance', 'paste');\n    callbacks.body = formData;"],
     ["      setError('com_error_files_process');\n    };",
       "      setError('Could not decode ' + extendedFile.file?.name + '. Re-export it as PNG, JPEG, GIF or WebP and try again.');\n    };"],
     ["          setError('com_error_files_process');",
@@ -91,6 +92,7 @@ export async function applyOverlay(source) {
             message.model === previousModel ? { ...message, model } : message));
         }
       }
+      void queryClient.invalidateQueries([QueryKeys.startupConfig]);
       void queryClient.invalidateQueries([QueryKeys.models]);
       void queryClient.invalidateQueries([QueryKeys.endpoints]);
     };
@@ -377,8 +379,11 @@ export async function applyOverlay(source) {
   // The usage meter renders next to the assistant's name; the chat package reaches the client
   // component through this global, which UsageMeter.tsx sets when it loads.
   await patch("MessageRow.tsx", [
+    ["  const isUserSide = isCreatedByUser && !isSystem;", `  const ProviderMark = (globalThis as any).__xim3kMark;
+  const providerKind = (message as any)?.xim3kProvider;
+  const isUserSide = isCreatedByUser && !isSystem;`],
     ["              icon,\n              label,\n              hoverLabel,",
-     "              icon,\n              label: isCreatedByUser ? label : message?.sender || label,\n              hoverLabel: isCreatedByUser ? hoverLabel : message?.model || hoverLabel,"],
+     "              icon: providerKind && ProviderMark ? <ProviderMark kind={providerKind}/> : icon,\n              label: isCreatedByUser ? label : message?.sender || label,\n              hoverLabel: isCreatedByUser ? hoverLabel : message?.model || hoverLabel,"],
     ["  const isUserSide = isCreatedByUser && !isSystem;", `  const isUserSide = isCreatedByUser && !isSystem;
   const settingsChanges = isUserSide
     ? (message as (typeof message & { xim3kChanges?: string[] }))?.xim3kChanges
@@ -398,6 +403,13 @@ export async function applyOverlay(source) {
     ["              align: isCreatedByUser ? 'end' : 'start',\n", "              align: isCreatedByUser ? 'end' : 'start',\n              meterMessageId: isCreatedByUser ? undefined : message?.messageId,\n"],
   ], join(source, "packages", "chat", "src", "components", "messages"));
   const messages = join(source, "packages", "chat", "src", "components", "messages");
+  await cp(join(overlay, "LocalFile.tsx"), join(messages, "LocalFile.tsx"));
+  await patch("Files.tsx", [
+    ["import { Fragment,", "import LocalFile from './LocalFile';\nimport { Fragment,"],
+    ["    return (\n      <>", `    if (files?.length) return <>{files.map(file => <LocalFile key={file.file_id} file={file} />)}</>;
+    return (
+      <>`],
+  ], messages);
   await patch("HeaderLabel.tsx", [
     ["  if (!hoverLabel || hoverLabel === label) {", `  if (label) return <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
       <span title={label} style={{overflowWrap:'anywhere'}}>{label}</span>

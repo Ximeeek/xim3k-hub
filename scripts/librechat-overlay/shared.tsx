@@ -21,6 +21,8 @@ export function Mark({ kind, size = 20 }: { kind?: string; size?: number }) {
   return <ProviderIcon provider={resolveProviderId(provider)} size={size} className="shrink-0" />;
 }
 
+Object.assign(globalThis, { __xim3kMark: Mark });
+
 export const Action = forwardRef<HTMLButtonElement, ComponentProps<'button'> & {
   label: string; icon: LucideIcon;
 }>(function Action({ label, icon: Icon, className = '', ...props }, ref) {

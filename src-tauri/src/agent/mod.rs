@@ -10,8 +10,8 @@ pub mod mcp;
 pub(crate) mod orchestrator;
 pub(crate) mod pricing;
 pub mod process;
-pub mod shell;
 mod providers;
+pub mod shell;
 pub mod sign_in;
 pub(crate) mod skill_suggest;
 pub(crate) mod storage;
@@ -71,19 +71,29 @@ impl Provider {
     fn display_label(&self, providers: &[Provider]) -> String {
         let base = |p: &Provider| {
             let name = p.label.trim();
-            p.email.as_deref().and_then(sign_in::masked_label)
+            p.email
+                .as_deref()
+                .and_then(sign_in::masked_label)
                 .or_else(|| sign_in::masked_label(name))
                 .unwrap_or_else(|| {
-                    if name.is_empty() || name == "Account" || name.contains(['@','/','\\',':']) ||
-                       name.chars().any(char::is_control) || (!name.contains(' ') && name.len()>24) {
+                    if name.is_empty()
+                        || name == "Account"
+                        || name.contains(['@', '/', '\\', ':'])
+                        || name.chars().any(char::is_control)
+                        || (!name.contains(' ') && name.len() > 24)
+                    {
                         "Account".to_owned()
-                    } else { name.to_owned() }
+                    } else {
+                        name.to_owned()
+                    }
                 })
         };
         let name = base(self);
-        if name == "Account" || providers.iter().any(|p| p.id != self.id && base(p)==name) {
-            format!("{} · {}",name, self.id.chars().take(6).collect::<String>())
-        } else {name}
+        if name == "Account" || providers.iter().any(|p| p.id != self.id && base(p) == name) {
+            format!("{} · {}", name, self.id.chars().take(6).collect::<String>())
+        } else {
+            name
+        }
     }
 
     fn default_for(kind: &str, label: &str) -> Self {
@@ -200,12 +210,24 @@ pub struct ToolCall {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct AttachmentRef {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    mime: String,
+    #[serde(default)]
+    bytes: usize,
+    #[serde(default)]
+    provenance: String,
+    #[serde(default)]
+    storage_key: Option<String>,
     name: String,
     kind: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentIn {
+    id: Option<String>,
+    provenance: Option<String>,
     name: String,
     mime: String,
     data_base64: String,
@@ -411,6 +433,8 @@ fn safe_name(raw: &str) -> String {
     }
 }
 struct Prepared {
+    id: String,
+    provenance: String,
     name: String,
     mime: String,
     image: bool,
@@ -462,6 +486,19 @@ fn prepare(items: Vec<AttachmentIn>) -> Result<Vec<Prepared>, String> {
                 "image/png" | "image/jpeg" | "image/gif" | "image/webp"
             );
             Ok(Prepared {
+                id: item
+                    .id
+                    .as_deref()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    .unwrap_or_else(Uuid::new_v4)
+                    .to_string(),
+                provenance: match item.provenance.as_deref() {
+                    Some("paste") if mime == "text/plain" => "paste",
+                    Some("clipboard") => "clipboard",
+                    Some("drop") => "drop",
+                    _ => "file",
+                }
+                .into(),
                 name,
                 mime,
                 image,
@@ -1196,6 +1233,44 @@ impl Agent {
         self.emit_state();
         self.flush()
     }
+    fn attachment(&self, sid: &str, mid: &str, id: &str) -> Result<String, String> {
+        let missing = "Attachment unavailable.";
+        let (path, size) = self.with(|s| {
+            s.session(sid)?;
+            let dir = s.attachments_dir(sid);
+            let file = s
+                .transcript(sid)
+                .iter()
+                .find(|m| m.id == mid)
+                .and_then(|m| m.attachments.as_ref())
+                .and_then(|items| items.iter().find(|a| a.id.as_deref() == Some(id)))
+                .ok_or(missing)?;
+            let key = file
+                .storage_key
+                .as_deref()
+                .filter(|key| {
+                    key.get(..36)
+                        .is_some_and(|prefix| Uuid::parse_str(prefix).is_ok())
+                        && key
+                            .get(36..)
+                            .is_some_and(|tail| tail == format!("-{}", safe_name(&file.name)))
+                })
+                .ok_or(missing)?;
+            if file.bytes > MAX_ATTACHMENT_BYTES {
+                return Err(missing.to_string());
+            }
+            Ok::<_, String>((dir.join(key), file.bytes))
+        })?;
+        let meta = fs::symlink_metadata(&path).map_err(|_| missing)?;
+        if !meta.is_file() || meta.len() > (MAX_ATTACHMENT_BYTES + 65536) as u64 {
+            return Err(missing.into());
+        }
+        let data = storage::read(&path).map_err(|_| missing)?;
+        if data.len() != size {
+            return Err(missing.into());
+        }
+        Ok(STANDARD.encode(data))
+    }
     pub fn get_session(&self, id: &str) -> Result<SessionView, String> {
         self.with(|s| {
             let session = s.session(id)?.clone();
@@ -1386,6 +1461,16 @@ pub async fn agent_get_session(
 ) -> Result<SessionView, String> {
     let agent = agent.inner().clone();
     run(move || agent.get_session(&id)).await
+}
+#[tauri::command(rename_all = "camelCase")]
+pub async fn agent_attachment(
+    session_id: String,
+    message_id: String,
+    id: String,
+    agent: tauri::State<'_, Agent>,
+) -> Result<String, String> {
+    let agent = agent.inner().clone();
+    run(move || agent.attachment(&session_id, &message_id, &id)).await
 }
 #[tauri::command(rename_all = "camelCase")]
 #[allow(clippy::too_many_arguments)] // Preserve the Tauri command arguments.
