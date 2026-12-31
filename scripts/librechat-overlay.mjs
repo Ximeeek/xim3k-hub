@@ -281,18 +281,6 @@ export async function applyOverlay(source) {
     ["const [open, setOpenState] = useState(false);", "const [internalOpen, setOpenState] = useState(false);\n  const open = controlledOpen ?? internalOpen;"],
   ]);
   await patch("Settings/Dialog.tsx", [
-    ["import * as Tabs from", "import { flushSync } from 'react-dom';\nimport * as Tabs from"],
-    ["  const selectTab = (tab: SettingsTab) => {\n    setActiveTab(tab);", `  const switchPane = (tab: SettingsTab) => {
-    if (tab === effectiveTab || !document.startViewTransition || document.documentElement.dataset.motion !== 'full') {
-      setActiveTab(tab);
-      return;
-    }
-    const change = document.startViewTransition(() => flushSync(() => setActiveTab(tab)));
-    void change.ready.catch(() => {});
-  };
-  const selectTab = (tab: SettingsTab) => {
-    switchPane(tab);`],
-    ["onValueChange={(v) => setActiveTab(v as SettingsTab)}", "onValueChange={(v) => switchPane(v as SettingsTab)}"],
     ["'flex-1 overflow-y-auto'", "'min-h-0 flex-1 overflow-y-auto overscroll-contain'"],
     ["className=\"border-border-inset flex items-center", "className=\"border-border-inset flex shrink-0 items-center"],
     ["transition-opacity duration-200", "transition-opacity duration-150"],

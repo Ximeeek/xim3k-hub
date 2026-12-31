@@ -155,6 +155,19 @@ try {
       const sample = await f.evaluate(() => {
         const el = document.querySelector(".xim-settings-tab,.xim-section-menu:popover-open");
         return {
+          ...(() => {
+            const modal = el?.closest('[role=dialog]');
+            if (!modal) return {};
+            const rect = modal.getBoundingClientRect();
+            const hits = [0.35, 0.65, 0.9].map(y =>
+              document.elementFromPoint(rect.left + rect.width * .6, rect.top + rect.height * y));
+            return {
+              contained: hits.every(hit => hit && modal.contains(hit)),
+              focusInside: modal.contains(document.activeElement),
+              paneOpacity: Number(getComputedStyle(el).opacity),
+              snapshots: document.getAnimations().filter(a => a.effect?.pseudoElement?.includes('view-transition')).length,
+            };
+          })(),
           time: performance.now(),
           opacity: el && getComputedStyle(el).opacity,
           transform: el && getComputedStyle(el).transform,
@@ -187,7 +200,12 @@ try {
         if (mode === "full")
           assert([first, mid].some((s) => s.animations.some(([name]) => name === "xim-rise")));
         await pause(210);
-        await snap(tab + " settled");
+        const settled = await snap(tab + " settled");
+        for (const sample of [first, mid, settled]) {
+          assert(sample.contained && sample.focusInside, JSON.stringify(sample));
+          assert.equal(sample.snapshots, 0);
+        }
+        assert.equal(settled.paneOpacity, 1);
         if (mode === "reduced")
           assert(!mid.animations.some(([name, , duration]) => name === "xim-rise" && duration > 0));
         if (tab === "Privacy" && motion === "full") {

@@ -129,7 +129,7 @@ div:not(.grid) > .xim-profile { margin-top: .85rem; width:min(24rem,80vw); }
 }
 :root[data-motion=full] :is(.animate-popover, .animate-popover-left, .animate-popover-bottom)[data-enter] {transform:none!important}
 :root[data-motion=full] :is(.animate-popover, .animate-popover-left, .animate-popover-bottom)[data-leave] {transition-duration:110ms!important}
-:root[data-motion=full] :is([data-composer-band], .xim-actions, [role=status]:not(:empty), .xim-settings-tab section) {
+:root[data-motion=full] :is(.xim-settings-tab, .xim-actions) {
   animation: xim-rise 165ms var(--xim-ease) backwards;
 }
 :root[data-motion=full] :is([role=tab], [data-section-actions], [role=option], [role=menuitem]) {
@@ -137,9 +137,3 @@ div:not(.grid) > .xim-profile { margin-top: .85rem; width:min(24rem,80vw); }
 }
 :root[data-motion=full] [data-composer-band] button:active {scale:.97}
 :root[data-motion=full] [data-composer-band] button {transition:scale 120ms,background-color 140ms}
-:root[data-motion=full]:has(.xim-settings-tab) {view-transition-name:none}
-:root[data-motion=full] .xim-settings-tab {view-transition-name:settings-pane}
-::view-transition-group(settings-pane){animation-duration:155ms}
-::view-transition-old(settings-pane){animation:settings-out 115ms ease-in both}
-::view-transition-new(settings-pane){animation:xim-rise 180ms var(--xim-ease) both}
-@keyframes settings-out {to {opacity:0;transform:translateY(-4px)}}
