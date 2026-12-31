@@ -41,3 +41,29 @@ verify release metadata. It never submits a message to a provider.
 
 Run `cargo test --manifest-path src-tauri/Cargo.toml --lib links:: -- --include-ignored --nocapture`
 to include live public metadata and PDF checks.
+
+## 0.10.9 Windows x64 check
+
+The locally packaged release executable ran under WebView2 with a disposable
+Hub directory. The capture covered 357 frames in 14.99 seconds. The harness
+opened Settings repeatedly, switched Privacy, Usage and Providers, opened the
+section menu, changed Thinking twice when available, switched chats, returned
+to the Hub and reopened Agents. Full remained enabled under emulated OS
+reduction. System followed both OS preferences. Reduced stayed off for motion
+even when the OS allowed it. Computed opacity in the first Privacy transition
+was 0.685, 0.984 and 1 at the three samples.
+
+Initial entry from the Hub took 562–1,425 ms across four runs. Warm entry took
+44–96 ms. With a 200-message fixture, one input-to-next-frame sample was
+8.8 ms idle and 9.0 ms during synthetic agent events for a background chat.
+The first 1,200 frame intervals in the dark Full run had a 9.4 ms 95th
+percentile and a 156 ms maximum. Seven long tasks occurred in that run, up
+to 153 ms. These are capture-time observations on one machine. They do not
+establish a performance improvement over 0.10.8.
+
+Native Save as wrote a 13,264-byte public PDF. The reported TreadDock
+installer returned 3,648,450 bytes of declared length using metadata only.
+Synthetic assistant links covered an image, a ZIP, an absolute Windows HTML
+path and a missing file. The original gallery link labels were not found in
+the available chat history. The updater window was checked in a separate
+NSIS fixture. A complete installed update and relaunch remains unverified.
