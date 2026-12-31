@@ -13,14 +13,33 @@ pub const DRIVER: Driver = Driver {
     label: "Grok",
     binaries: &["grok"],
     home_env: Some("GROK_HOME"),
-    login_args: &["login"],
+    login_args: &["login", "--oauth"],
     open,
     models,
     usage,
 };
 
 fn acp_config() -> AcpConfig {
-    AcpConfig::new(&["acp"])
+    AcpConfig::new(&["agent", "--no-leader", "stdio"])
+}
+
+pub(in crate::agent) fn require_unified(
+    cli: &std::path::Path,
+    env: &[(String, String)],
+) -> Result<(), String> {
+    use crate::agent::providers;
+    let version = providers::probe_version(
+        cli,
+        env,
+        providers::remaining(std::time::Duration::from_secs(5)),
+    )?;
+    if version.to_ascii_lowercase().starts_with("grok ")
+        && providers::parse_version(&version).is_some_and(|v| v.first().is_some_and(|n| *n >= 1))
+    {
+        Ok(())
+    } else {
+        Err("Update to the unified Grok CLI before connecting this account.".into())
+    }
 }
 
 pub(crate) fn require_credentials(env: &[(String, String)]) -> Result<(), String> {
@@ -45,11 +64,18 @@ pub(crate) fn require_credentials(env: &[(String, String)]) -> Result<(), String
 
 fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
     require_credentials(&launch.env)?;
-    acp::open(launch, acp_config())
+    require_unified(&launch.cli, &launch.env)?;
+    let config = if launch.policy == crate::agent::requests::Policy::Full {
+        AcpConfig::new(&["agent", "--no-leader", "--always-approve", "stdio"])
+    } else {
+        acp_config()
+    };
+    acp::open(launch, config)
 }
 
 fn models(probe: &Probe) -> Result<Vec<ModelInfo>, String> {
     require_credentials(&probe.env)?;
+    require_unified(&probe.cli, &probe.env)?;
     acp::probe_models(probe, &acp_config())
 }
 
@@ -62,6 +88,20 @@ fn usage(_probe: &Probe) -> Result<Limits, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unified_transport_is_owned_and_noninteractive() {
+        assert_eq!(super::acp_config().args, ["agent", "--no-leader", "stdio"]);
+        let home = tempfile::tempdir().unwrap();
+        let probe = super::Probe {
+            cli: "absent".into(),
+            env: vec![("GROK_HOME".into(), home.path().display().to_string())],
+        };
+        assert_eq!(
+            super::models(&probe).err().as_deref(),
+            Some("Authentication required")
+        );
+    }
+
     #[test]
     fn streams_acp_thinking() {
         super::super::acp::assert_thinking_chunk(&super::acp_config());

@@ -491,6 +491,9 @@ impl Agent {
                 .map_err(|_| "Could not configure the sign-in profile.")?;
             }
             let env = profile_env(driver, temp.path().to_str());
+            if driver.kind == "grok" {
+                adapters::grok::require_unified(&cli, &env)?;
+            }
             let args: &[&str] = match driver.kind {
                 "codex" => &["login"],
                 "claude" => &["auth", "login"],
