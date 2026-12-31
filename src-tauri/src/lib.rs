@@ -417,6 +417,7 @@ pub fn run() {
             links::link_preview,
             links::save_download,
             links::cancel_download,
+            links::reveal_download,
             agent::shell::run_shell,
             agent::shell::cancel_shell,
             probe_mcp,

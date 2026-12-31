@@ -30,3 +30,12 @@ dialog.hub-artifact {margin:auto;width:fit-content;max-width:92vw;max-height:90v
 .dark .xim-profile button[type=submit] { background: #f1f1f1; color: #191919; }
 .xim-profile button:hover { text-decoration: underline; }
 .xim-profile button:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.hub-link.hub-file {display:grid;grid-template-columns:52px minmax(0,1fr);column-gap:12px;align-items:center}
+.hub-file > :not(button) {grid-column:2}
+.hub-file > button:first-child {grid-column:1;grid-row:1/4;align-self:start;width:50px;height:50px;border-radius:50%;background:#2563eb;color:white;font-size:28px;line-height:1;margin:0}
+.hub-file > button:first-child:hover {background:#1d4ed8}
+.hub-file strong {font-size:14px;line-height:1.35}
+.hub-file small {grid-row:3;margin:2px 0}
+.hub-file summary {cursor:pointer;font-size:12px;margin-top:6px;opacity:.85}
+.hub-downloads strong,.hub-downloads progress {display:block;width:100%;margin-bottom:5px}
+.hub-downloads [role=status] {margin-right:8px}

@@ -204,7 +204,7 @@ fn header<'a>(res: &'a Response, key: &str) -> &'a str {
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
 }
-fn filename(disposition: &str, path: &str) -> String {
+fn display_filename(disposition: &str, path: &str) -> String {
     let param = |name: &str| {
         disposition
             .split(';')
@@ -223,6 +223,17 @@ fn filename(disposition: &str, path: &str) -> String {
         .next()
         .unwrap_or("")
         .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(*c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take(255)
+        .collect();
+    plain.trim_matches([' ', '.']).to_owned()
+}
+
+fn filename(disposition: &str, path: &str) -> String {
+    let plain: String = display_filename(disposition, path)
+        .chars()
         .filter(|c| c.is_alphanumeric() || " ._-".contains(*c))
         .take(112)
         .collect();
@@ -230,7 +241,17 @@ fn filename(disposition: &str, path: &str) -> String {
     if plain.is_empty() {
         "download.bin".into()
     } else {
-        format!("download-{plain}")
+        let stem = plain.split('.').next().unwrap_or("").trim().to_uppercase();
+        if matches!(stem.as_str(), "CON" | "NUL" | "AUX" | "PRN")
+            || ["COM", "LPT"].iter().any(|prefix| {
+                stem.strip_prefix(prefix)
+                    .is_some_and(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_digit())
+            })
+        {
+            format!("_{plain}")
+        } else {
+            plain.to_owned()
+        }
     }
 }
 fn meta(res: &Response) -> (String, String, bool) {
@@ -335,6 +356,7 @@ pub async fn link_preview(url: String) -> Result<serde_json::Value, String> {
         } else {
             "unknown"
         };
+        let display = display_filename(header(&res, "content-disposition"), res.url().path());
         let mut text = Vec::new();
         if kind == "page" {
             res.take(128 * 1024)
@@ -344,7 +366,7 @@ pub async fn link_preview(url: String) -> Result<serde_json::Value, String> {
         let (title, description) = extract(&String::from_utf8_lossy(&text));
         Ok(serde_json::json!({
             "kind":kind, "title":title, "description":description, "file":file,
-            "name":name, "mime":mime, "size":size
+            "name":if display.is_empty() {name} else {display}, "mime":mime, "size":size
         }))
     })
     .await
@@ -355,6 +377,30 @@ pub fn cancel_download(id: String) {
         active.remove(&id);
     }
 }
+type Completed = std::collections::VecDeque<(String, std::path::PathBuf)>;
+static COMPLETED: LazyLock<Mutex<Completed>> = LazyLock::new(Default::default);
+
+#[tauri::command]
+pub fn reveal_download(id: String) -> Result<(), String> {
+    let path = COMPLETED
+        .lock()
+        .map_err(|_| FAILED)?
+        .iter()
+        .rev()
+        .find(|(key, _)| key == &id)
+        .map(|(_, path)| path.clone())
+        .ok_or("Download expired")?;
+    if !path.is_file() {
+        return Err("File no longer available".into());
+    }
+    std::process::Command::new("explorer.exe")
+        .arg("/select,")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| "Cannot open folder".into())
+}
+
 #[tauri::command]
 pub async fn save_download(
     app: tauri::AppHandle,
@@ -399,7 +445,13 @@ pub async fn save_download(
             .ok_or("Cancelled")?;
         persist_download(&mut res, &path, expected, check, |n| {
             progress.send(n).map_err(|_| "Cancelled")
-        })
+        })?;
+        let mut completed = COMPLETED.lock().map_err(|_| FAILED)?;
+        if completed.len() >= 32 {
+            completed.pop_front();
+        }
+        completed.push_back((id, path));
+        Ok(())
     })
     .await;
     cancel_download(key);
@@ -428,7 +480,7 @@ fn rejects_sensitive_and_non_public() {
     }
     assert_eq!(
         filename("attachment; filename*=UTF-8''..%2Freports%20June.csv", ""),
-        "download-reports June.csv"
+        "reports June.csv"
     );
 }
 
@@ -468,6 +520,11 @@ fn classification_and_redirect_scope() {
     ] {
         assert!(downloadable("", mime))
     }
+    assert_eq!(filename("", "/CON.exe"), "_CON.exe");
+    assert_eq!(
+        filename("", "/xim3k-hub_0.10.9_x64-setup.exe"),
+        "xim3k-hub_0.10.9_x64-setup.exe"
+    );
     assert!(downloadable("attachment; filename=x", ""));
     assert!(!downloadable("attachment; filename=x.exe", "text/html"));
     let cdn=Url::parse("https://release-assets.githubusercontent.com/github-production-release-asset/a?sig=example").unwrap();
@@ -624,6 +681,6 @@ fn metadata_status_fixtures() {
     }
     assert_eq!(
         filename("attachment; filename*=UTF-8''%C5%BC%C3%B3%C5%82ty.zip", ""),
-        "download-żółty.zip"
+        "żółty.zip"
     );
 }

@@ -874,8 +874,8 @@ try {
       const a = await f.evaluateHandle(() => {
         const a = document.createElement("a");
         a.href =
-          "https://github.com/Ximeeek/treaddock/releases/download/v0.3.0/TreadDock_0.3.0_x64-setup.exe";
-        a.textContent = "Download TreadDock";
+          "https://github.com/Ximeeek/xim3k-hub/releases/download/v0.10.9/xim3k-hub_0.10.9_x64-setup.exe";
+        a.textContent = "Download Hub";
         a.style.cssText =
           "position:fixed;left:45%;top:40%;z-index:2000;background:Canvas;color:CanvasText;padding:12px";
         document.body.append(a);
@@ -885,7 +885,8 @@ try {
       const card = f.locator(".hub-link");
       await card.getByText("Save as…").waitFor();
       await card.getByText("Enable web previews").click();
-      await card.getByText(/application\/octet-stream/).waitFor();
+      await card.getByText(/application\/octet-stream.*12\.85 MiB/).waitFor();
+      await card.getByRole("button", {name:/Save as.*xim3k-hub_0\.10\.9_x64-setup\.exe/}).waitFor();
       await page.screenshot({ path: path.join(output, "asset.png") });
       await page.mouse.move(20, 120);
       await card.waitFor({ state: "detached", timeout: 500 });
@@ -904,9 +905,10 @@ try {
             el.textContent = new URL(href).hostname;
           }, url);
           await a.hover();
-          await card
-            .getByText(/Isolated page capture unavailable/)
-            .waitFor({ timeout: 15000 });
+          const shot = card.locator('img[data-page-capture]');
+          await shot.waitFor({ timeout: 15000 });
+          assert(await shot.evaluate(img => img.naturalWidth >= 200 && img.naturalHeight >= 100 &&
+            img.src.startsWith("data:image/")));
           assert(!(await card.getByText("Save as…").isVisible()));
           await page.screenshot({ path: path.join(output, label + ".png") });
           await page.mouse.move(20, 120);

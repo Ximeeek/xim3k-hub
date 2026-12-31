@@ -57,7 +57,8 @@ type Preview = {
   mime: string;
   size?: number;
 };
-const previews = new Map<string, Preview>();
+const previews = new Map<string, {data: Preview; expires: number}>();
+const transfers = new Set<string>();
 const failures = new Map<string, { until: number; message: string }>();
 const dismiss = new Set<() => void>();
 const closeCards = () => dismiss.forEach((fn) => fn());
@@ -162,8 +163,10 @@ function linkCards(doc: Document) {
               : rect.top - card.offsetHeight - 4,
         ) + "px";
     };
-    line("strong", new URL(url).hostname);
-    line("small", url);
+    card.className = "hub-link";
+    const title = line("strong", new URL(url).hostname);
+    const source = line("small", url);
+    let file: Preview | undefined;
     const meta = line("div", "");
     const status = line("div", "");
     status.setAttribute("role", "status");
@@ -174,7 +177,7 @@ function linkCards(doc: Document) {
       };
       return el;
     }
-    button("Copy link", async () => {
+    const copy = button("Copy link", async () => {
       try {
         await navigator.clipboard.writeText(url);
         status.textContent = "Copied";
@@ -182,14 +185,14 @@ function linkCards(doc: Document) {
         status.textContent = "Copy failed";
       }
     });
-    button("Open in browser", () =>
+    const open = button("Open in browser", () =>
       invoke("open_web", { url }).catch(() => {
         status.textContent = "Could not open link";
       }),
     );
     const save = button("Save as…", () => {
       hide();
-      download(url);
+      void download(url, file);
     });
     const likely =
       /\.(exe|msi|zip|7z|tar|gz|rar|pdf|csv|txt|docx?|xlsx?|pptx?|png|jpe?g|gif|webp|mp[34]|mov|wav|webm|bin)$/i.test(
@@ -202,15 +205,34 @@ function linkCards(doc: Document) {
       try {
         const failure = failures.get(url);
         if (failure && failure.until > Date.now()) throw failure.message;
-        const data = previews.get(url) ?? (await invoke<Preview>("link_preview", { url }));
+        const hit = previews.get(url);
+        const data = hit && hit.expires > Date.now() ? hit.data : await invoke<Preview>("link_preview", { url });
         if (token !== revision) return;
-        if (previews.size >= 64) previews.clear();
-        previews.set(url, data);
+        previews.delete(url);
+        if (previews.size >= 64) previews.delete(previews.keys().next().value!);
+        previews.set(url, { data, expires: Date.now() + 300000 });
         save.hidden = !data.file && (data.kind === "page" || (!menu && !likely));
         meta.textContent = data.file
           ? [data.name, data.mime, data.size != null && bytes(data.size)].filter(Boolean).join(" · ")
           : [data.title, data.description].filter(Boolean).join(" — ") ||
             (data.kind === "page" ? "No public metadata" : "Unsupported content");
+        if (data.file && !menu) {
+          file = data;
+          card.classList.add("hub-file");
+          title.textContent = title.title = data.name;
+          source.textContent = new URL(url).hostname;
+          const ext = data.name.match(/\.([a-z0-9]{1,8})$/i)?.[1]?.toUpperCase();
+          meta.textContent = [ext, data.mime, data.size == null ? "Size unknown" : bytes(data.size)].filter(Boolean).join(" · ");
+          save.setAttribute("aria-label", "Save as… " + data.name);
+          save.title = "Save as…";
+          save.textContent = "↓";
+          card.prepend(save);
+          const more = line("details", "");
+          const summary = doc.createElement("summary");
+          summary.textContent = "More actions";
+          more.append(summary, copy, open, toggle);
+          more.ontoggle = position;
+        }
         if (data.kind === "page" && !data.file) {
           meta.textContent += " · Metadata only. Isolated page capture unavailable.";
         }
@@ -232,6 +254,7 @@ function linkCards(doc: Document) {
       else {
         revision++;
         previews.clear();
+        if (file) return hide();
         meta.textContent = "";
         save.hidden = !menu && !likely;
         position();
@@ -310,7 +333,9 @@ function linkCards(doc: Document) {
   };
 }
 
-async function download(url: string) {
+async function download(url: string, file?: Preview) {
+  if (transfers.has(url)) return;
+  transfers.add(url);
   const id = crypto.randomUUID();
   let stack = document.querySelector(".hub-downloads");
   if (!stack) {
@@ -325,22 +350,38 @@ async function download(url: string) {
   const cancel = document.createElement("button");
   cancel.textContent = "Cancel";
   cancel.onclick = () => void invoke("cancel_download", { id });
-  row.append(status, cancel);
+  const name = document.createElement("strong");
+  name.textContent = file?.name ?? new URL(url).hostname;
+  const meter = document.createElement("progress");
+  meter.setAttribute("aria-label", "Download progress");
+  if (file?.size) meter.max = file.size;
+  row.append(name, meter, status, cancel);
   stack.append(row);
   const progress = new Channel<number>();
   progress.onmessage = (n) => {
-    status.textContent = bytes(n) + " downloaded";
+    if (file?.size) meter.value = n;
+    status.textContent = bytes(n) + (file?.size ? " / " + bytes(file.size) : " downloaded");
   };
   status.textContent = "Checking file from " + new URL(url).hostname;
   try {
     await invoke("save_download", { url, id, progress });
     status.textContent = "Saved";
+    const reveal = document.createElement("button");
+    reveal.textContent = "Reveal in folder";
+    reveal.onclick = e => { if (e.isTrusted) void invoke("reveal_download", { id }).catch(err => status.textContent = String(err)); };
+    row.append(reveal);
   } catch (error) {
     status.textContent = String(error);
+    const retry = document.createElement("button");
+    retry.textContent = "Retry";
+    retry.onclick = e => { if (e.isTrusted) { row.remove(); void download(url, file); } };
+    row.append(retry);
   } finally {
+    transfers.delete(url);
+    meter.remove();
     cancel.textContent = "Dismiss";
     cancel.onclick = () => row.remove();
-    window.setTimeout(() => row.remove(), 8000);
+
   }
 }
 
