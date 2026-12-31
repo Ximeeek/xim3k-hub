@@ -39,3 +39,5 @@ html[data-motion="reduced"] .app-update-track > span { transition: none; }
   font-size: .85rem;
 }
 .app-update-banner .button { padding: .3rem .6rem; }
+.app-update-banner progress { width: 110px; height: 5px; accent-color: var(--orange); }
+.app-update-banner strong { font-size: .79rem; font-weight: 600; }

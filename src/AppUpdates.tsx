@@ -109,10 +109,13 @@ export function AppUpdateBanner({ updates, busy }: { updates: AppUpdates; busy: 
     ? "Update paused. Finish active work, then try again."
     : "Update check failed. Details are available in Settings.");
   return <section className="app-update-banner" aria-label="Application update">
+    <img width="23" height="23" src="/favicon.svg" alt="" />
+    <strong>xim3k Hub · {APP_VERSION} → {state.version}</strong>
     <span role="status" title={state.error ?? undefined}>{feedback || (ready ? `Version ${state.version} is verified and ready.`
       : available ? `Version ${state.version} is available.`
-      : state.phase === "downloading" ? "Downloading update…"
+      : state.phase === "downloading" ? (state.progress === null ? "Downloading update…" : "Downloading update · " + Math.floor(state.progress) + "%")
       : state.phase === "verifying" ? "Verifying update…" : "Preparing to install the update…")}</span>
+    {state.phase === "downloading" && <progress aria-label="Update download" max={100} value={state.progress ?? undefined} />}
     {(ready || available) && <button className="button dark" disabled={ready && busy}
       onClick={() => void (ready ? updates.install(busy) : updates.download())}>
       {ready ? "Restart and update" : "Update"}

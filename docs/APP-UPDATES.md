@@ -162,7 +162,15 @@ before publishing as latest, then perform steps 3 and 4 above.
 
 The workflow is manually dispatched on purpose: a normal source commit must not
 publish an unreviewed desktop installer. The release installer is current-user
-NSIS with Tauri's passive update UI. The public manifest currently includes
+NSIS with a custom progress page for passive updates. The Hub shows download,
+verification and preparation while it is running. Once the Hub exits, the
+installer owns the window and its native installation progress. The restart
+message marks the handoff to Tauri's existing relaunch path. An exclusive
+write check waits up to five seconds for the executable to be released and
+aborts if another copy is active. The interactive setup wizard still handles
+first installs. No secondary runtime or resident helper is installed.
+
+ The public manifest currently includes
 Windows x64 only; it does not claim macOS, Linux, ARM, or 32-bit support.
 
 ## Sources

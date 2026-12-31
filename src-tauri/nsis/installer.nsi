@@ -1,4 +1,4 @@
-; Based on tauri-apps/tauri v2.13.0; only the per-user default path is customized.
+; Based on tauri-apps/tauri v2.13.0; custom per-user location and passive update progress.
 ; https://github.com/tauri-apps/tauri/blob/tauri-v2.13.0/crates/tauri-bundler/src/bundle/windows/nsis/installer.nsi
 Target {{installer_target}}
 Unicode {{unicode}}
@@ -257,6 +257,7 @@ Page custom PageReinstall PageLeaveReinstall
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
 ; 7. Installation page
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW HubUpdatePage
 !insertmacro MUI_PAGE_INSTFILES
 
 ; 8. Finish page
@@ -400,6 +401,56 @@ Var InstalledSize
 Var InstalledFileCount
 Var InstalledDirCount
 
+
+; Retain NSIS's live progress control, lock handling and normal wizard.
+Function .onInstFailed
+  ${If} $UpdateMode = 1
+  ${AndIf} $PassiveMode = 1
+    MessageBox MB_ICONSTOP "xim3k Hub could not finish the update. Close any running copies and retry the signed installer."
+    Quit
+  ${EndIf}
+FunctionEnd
+
+Function HubUpdatePage
+  ${If} $UpdateMode = 1
+  ${AndIf} $PassiveMode = 1
+    SendMessage $HWNDPARENT ${WM_SETTEXT} 0 "STR:xim3k Hub"
+    !insertmacro MUI_HEADER_TEXT "Updating xim3k Hub" "$ExistingVersion  →  ${VERSION}"
+    CreateFont $0 "Segoe UI" 10 600
+    SendMessage $mui.Header.Text ${WM_SETFONT} $0 1
+    CreateFont $0 "Segoe UI" 9 400
+    SendMessage $mui.Header.SubText ${WM_SETFONT} $0 1
+    SendMessage $mui.InstFilesPage.Text ${WM_SETFONT} $0 1
+    ShowWindow $mui.InstFilesPage.ShowLogButton ${SW_HIDE}
+    ShowWindow $mui.InstFilesPage.Log ${SW_HIDE}
+    ShowWindow $mui.Branding.Text ${SW_HIDE}
+    ShowWindow $mui.Line.Standard ${SW_HIDE}
+    GetDlgItem $0 $HWNDPARENT 1
+    ShowWindow $0 ${SW_HIDE}
+    GetDlgItem $0 $HWNDPARENT 2
+    ShowWindow $0 ${SW_HIDE}
+    GetDlgItem $0 $HWNDPARENT 3
+    ShowWindow $0 ${SW_HIDE}
+    ; Size to the DPI-scaled progress bounds.
+    System::Alloc 16
+    Pop $0
+    System::Call 'user32::GetWindowRect(p $HWNDPARENT, p r0)'
+    System::Call '*$0(i.r1,i.r2,i.r3,i.r4)'
+    StrCpy $5 $mui.InstFilesPage.ProgressBar
+    System::Call 'user32::GetWindowRect(p r5, p r0)'
+    System::Call '*$0(i,i,i,i.r4)'
+    System::Free $0
+    IntOp $3 $3 - $1
+    IntOp $4 $4 - $2
+    IntOp $5 $4 / 5
+    IntOp $4 $4 + $5
+    System::Call 'user32::SetWindowPos(p $HWNDPARENT,p 0,i 0,i 0,i r3,i r4,i 6)'
+    SetDetailsPrint textonly
+    DetailPrint "Preparing update…"
+    SetDetailsPrint none
+  ${EndIf}
+FunctionEnd
+
 Section Install
   SetOutPath $INSTDIR
 
@@ -407,8 +458,34 @@ Section Install
     !insertmacro NSIS_HOOK_PREINSTALL
   !endif
 
-  !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  ${If} $UpdateMode = 1
+  ${AndIf} $PassiveMode = 1
+    ; Give the exiting Hub up to five seconds to release the image.
+    ; Never let Restart Manager force-close a second, active Hub.
+    IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 hub_unlocked
+    StrCpy $6 50
+    hub_wait:
+      System::Call 'kernel32::CreateFileW(w "$INSTDIR\${MAINBINARYNAME}.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r7'
+      ${If} $7 != -1
+        System::Call 'kernel32::CloseHandle(p r7)'
+        Goto hub_unlocked
+      ${EndIf}
+      Sleep 100
+      IntOp $6 $6 - 1
+      IntCmp $6 0 hub_locked hub_locked hub_wait
+    hub_locked:
+      Abort "The existing Hub is still in use."
+    hub_unlocked:
+  ${Else}
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  ${EndIf}
 
+  ${If} $UpdateMode = 1
+  ${AndIf} $PassiveMode = 1
+    SetDetailsPrint textonly
+    DetailPrint "Installing xim3k Hub…"
+    SetDetailsPrint none
+  ${EndIf}
   ; Copy main executable
   File "${MAINBINARYSRCPATH}"
 
@@ -499,6 +576,12 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
+  ${If} $UpdateMode = 1
+  ${AndIf} $PassiveMode = 1
+    SetDetailsPrint textonly
+    DetailPrint "Restarting xim3k Hub…"
+    SetDetailsPrint none
+  ${EndIf}
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
