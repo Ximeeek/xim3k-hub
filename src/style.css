@@ -3706,3 +3706,10 @@ svg {
     flex-wrap: wrap;
   }
 }
+
+:root { --delete-action: #b42331; }
+html[data-theme="dark"] { --delete-action: #ff858e; }
+.icon-btn[title="Delete"] { color:var(--delete-action); }
+.icon-btn[title="Delete"]:is(:hover,:focus-visible) { background:color-mix(in srgb,var(--delete-action) 12%,transparent); }
+html[data-theme] .button.danger { background:#b42331; color:white; }
+html[data-theme] .button.danger:is(:hover,:focus-visible) { background:#941b26; outline:2px solid var(--delete-action); outline-offset:2px; }

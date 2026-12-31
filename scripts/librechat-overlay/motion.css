@@ -81,3 +81,14 @@
   35% { opacity: 1; }
   to { opacity: 0; transform: translateY(6px); }
 }
+
+.xim-section-menu { width: 274px; max-height: 316px; }
+.xim-section-menu button { display:flex; align-items:center; gap:9px; width:100%; text-align:start; padding:9px; border-radius:8px; overflow-wrap:anywhere; }
+.xim-section-menu button:is(:hover,:focus-visible) {background:var(--surface-hover);}
+:root { --xim-danger:#b42331; }
+.dark { --xim-danger:#ff858e; }
+:is(.xim-delete,[role=menuitem]:has(.lucide-trash-2),[id$="-delete"],button[aria-label^="Delete"]):not([class*="bg-destructive"]),
+:is([role=menuitem],[id$="-delete"]):has(.lucide-trash-2) svg {color:var(--xim-danger)!important;}
+:is(.xim-delete,[role=menuitem]:has(.lucide-trash-2)):is(:hover,:focus-visible){background:color-mix(in srgb,var(--xim-danger) 12%,transparent)!important;}
+button[class*="bg-destructive"],[role=dialog] button[aria-label="Delete"] {background:#b42331!important;color:white!important;}
+button[class*="bg-destructive"]:is(:hover,:focus-visible),[role=dialog] button[aria-label="Delete"]:is(:hover,:focus-visible){background:#941b26!important;outline:2px solid var(--xim-danger);outline-offset:2px;}

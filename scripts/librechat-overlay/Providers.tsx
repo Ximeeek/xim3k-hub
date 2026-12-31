@@ -343,13 +343,13 @@ export default function Providers() {
               await api('providers/login', { id });
               showToast({ message: loginHint[provider.kind] || 'Sign in in the console window.', status: 'success' });
             })} />}
-            <Action icon={Trash2} label={'Remove ' + provider.label} disabled={busy}
+            <Action className="xim-delete" icon={Trash2} label={'Remove ' + provider.label} disabled={busy}
               onClick={() => setRemoving(id)} />
           </div>
           {removing === id && <div className="xim-panel space-y-2">
             <p className={note}>Remove {provider.label} from this workspace? Chats stay available. Any hub-managed login or API key for this provider will be deleted.</p>
             <div className="flex gap-2">
-              <Button disabled={busy} onClick={() => void changeAccount('remove', { id })}>Remove</Button>
+              <Button variant="destructive" disabled={busy} onClick={() => void changeAccount('remove', { id })}>Remove</Button>
               <Button variant="outline" disabled={busy} onClick={() => setRemoving('')}>Cancel</Button>
             </div>
           </div>}

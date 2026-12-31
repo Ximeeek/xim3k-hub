@@ -208,7 +208,24 @@ export async function applyOverlay(source) {
     ["me-1 flex shrink-0 items-center", "me-1 flex min-w-0 max-w-full items-center gap-1 text-xs"],
     ['<span id={labelId} className="sr-only">', '<span className="truncate" aria-hidden="true">{name}</span><span id={labelId} className="sr-only">'],
   ]);
+  const actionsImport = "import SectionActions, { sectionSpace } from '~/components/Nav/SettingsTabs/Xim3k/SectionActions';\n";
+  await patch("../Conversations/Conversations.tsx", [
+    ["const ChatsHeader: FC", actionsImport + "const ChatsHeader: FC"],
+    ["      ref={chatsRegionRef}", "      onClick={sectionSpace} ref={chatsRegionRef}"],
+    ["      <button\n        onClick={onToggle}", `      <SectionActions title={localize('com_ui_chats')} />
+      <button aria-label="Toggle chats"
+        onClick={onToggle}`],
+    ["        <span className=\"truncate select-none\">{localize('com_ui_chats')}</span>", ""],
+    ["'group min-w-0 flex-1'", "'group shrink-0'"],
+  ]);
   await patch("../Conversations/ProjectsSection.tsx", [
+    ["const ProjectsSection = (", actionsImport + "const ProjectsSection = ("],
+    ['<div className="group/section flex flex-col px-3 pt-3 text-sm">','<div onClick={sectionSpace} className="group/section flex flex-col px-3 pt-3 text-sm">'],
+    ["        <button\n          ref={sectionToggleRef}", `        <SectionActions title={localize('com_ui_projects')} create={()=>setIsCreateOpen(true)} />
+        <button aria-label="Toggle projects"
+          ref={sectionToggleRef}`],
+    ["          <span className=\"truncate select-none\">{localize('com_ui_projects')}</span>", ""],
+    ["'group min-w-0 flex-1'", "'group shrink-0'"],
     ["          onPointerEnter={(event) => {", `          onContextMenu={(event) => {
             event.preventDefault();
             event.stopPropagation();

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronRight, FileText, Folder, FolderOpen, Minus, Plus, RefreshCw, Sparkles, Trash2, X } from 'lucide-react';
+import { Check, ChevronRight, FileText, Folder, FolderOpen, Minus, Plus, RefreshCw, Sparkles, X } from 'lucide-react';
 import type { DragEvent } from 'react';
 import type { SkillSuggestProgress, Vault, VaultScan } from './agentModel';
 import { buildVaultTree, coveringEntry, mergeSkillSuggestions, selectAll, serializeSelected, toggleSelection } from './projectSettingsModel';
@@ -216,8 +216,8 @@ export default function VaultSettings({ projectId, vault, initialScan, autoPick,
         : <Action icon={Sparkles} label="Pick skills automatically"
             title={providerName ? `Sends note titles to ${providerName}` : 'Picks skills using local rules'}
             onClick={() => void startPicking()} />}
-      <Action icon={Trash2} label="Remove vault" onClick={() => {
-        if (window.confirm(`Remove ${vault.label}?`)) onRemove();
+      <Action icon={Minus} label="Detach vault" onClick={() => {
+        if (window.confirm(`Detach ${vault.label}?`)) onRemove();
       }} />
     </header>
     {picking && <p className={note + ' flex items-center gap-2'} role="status">
@@ -252,7 +252,7 @@ export default function VaultSettings({ projectId, vault, initialScan, autoPick,
         <header className="flex min-h-10 items-center gap-2 px-1 text-sm font-medium">
           <Sparkles size={16} aria-hidden="true" />Skills
           <span className={note + ' flex-1'} aria-label={`${count} selected notes`}>{count}</span>
-          {selected.size > 0 && <Action icon={Trash2} label="Clear skills" onClick={() => { for (const { path } of notes ?? []) excluded.current.add(path); manual([]); }} />}
+          {selected.size > 0 && <Action icon={X} label="Clear skills" onClick={() => { for (const { path } of notes ?? []) excluded.current.add(path); manual([]); }} />}
         </header>
         {selected.size ? <ul className="flex max-h-44 flex-wrap content-start gap-1 overflow-auto">
           {serializeSelected(vault.selected).map((path) => {
