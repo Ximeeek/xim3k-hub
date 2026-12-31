@@ -37,19 +37,9 @@ const preference = "xim3k.publicLinkPreviews";
 const bytes = (n: number) => n < 1024 ? n + " B" : (n / 1048576).toFixed(2) + " MiB";
 
 function linkCards(doc: Document) {
-  const style = doc.createElement("style");
-  style.textContent = `
-    body a[href^="http"] { text-decoration: underline dotted !important; text-underline-offset: .22em; color: inherit !important; }
-    body a[href^="http"]:hover { text-decoration-style: solid !important; }
-    a[href^="http"]:is(:hover,:focus-visible) { text-decoration-style: solid; }
-    .hub-link { position:fixed; z-index:2147483647; box-sizing:border-box; width:min(370px,95vw); max-height:75vh; overflow:auto;
-      background:Canvas; color:CanvasText; border:1px solid color-mix(in srgb,currentColor 18%,transparent);
-      border-radius:15px; padding:14px; box-shadow:0 12px 40px #0003; font:13px/1.45 Inter,system-ui,sans-serif; overflow-wrap:anywhere; }
-    .hub-link small { display:block; opacity:.76; margin:4px 0 9px; user-select:text; max-height:5em; overflow:auto; }
-    .hub-link button { font:inherit; font-weight:550; padding:6px 9px; margin:5px 4px 0 0; border-radius:8px;
-      color:inherit; background:color-mix(in srgb,currentColor 8%,transparent); border:0; cursor:pointer; }
-    .hub-link button:is(:hover,:focus-visible) { background:color-mix(in srgb,currentColor 16%,transparent); }
-  `;
+  const style = doc.createElement("link");
+  style.rel = "stylesheet";
+  style.href = "/hub-link.css";
   doc.head.append(style);
   const card = doc.createElement("aside");
   card.className = "hub-link";
