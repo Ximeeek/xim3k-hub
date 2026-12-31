@@ -73,7 +73,7 @@ export async function applyOverlay(source) {
   ], client);
   // Keep the real encrypted draft field mounted even before a provider exists.
   await patch("components/Chat/Input/ChatForm.tsx", [
-    ["  const submitComposerText = useCallback(", "  const quota = useQuota(endpoint,conversation?.model,true);\n  const submitComposerText = useCallback("],
+    ["  const submitComposerText = useCallback(", "  const quota = useQuota(conversation?.endpoint,conversation?.model,true);\n  const submitComposerText = useCallback("],
     ["      hints={\n        <DraftHints", "      hints={<>\n        <QuotaStrip quota={quota} />\n        <DraftHints"],
     ["          idleActions={idleActions}\n        />", "          idleActions={idleActions}\n        /></>"],
     ["ChatForm.displayName = 'ChatForm';", "ChatForm.displayName = 'ChatForm';\nimport {useQuota,QuotaStrip} from '../../Nav/SettingsTabs/Xim3k/Quota';"],
@@ -386,6 +386,13 @@ export async function applyOverlay(source) {
     ["(navigationType === 'reload' || navigationType === 'back_forward')",
       "(window.parent !== window || navigationType === 'reload' || navigationType === 'back_forward')"],
   ], client);
+  await patch("../Chat/Menus/Endpoints/ModelSelectorContext.tsx", [
+    ["      /** A host that needs a model", "      if (quotaDenied(endpointsConfig, endpoint.value)) return;\n      /** A host that needs a model"],
+    ["    [onSelectEndpoint, onSelectModel],", "    [endpointsConfig, onSelectEndpoint, onSelectModel],"],
+    ["    (endpoint: Endpoint, model: string) => {\n      if (onSelectModel)", "    (endpoint: Endpoint, model: string) => {\n      if (quotaDenied(endpointsConfig, endpoint.value, model)) return;\n      if (onSelectModel)"],
+    ["    [agentsMap, announcePolite, getModelDisplayName,", "    [endpointsConfig, agentsMap, announcePolite, getModelDisplayName,"],
+    ["import type { Endpoint, SelectedValues }", "import {quotaDenied} from '../../../Nav/SettingsTabs/Xim3k/Quota';\nimport type { Endpoint, SelectedValues }"],
+  ]);
   for (const model of [false,true]) {
     const anchor = model ? "  return (\n    <OverflowTooltip" : "  if (endpoint.hasModels) {\n    const placeholder";
     const hook = model ? "  const avatarUrl =" : "  const isEndpointSelected =";

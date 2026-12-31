@@ -49,6 +49,12 @@ export function LiveSetting() {
   </label>;
 }
 type Account = {ximAccount?:string; ximModels?:Record<string,string>};
+export function quotaDenied(data:unknown, endpoint:string, model?:string) {
+  const account = (data as Record<string,Account> | undefined)?.[endpoint];
+  const id = account?.ximAccount;
+  return id && quotaState(id,readings.get(id),account?.ximModels?.[model ?? ''] ?? model).reason;
+}
+
 export function useQuota(endpoint?: string|null, model?:string|null, selected=false) {
   const {data} = useGetEndpointsQuery();
   const config = (data as Record<string,Account> | undefined)?.[endpoint ?? ''];
@@ -81,7 +87,7 @@ export function useQuota(endpoint?: string|null, model?:string|null, selected=fa
     document.addEventListener('visibilitychange',update);
     return ()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',update)};
   },[selected,id,enabled,active,usage?.checkedAt]);
-  return {...state,id,enabled,usage};
+  return {...state,id,enabled,usage,account:endpoint};
 }
 export function QuotaStrip({quota:q}: {quota:ReturnType<typeof useQuota>}) {
   const previous = useRef<{id:string;w:UsageWindow}|undefined>(undefined);
@@ -99,12 +105,35 @@ export function QuotaStrip({quota:q}: {quota:ReturnType<typeof useQuota>}) {
     }
   },[q.id,w?.id,w?.usedPercent,w?.resetsAt,q.status]);
   const left = w ? 100-w.usedPercent : 0;
+  const number = useRef<HTMLSpanElement>(null);
+  const identity = [q.id,w?.id,w?.resetsAt].join('/');
+  const prior = useRef({identity,left});
+  useEffect(()=>{
+    const from = prior.current;
+    prior.current = {identity,left};
+    const node = number.current;
+    if (!node) return;
+    const show = (value:number) => { node.textContent = value>0 && value<1 ? '<1' : String(Math.round(value)); };
+    if (from.identity !== identity || from.left === left || document.documentElement.dataset.motion !== 'full') {
+      show(left);
+      return;
+    }
+    const start = performance.now();
+    let frame:number;
+    const draw = (t:number) => {
+      const progress = Math.min(1, Math.max(0,(t-start)/245));
+      show(from.left+(left-from.left)*(1-(1-progress)**3));
+      if (progress<1) frame = requestAnimationFrame(draw);
+    };
+    frame = requestAnimationFrame(draw);
+    return ()=>cancelAnimationFrame(frame);
+  },[identity,left,q.enabled]);
   if (!q.enabled && !q.reason) return null;
   return <div className="text-text-secondary flex items-center justify-end gap-2 text-xs">
     {q.reason && <button type="button" className="truncate text-red-500" title={q.reason} onClick={()=>void refresh(q.id,true).catch(()=>{})}>{q.reason} · Refresh</button>}
     {q.enabled && <span key={q.id + '/' + w?.id} className="flex h-6 shrink-0 items-center gap-2" tabIndex={0}
-      title={q.usage ? q.status+' · Updated '+new Date(q.usage.checkedAt).toLocaleString()+' · '+(w?.resetsAt ? 'Resets '+new Date(w.resetsAt).toLocaleString() : 'Reset time unavailable') : undefined}>
-      {w ? <>{q.status==='stale' || q.status==='reset pending' ? 'Last known ' : ''}5h · {left>0 && left<1 ? '<1' : Math.round(left)}% left
+      title={q.usage ? q.account+' · '+q.status+' · Updated '+new Date(q.usage.checkedAt).toLocaleString()+' · '+(w?.resetsAt ? 'Resets '+new Date(w.resetsAt).toLocaleString() : 'Reset time unavailable') : undefined}>
+      {w ? <>{q.status==='stale' || q.status==='reset pending' ? 'Last known ' : ''}5h · <span><span ref={number}/>% left</span>
         <span role="meter" aria-label="Five-hour quota remaining" aria-valuenow={left} aria-valuemin={0} aria-valuemax={100} className="h-1 w-16 overflow-hidden rounded bg-neutral-500/30">
           <span className="xim-remaining block h-full origin-left bg-emerald-500" style={{transform:'scaleX('+left/100+')'}}/>
         </span>
