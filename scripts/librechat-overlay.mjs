@@ -377,6 +377,8 @@ export async function applyOverlay(source) {
   // The usage meter renders next to the assistant's name; the chat package reaches the client
   // component through this global, which UsageMeter.tsx sets when it loads.
   await patch("MessageRow.tsx", [
+    ["              icon,\n              label,\n              hoverLabel,",
+     "              icon,\n              label: isCreatedByUser ? label : message?.sender || label,\n              hoverLabel: isCreatedByUser ? hoverLabel : message?.model || hoverLabel,"],
     ["  const isUserSide = isCreatedByUser && !isSystem;", `  const isUserSide = isCreatedByUser && !isSystem;
   const settingsChanges = isUserSide
     ? (message as (typeof message & { xim3kChanges?: string[] }))?.xim3kChanges
@@ -395,6 +397,14 @@ export async function applyOverlay(source) {
     ["      <HeaderLabel label={label} hoverLabel={hoverLabel} />\n      {align === 'start' && (", "      <HeaderLabel label={label} hoverLabel={hoverLabel} />\n      {align === 'start' && meterMessageId != null && AuthorMeter != null && <AuthorMeter messageId={meterMessageId} />}\n      {align === 'start' && ("],
     ["              align: isCreatedByUser ? 'end' : 'start',\n", "              align: isCreatedByUser ? 'end' : 'start',\n              meterMessageId: isCreatedByUser ? undefined : message?.messageId,\n"],
   ], join(source, "packages", "chat", "src", "components", "messages"));
+  const messages = join(source, "packages", "chat", "src", "components", "messages");
+  await patch("HeaderLabel.tsx", [
+    ["  if (!hoverLabel || hoverLabel === label) {", `  if (label) return <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+      <span title={label} style={{overflowWrap:'anywhere'}}>{label}</span>
+      {hoverLabel && label !== hoverLabel && <small className="text-text-secondary">{hoverLabel}</small>}
+    </span>;
+    if (!hoverLabel || hoverLabel === label) {`],
+  ], messages);
   await patch("ExportAndShareMenu.tsx", [
     ["  handoffItem,\n", "  handoffItem,\n  projectItems = [],\n"],
     ["  handoffItem?: MenuItemProps;", "  handoffItem?: MenuItemProps;\n  projectItems?: MenuItemProps[];"],

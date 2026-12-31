@@ -68,6 +68,24 @@ pub struct Provider {
     created_at: u64,
 }
 impl Provider {
+    fn display_label(&self, providers: &[Provider]) -> String {
+        let base = |p: &Provider| {
+            let name = p.label.trim();
+            p.email.as_deref().and_then(sign_in::masked_label)
+                .or_else(|| sign_in::masked_label(name))
+                .unwrap_or_else(|| {
+                    if name.is_empty() || name == "Account" || name.contains(['@','/','\\',':']) ||
+                       name.chars().any(char::is_control) || (!name.contains(' ') && name.len()>24) {
+                        "Account".to_owned()
+                    } else { name.to_owned() }
+                })
+        };
+        let name = base(self);
+        if name == "Account" || providers.iter().any(|p| p.id != self.id && base(p)==name) {
+            format!("{} · {}",name, self.id.chars().take(6).collect::<String>())
+        } else {name}
+    }
+
     fn default_for(kind: &str, label: &str) -> Self {
         Provider {
             id: Uuid::new_v4().to_string(),
@@ -130,6 +148,8 @@ pub struct Session {
     project_id: String,
     provider_instance_id: String,
     title: String,
+    #[serde(default)]
+    title_set_by_user: Option<bool>,
     provider_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     needs_handoff: bool,
@@ -192,6 +212,7 @@ pub struct AttachmentIn {
 }
 #[derive(Default)]
 pub struct SendOpts {
+    pub topic: Option<String>,
     pub provider_id: Option<String>,
     pub model: Option<String>,
     pub effort: Option<Effort>,
@@ -639,16 +660,9 @@ impl State {
                 .iter()
                 .cloned()
                 .map(|mut provider| {
-                    if let Some(label) = provider
-                        .email
-                        .take()
-                        .as_deref()
-                        .and_then(sign_in::masked_label)
-                    {
-                        provider.label = label;
-                    } else if provider.label.contains('@') {
-                        provider.label = "Account".into();
-                    }
+                    provider.label = provider.display_label(&self.data.providers);
+                    provider.email = None;
+                    provider.profile_dir = provider.profile_dir.map(|_| "managed".into());
                     provider
                 })
                 .collect(),
@@ -753,6 +767,7 @@ impl State {
             orchestrator: false,
             project_id: project_id.into(),
             provider_instance_id: provider_id.into(),
+            title_set_by_user: Some(parent.is_some()),
             title: title.map_or(Ok(DEFAULT_TITLE.into()), |t| clean(t, "Title"))?,
             provider_session_id: None,
             needs_handoff: false,
@@ -776,6 +791,7 @@ impl State {
             return Err("The orchestrator cannot be renamed.".into());
         }
         self.data.sessions[i].title = clean(title, "Title")?;
+        self.data.sessions[i].title_set_by_user = Some(true);
         self.dirty_data = true;
         Ok(())
     }
@@ -1376,6 +1392,7 @@ pub async fn agent_get_session(
 pub async fn agent_send(
     session_id: String,
     prompt: String,
+    topic: Option<String>,
     model: Option<String>,
     effort: Option<Effort>,
     clear_effort: Option<bool>,
@@ -1389,6 +1406,7 @@ pub async fn agent_send(
 ) -> Result<(), String> {
     let agent = agent.inner().clone();
     let opts = SendOpts {
+        topic,
         provider_id,
         model,
         effort,

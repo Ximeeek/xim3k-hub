@@ -157,23 +157,7 @@ impl Agent {
             if !account.enabled {
                 return Err("Provider is off. Switch provider or enable it in Settings.".into());
             }
-            let ordinal = s
-                .data
-                .providers
-                .iter()
-                .filter(|item| item.kind == account.kind)
-                .position(|item| item.id == account.id)
-                .unwrap_or(0)
-                + 1;
-            let label = account.label.trim();
-            let account_label = if label.is_empty()
-                || label.contains(['@', '/', '\\', ':'])
-                || (!label.contains(' ') && label.chars().count() > 24)
-            {
-                format!("Account {ordinal}")
-            } else {
-                label.to_owned()
-            };
+            let account_label = account.display_label(&s.data.providers);
             if s.removing_providers.contains(&account.id) {
                 return Err(
                     "This provider is disconnecting. Try the message again when it finishes."
@@ -271,8 +255,8 @@ impl Agent {
             let Some(session) = s.data.sessions.iter_mut().find(|x| x.id == sid) else {
                 return Err("Unknown session.".into());
             };
-            if session.title == DEFAULT_TITLE && !prompt.trim().is_empty() {
-                session.title = cap(prompt.trim(), 60);
+            if session.title_set_by_user == Some(false) && session.title == DEFAULT_TITLE && !prompt.trim().is_empty() {
+                session.title = cap(opts.topic.as_deref().unwrap_or(prompt.trim()), 60);
             }
             if let Some(config) = retained_settings {
                 session.model = config.model;
@@ -354,7 +338,7 @@ impl Agent {
             }
         };
         self.flush()?;
-        if opts.provider_id.is_some() {
+        if opts.provider_id.is_some() || opts.topic.is_some() {
             self.emit_state();
         }
 

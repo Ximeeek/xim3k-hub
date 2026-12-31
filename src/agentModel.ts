@@ -15,6 +15,7 @@ export const effortLabel = (effort: string): string =>
 /** The backend may send epoch seconds, epoch milliseconds or an ISO string. */
 export type Stamp = number | string;
 export interface AgentSession {
+  titleSetByUser?: boolean | null;
   id: string;
   projectId: string;
   providerInstanceId: string;
@@ -285,7 +286,21 @@ export function relativeTime(stamp: Stamp, now = Date.now()) {
 }
 export const middleTruncate = (text: string, max = 44) =>
   text.length <= max ? text : `${text.slice(0, Math.ceil((max - 1) / 2))}…${text.slice(text.length - Math.floor((max - 1) / 2))}`;
-export const titleFromPrompt = (prompt: string) => middleTruncate(prompt.trim().split(/\r?\n/)[0], 48) || "New session";
+export function titleFromPrompt(prompt: string) {
+  const subject = prompt.trim()
+    .replace(/^(?:hey|hi|hello|cześć|hej|siema|dzień dobry)(?=[\s,!.?]|$)[\s,!.?]*/iu, "")
+    .replace(/^(?:could you|can you|please|czy możesz|proszę|możesz)\s+/iu, "")
+    .replace(/^(?:help me with|pomóż mi z|tell me about|opowiedz mi o|write (?:me )?(?:an? )?|napisz (?:mi )?)\s*/iu, "")
+    .replace(/^[#*>\s]+/u, "").split(/[\r\n]|[.!?]\s/u)[0].replace(/\s+/g," ").trim();
+  if (!subject) return "New chat";
+  const words = subject.split(" ");
+  let title = words.shift()!;
+  for (const word of words.slice(0, 8)) {
+    if (Array.from(title + " " + word).length > 58) break;
+    title += " " + word;
+  }
+  return Array.from(title).slice(0, 58).join("");
+}
 
 // ---- tool and text rendering helpers ----
 const SUMMARY_KEYS = ["command", "file_path", "path", "pattern", "url", "query", "description"];

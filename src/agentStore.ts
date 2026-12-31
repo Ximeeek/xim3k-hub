@@ -29,7 +29,7 @@ export type AgentSnapshot = {
   /** By provider instance id; filled by `refreshUsage` and the `agent-usage` event. */
   usage: Readonly<Record<string, ProviderUsage>>;
 };
-export interface SendOptions { providerId?: string; model?: string | null; effort?: Effort | null; mode?: AgentMode; attachments?: AttachmentPayload[]; messageId?: string; turnSettings?: TurnConfiguration; retryMessageId?: string }
+export interface SendOptions { topic?: string; providerId?: string; model?: string | null; effort?: Effort | null; mode?: AgentMode; attachments?: AttachmentPayload[]; messageId?: string; turnSettings?: TurnConfiguration; retryMessageId?: string }
 
 /** App-owned so sessions keep updating their status dots while another page is open.
  * Checkpoint commands propagate errors to their dialog.
@@ -155,7 +155,7 @@ export class AgentStore {
         transcripts: { ...this.snapshot.transcripts, [sessionId]: { messages, status: session.status, lastRun: null } } });
     } catch (failure) { this.fail(failure); }
   };
-  send = async (sessionId: string, prompt: string, { providerId, model, effort, mode, attachments, messageId, turnSettings, retryMessageId }: SendOptions = {}) => {
+  send = async (sessionId: string, prompt: string, { topic, providerId, model, effort, mode, attachments, messageId, turnSettings, retryMessageId }: SendOptions = {}) => {
     const names = attachments?.map((a) => ({ name: a.name, kind: attachmentKind(a.mime) }));
     const transcript = this.snapshot.transcripts[sessionId] ?? emptyTranscript();
     // Optimistic: the backend persists the same values with the turn and a `session` event corrects the model.
@@ -176,7 +176,7 @@ export class AgentStore {
     });
     try {
       await this.transport.call("agent_send", {
-        sessionId, prompt, model: model === null ? "" : model, effort: effort ?? undefined,
+        sessionId, prompt, topic, model: model === null ? "" : model, effort: effort ?? undefined,
         ...(effort === null && { clearEffort: true }),
         mode, attachments, messageId, retryMessageId, ...(providerId && { providerId }),
       });

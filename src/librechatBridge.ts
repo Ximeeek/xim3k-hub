@@ -105,6 +105,7 @@ type ToolTracker = {
 };
 
 type ActiveStream = {
+  accountLabel: string;
   streamId: string;
   sessionId: string;
   conversationId: string;
@@ -435,7 +436,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         return {
           conversationId: session.id,
           title: session.title || "New Chat",
-          titleSetByUser: true,
+          titleSetByUser: session.titleSetByUser !== false,
           endpoint: idToEndpoint.get(providerId) ?? endpointType,
           endpointType,
           model: modelMap.toDisplay(session.model),
@@ -567,7 +568,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         conversationId: sessionId,
         parentMessageId: parentId,
         isCreatedByUser: false,
-        sender: turn?.accountLabel ?? (provider?.label || (provider ? providerName(provider.kind) : "Assistant")),
+        sender: turn?.accountLabel ?? "Unknown account",
+        xim3kProvider: turn?.providerKind,
         endpoint: pendingHasSubagent ? "agents" : turnEndpoint,
         model: turnModel,
         ...(pendingRetryable && { xim3kRetryable: true }),
@@ -1131,7 +1133,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         conversationId: stream.conversationId,
         parentMessageId: String(requestMessage.messageId),
         isCreatedByUser: false,
-        sender: "Assistant",
+        sender: stream.accountLabel,
         endpoint: stream.endpoint,
         model: stream.model,
         text: fatalErrorText ?? "",
@@ -1243,7 +1245,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       const requestedProject = typeof body.chatProjectId === "string" ? body.chatProjectId : "";
       const project = resolveProject(requestedProject);
       if (requestedProject && !project) return apiError("Project not found.", 404);
-      const createdId = await store.createSession(project?.id ?? STANDALONE_PROJECT_ID, provider.id, titleFromPrompt(rawText));
+      const createdId = await store.createSession(project?.id ?? STANDALONE_PROJECT_ID, provider.id, titleFromPrompt(rawText || attachments[0]?.name || ""));
       if (!createdId) {
         return apiError(store.getSnapshot().error || "Failed to create chat session.", 400);
       }
@@ -1317,11 +1319,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     if (!retryingUser && history.some(message => message.id === userMessageId)) {
       return apiError("This message has already been submitted.", 409);
     }
-    const ordinal = currentSnap.state.providers.filter(item => item.kind === provider.kind)
-      .findIndex(item => item.id === provider.id) + 1;
-    const label = provider.label.trim();
-    const accountLabel = !label || /[@/:\\]/.test(label) || (!label.includes(" ") && label.length > 24)
-      ? `Account ${ordinal}` : label;
+    const accountLabel = provider.label || "Account";
     const turnSettings: TurnConfiguration = retryingUser?.turnSettings ?? {
       providerId: provider.id, providerKind: provider.kind, accountLabel,
       model: resolvedBackendModel,
@@ -1342,6 +1340,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       startIndex,
       endpoint: resolvedEndpoint,
       model: displayModel,
+      accountLabel: turnSettings.accountLabel,
       providerId: provider.id,
       onRetryStatus: actions?.retryStatus,
       active: true,
@@ -1403,6 +1402,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
 
     void store.send(session.id, rawText, {
       messageId: userMessageId, turnSettings,
+      ...(session.titleSetByUser === false && session.title === "New chat" && { topic: titleFromPrompt(rawText) }),
       ...(retryingUser && { retryMessageId: retryingUser.id }),
       ...(switchingProvider && { providerId: provider.id }),
       ...(modelToSend !== undefined && { model: modelToSend }),
