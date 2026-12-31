@@ -1559,3 +1559,50 @@ fn input_requests_and_completion_emit_only_generic_single_use_notices() {
     agent.terminal_notice(&sid, true);
     assert!(notices.try_recv().is_err());
 }
+
+#[test]
+fn discovery_blocks_concurrent_and_restarted_unauthenticated_probes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    static DRIVER: Driver = Driver {
+        kind: "grok",
+        label: "Grok",
+        binaries: &["fixture"],
+        home_env: Some("GROK_HOME"),
+        login_args: &["login"],
+        open: |_| unreachable!(),
+        usage: |_| unreachable!(),
+        models: |_| {
+            CALLS.fetch_add(1, Ordering::SeqCst);
+            Err("Authentication required".into())
+        },
+    };
+    let (dir, hub) = agent();
+    let id = hub.add_provider("grok", "Fixture").unwrap().id;
+    for instance in [hub.clone(), hub.clone()] {
+        instance.0.test_driver.set(&DRIVER).ok();
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    assert!(
+                        instance
+                            .models_within(&id, Duration::from_secs(2))
+                            .unwrap()
+                            .authentication_required
+                    )
+                });
+            }
+        });
+    }
+    hub.flush().unwrap();
+    drop(hub);
+    let restored = Agent::new(dir.path());
+    restored.0.test_driver.set(&DRIVER).ok().unwrap();
+    assert!(
+        restored
+            .models_within(&id, Duration::from_secs(2))
+            .unwrap()
+            .authentication_required
+    );
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+}

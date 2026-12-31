@@ -346,6 +346,7 @@ impl Connection {
 pub(super) fn models(profile: Option<&str>) -> Result<ModelList, String> {
     let mut config = Connection::load(profile)?;
     Ok(ModelList {
+        authentication_required: false,
         error: None,
         models: std::mem::take(&mut config.models)
             .into_iter()

@@ -12,7 +12,7 @@ pub const DRIVER: Driver = Driver {
     kind: "grok",
     label: "Grok",
     binaries: &["grok"],
-    home_env: None,
+    home_env: Some("GROK_HOME"),
     login_args: &["login"],
     open,
     models,
@@ -23,11 +23,33 @@ fn acp_config() -> AcpConfig {
     AcpConfig::new(&["acp"])
 }
 
+pub(crate) fn require_credentials(env: &[(String, String)]) -> Result<(), String> {
+    let home = env
+        .iter()
+        .find(|(k, _)| k == "GROK_HOME")
+        .map(|(_, v)| std::path::PathBuf::from(v))
+        .or_else(|| std::env::var_os("GROK_HOME").map(Into::into))
+        .or_else(|| dirs::home_dir().map(|p| p.join(".grok")));
+    if home.is_some_and(|p| {
+        p.join("auth.json")
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 2)
+    }) || (!env.iter().any(|(k, _)| k == "GROK_HOME")
+        && std::env::var("XAI_API_KEY").is_ok_and(|v| !v.trim().is_empty()))
+    {
+        Ok(())
+    } else {
+        Err("Authentication required".into())
+    }
+}
+
 fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
+    require_credentials(&launch.env)?;
     acp::open(launch, acp_config())
 }
 
 fn models(probe: &Probe) -> Result<Vec<ModelInfo>, String> {
+    require_credentials(&probe.env)?;
     acp::probe_models(probe, &acp_config())
 }
 

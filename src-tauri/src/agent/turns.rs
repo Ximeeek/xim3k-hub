@@ -958,7 +958,7 @@ impl Agent {
                 self.apply_event_value(
                     sid,
                     Some(adapter_id),
-                    json!({"kind": "error", "message": message, "retryable": true}),
+                    json!({"kind": "error", "message": message, "retryable": !providers::auth_error(&message)}),
                 );
                 return;
             }

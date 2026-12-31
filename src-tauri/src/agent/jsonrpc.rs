@@ -114,6 +114,9 @@ impl Rpc {
                         .and_then(|map| map.remove(&id));
                     if let Some(sender) = sender {
                         let result = match msg.get_mut("error") {
+                            Some(error) if error["code"] == -32000 => {
+                                Err("Authentication required".into())
+                            }
                             Some(error) => Err(error["message"]
                                 .as_str()
                                 .map_or_else(|| error.to_string(), str::to_owned)),
@@ -161,6 +164,10 @@ impl Rpc {
     }
 
     pub fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        let timeout = super::providers::remaining(timeout);
+        if timeout.is_zero() {
+            return Err(format!("{method} timed out."));
+        }
         match self.request(method, params)?.recv_timeout(timeout) {
             Ok(result) => result,
             Err(mpsc::RecvTimeoutError::Timeout) => Err(format!("{method} timed out.")),

@@ -354,6 +354,7 @@ export default function Providers() {
                 onCheckedChange={(allow) => void changeAccount('sub-agent', { id, allow })} />
             </div>}
             {provider.kind !== 'api' && <Action icon={LogIn} label="Log in" disabled={busy} onClick={() => void run(async () => {
+              if (provider.kind === 'grok') return signIn('grok');
               await api('providers/login', { id });
               showToast({ message: loginHint[provider.kind] || 'Sign in in the console window.', status: 'success' });
             })} />}

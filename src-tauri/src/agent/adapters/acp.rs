@@ -36,7 +36,6 @@ pub(crate) struct AcpConfig {
     pub allow_fs_read: bool,
     pub allow_fs_write: bool,
     pub accepts_unadvertised_http_mcp: bool,
-    pub authenticate_eagerly: bool,
     pub allow_always_on_permission: bool,
     pub ignore_subtask_updates: bool,
     pub resolve_model: Option<fn(&str, &SessionState) -> String>,
@@ -51,7 +50,6 @@ impl AcpConfig {
             allow_fs_read: true,
             allow_fs_write: true,
             accepts_unadvertised_http_mcp: false,
-            authenticate_eagerly: false,
             allow_always_on_permission: true,
             ignore_subtask_updates: false,
             resolve_model: None,
@@ -103,19 +101,12 @@ pub(crate) struct SessionState {
 }
 
 #[derive(Clone, Debug)]
-struct AuthMethod {
-    id: String,
-    kind: String,
-}
-
-#[derive(Clone, Debug)]
 struct InitInfo {
     is_v2: bool,
     load_session: bool,
     resume_session: bool,
     http_mcp: bool,
     supports_images: bool,
-    auth_methods: Vec<AuthMethod>,
 }
 
 #[derive(Clone, Debug)]
@@ -276,12 +267,6 @@ pub(crate) fn open(launch: Launch, config: AcpConfig) -> Result<Box<dyn Adapter>
     let peer = raw_rpc.peer();
 
     let init = initialize_connection(&raw_rpc, &config)?;
-    if config.authenticate_eagerly {
-        if let Some(method) = choose_auth_method(&init.auth_methods) {
-            authenticate(&raw_rpc, init.is_v2, &method)?;
-        }
-    }
-
     let mcp_servers = build_mcp_servers(
         launch.mcp.as_ref(),
         init.http_mcp || config.accepts_unadvertised_http_mcp,
@@ -338,6 +323,11 @@ pub(crate) fn probe_models(probe: &Probe, config: &AcpConfig) -> Result<Vec<Mode
     let suppress_updates = Arc::new(AtomicBool::new(false));
     let closed = Arc::new(AtomicBool::new(false));
 
+    let config = &AcpConfig {
+        allow_fs_read: false,
+        allow_fs_write: false,
+        ..*config
+    };
     let rpc = spawn_acp_rpc(
         &probe.cli,
         &cwd,
@@ -350,11 +340,6 @@ pub(crate) fn probe_models(probe: &Probe, config: &AcpConfig) -> Result<Vec<Mode
     )?;
 
     let init = initialize_connection(&rpc, config)?;
-    if config.authenticate_eagerly {
-        if let Some(method) = choose_auth_method(&init.auth_methods) {
-            let _ = authenticate(&rpc, init.is_v2, &method);
-        }
-    }
     let session = setup_session(&rpc, &init, &cwd, None, &[], &suppress_updates)?;
     Ok(models_from_session(&session))
 }
@@ -378,7 +363,11 @@ fn spawn_acp_rpc(
         env,
         move |incoming, peer| match incoming {
             Incoming::Request { id, method, params } => {
-                handle_incoming_request(peer, id, &method, &params, &cwd_owned, &config);
+                if emit.is_none() {
+                    let _ = peer.fail(id, -32601, "Client requests unavailable during discovery");
+                } else {
+                    handle_incoming_request(peer, id, &method, &params, &cwd_owned, &config);
+                }
             }
             Incoming::Notification { method, params } => {
                 if method == "session/update" {
@@ -397,7 +386,7 @@ fn spawn_acp_rpc(
                     let trimmed = stderr.trim();
                     if !trimmed.is_empty() {
                         emit(Event::Error {
-                            message: format!("ACP agent exited: {trimmed}"),
+                            message: "ACP agent exited with an error.".into(),
                         });
                     }
                     emit(Event::Exited);
@@ -609,61 +598,12 @@ fn parse_initialize_response(resp: &Value) -> InitInfo {
         .as_bool()
         .unwrap_or(true);
 
-    let auth_methods = resp["authMethods"]
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    let id = item
-                        .get("id")
-                        .or_else(|| item.get("methodId"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())?
-                        .to_owned();
-                    let kind = item["type"]
-                        .as_str()
-                        .unwrap_or("agent")
-                        .to_ascii_lowercase();
-                    Some(AuthMethod { id, kind })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-
     InitInfo {
         is_v2,
         load_session,
         resume_session,
         http_mcp,
         supports_images,
-        auth_methods,
-    }
-}
-
-fn choose_auth_method(methods: &[AuthMethod]) -> Option<String> {
-    methods
-        .iter()
-        .find(|m| m.kind == "agent")
-        .or_else(|| methods.iter().find(|m| m.kind != "terminal"))
-        .or_else(|| methods.first())
-        .map(|m| m.id.clone())
-}
-
-fn authenticate(rpc: &Rpc, is_v2: bool, method_id: &str) -> Result<(), String> {
-    let payload = json!({ "methodId": method_id });
-    let (primary, fallback) = if is_v2 {
-        ("auth/login", "authenticate")
-    } else {
-        ("authenticate", "auth/login")
-    };
-    match rpc.call(primary, payload.clone(), CONTROL_TIMEOUT) {
-        Ok(_) => Ok(()),
-        Err(err) if is_method_not_found(&err) => {
-            rpc.call(fallback, payload, CONTROL_TIMEOUT).map(|_| ())
-        }
-        Err(err) => Err(err),
     }
 }
 
@@ -676,35 +616,22 @@ fn setup_session(
     suppress_updates: &AtomicBool,
 ) -> Result<SessionState, String> {
     let cwd_str = cwd.to_string_lossy().into_owned();
-    let call_with_auth_retry =
-        |method: &str, params: Value, suppress: bool| -> Result<Value, String> {
-            if suppress {
-                suppress_updates.store(true, Ordering::Release);
+    let session_call = |method: &str, params: Value, suppress: bool| -> Result<Value, String> {
+        if suppress {
+            suppress_updates.store(true, Ordering::Release);
+        }
+        let first = rpc.call(method, params, SESSION_TIMEOUT);
+        if suppress {
+            suppress_updates.store(false, Ordering::Release);
+        }
+        first.map_err(|err| {
+            if looks_like_auth_required(&err) {
+                "Authentication required".to_owned()
+            } else {
+                err
             }
-            let first = rpc.call(method, params.clone(), SESSION_TIMEOUT);
-            if suppress {
-                suppress_updates.store(false, Ordering::Release);
-            }
-            match first {
-                Ok(val) => Ok(val),
-                Err(err) if looks_like_auth_required(&err) => {
-                    let Some(method_id) = choose_auth_method(&init.auth_methods) else {
-                        return Err(err);
-                    };
-                    authenticate(rpc, init.is_v2, &method_id)?;
-                    if suppress {
-                        suppress_updates.store(true, Ordering::Release);
-                    }
-                    let retry = rpc.call(method, params, SESSION_TIMEOUT);
-                    if suppress {
-                        suppress_updates.store(false, Ordering::Release);
-                    }
-                    retry
-                }
-                Err(err) => Err(err),
-            }
-        };
-
+        })
+    };
     if let Some(rid) = resume_id.map(str::trim).filter(|s| !s.is_empty()) {
         if init.load_session {
             let params = json!({
@@ -712,7 +639,14 @@ fn setup_session(
                 "cwd": cwd_str,
                 "mcpServers": mcp_servers,
             });
-            if let Ok(resp) = call_with_auth_retry("session/load", params, true) {
+            let response = session_call("session/load", params, true);
+            if response
+                .as_ref()
+                .is_err_and(|e| looks_like_auth_required(e))
+            {
+                return Err("Authentication required".into());
+            }
+            if let Ok(resp) = response {
                 return Ok(parse_session_response(
                     &resp,
                     Some(rid),
@@ -727,7 +661,14 @@ fn setup_session(
                 "cwd": cwd_str,
                 "mcpServers": mcp_servers,
             });
-            if let Ok(resp) = call_with_auth_retry("session/resume", params, true) {
+            let response = session_call("session/resume", params, true);
+            if response
+                .as_ref()
+                .is_err_and(|e| looks_like_auth_required(e))
+            {
+                return Err("Authentication required".into());
+            }
+            if let Ok(resp) = response {
                 return Ok(parse_session_response(
                     &resp,
                     Some(rid),
@@ -738,7 +679,7 @@ fn setup_session(
         }
     }
 
-    let resp = call_with_auth_retry(
+    let resp = session_call(
         "session/new",
         json!({
             "cwd": cwd_str,
@@ -1879,6 +1820,34 @@ mod tests {
     use std::sync::Mutex as StdMutex;
 
     #[test]
+    fn discovery_never_starts_browser_auth() {
+        const FIXTURE: &str = r#"
+          const fs = require('node:fs');
+          require('node:readline').createInterface({input: process.stdin}).on('line', line => {
+            const {id,method}=JSON.parse(line);
+            fs.appendFileSync(process.env.TRACE, method+'\n');
+            const result = {authMethods:[{id:'browser',type:'agent'}]};
+            const error = {code:-32000,message:'Authentication required'};
+            console.log(JSON.stringify({jsonrpc:'2.0',id,...(method==='initialize'?{result}:{error})}));
+          });
+        "#;
+        let temp = tempfile::tempdir().unwrap();
+        let trace = temp.path().join("methods");
+        let probe = Probe {
+            cli: "node".into(),
+            env: vec![("TRACE".into(), trace.display().to_string())],
+        };
+        let config = AcpConfig::new(&["-e", FIXTURE]);
+        for _ in 0..3 {
+            assert!(probe_models(&probe, &config).is_err());
+        }
+        assert_eq!(
+            fs::read_to_string(trace).unwrap(),
+            "initialize\nsession/new\n".repeat(3)
+        );
+    }
+
+    #[test]
     fn base64_encodes_rfc4648_vectors() {
         assert_eq!(encode_base64(b""), "");
         assert_eq!(encode_base64(b"f"), "Zg==");
@@ -1907,10 +1876,6 @@ mod tests {
         assert!(!info.resume_session);
         assert!(info.http_mcp);
         assert!(!info.supports_images);
-        assert_eq!(
-            choose_auth_method(&info.auth_methods).as_deref(),
-            Some("agent-auth")
-        );
 
         let v2 = json!({
             "protocolVersion": 2,
@@ -1927,10 +1892,6 @@ mod tests {
         assert!(!info2.load_session);
         assert!(info2.resume_session);
         assert!(info2.http_mcp);
-        assert_eq!(
-            choose_auth_method(&info2.auth_methods).as_deref(),
-            Some("grok-login")
-        );
     }
 
     #[test]

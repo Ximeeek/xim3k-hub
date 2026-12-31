@@ -56,6 +56,11 @@ fn cli_search_dirs() -> Vec<PathBuf> {
         .chain(npm)
         .chain(local)
         .chain(agy)
+        .chain(
+            std::env::var_os("LOCALAPPDATA")
+                .map(|a| PathBuf::from(a).join("Microsoft/WinGet/Links")),
+        )
+        .chain(dirs::home_dir().map(|h| h.join(".grok/bin")))
         .collect()
 }
 
@@ -83,7 +88,15 @@ pub(super) fn find_cli_in(binaries: &[&str], dirs: &[PathBuf]) -> Option<PathBuf
                 })
             })
         })
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| {
+            // Grok also installs agent.exe. Never use that alias for Cursor.
+            let grok_dir = candidate.parent().is_some_and(|p|p.ends_with(".grok/bin"));
+            candidate.is_file() && (!grok_dir || binaries==["grok"])
+        })
+        .or_else(|| {
+            if binaries != ["grok"] {return None;}
+            dirs.iter().filter(|dir|dir.ends_with(".grok/bin")).map(|d|d.join("agent.exe")).find(|p|p.is_file())
+        })
 }
 
 /// Resolves the first existing executable for `binaries` in PATH, npm, `~/.local/bin`, or `%LOCALAPPDATA%\agy\bin`.
@@ -135,17 +148,34 @@ pub(super) fn login_command(
     command
 }
 
-fn run_with_timeout<T: Send + 'static>(
-    timeout: Duration,
-    timeout_msg: &str,
-    f: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let _ = tx.send(f());
-    });
-    rx.recv_timeout(timeout)
-        .map_err(|_| timeout_msg.to_owned())?
+pub(super) fn auth_error(error: &str) -> bool {
+    let text = error.to_ascii_lowercase();
+    [
+        "authentication required",
+        "unauthorized",
+        "not signed in",
+        "login required",
+        "-32000",
+    ]
+    .iter()
+    .any(|v| text.contains(v))
+}
+
+thread_local! { static DEADLINE:std::cell::Cell<Option<Instant>>=const {std::cell::Cell::new(None)}; }
+fn with_deadline<T>(timeout: Duration, f: impl FnOnce() -> T) -> T {
+    struct Reset(Option<Instant>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            DEADLINE.set(self.0);
+        }
+    }
+    let _reset = Reset(DEADLINE.replace(Some(Instant::now() + timeout)));
+    f()
+}
+pub(super) fn remaining(timeout: Duration) -> Duration {
+    DEADLINE.get().map_or(timeout, |d| {
+        timeout.min(d.saturating_duration_since(Instant::now()))
+    })
 }
 
 pub(super) fn probe_version(
@@ -447,9 +477,23 @@ impl Agent {
         if kind == "api" {
             return super::api::models(profile.as_deref());
         }
+        let gate = lock(&self.0.discovery)
+            .entry(id.into())
+            .or_default()
+            .clone();
+        let _guard = lock(&gate);
+        let required = || ModelList {
+            authentication_required: true,
+            models: vec![],
+            error: Some("Authentication required".into()),
+        };
+        if self.with(|s| s.data.auth_required.contains(id)) {
+            return Ok(required());
+        }
         if let Some((at, models)) = lock(&self.0.models_cache).get(id) {
             if at.elapsed() < MODELS_TTL {
                 return Ok(ModelList {
+                    authentication_required: false,
                     models: models.clone(),
                     error: None,
                 });
@@ -460,6 +504,7 @@ impl Agent {
             Ok(cli) => cli,
             Err(error) => {
                 return Ok(ModelList {
+                    authentication_required: false,
                     models: Vec::new(),
                     error: Some(error),
                 });
@@ -467,18 +512,32 @@ impl Agent {
         };
         let env = profile_env(driver, profile.as_deref());
         let probe = Probe { cli, env };
-        let result = run_with_timeout(timeout, "The agent did not answer in time.", move || {
-            (driver.models)(&probe)
-        });
+        let started = Instant::now();
+        let result = with_deadline(timeout, || (driver.models)(&probe));
+        let result = if started.elapsed() > timeout {
+            Err("The agent did not answer in time.".into())
+        } else {
+            result
+        };
         Ok(match result {
             Ok(models) => {
                 lock(&self.0.models_cache).insert(id.into(), (Instant::now(), models.clone()));
                 ModelList {
+                    authentication_required: false,
                     models,
                     error: None,
                 }
             }
+            Err(error) if auth_error(&error) => {
+                self.with(|s| {
+                    s.data.auth_required.insert(id.into());
+                    s.dirty_data = true;
+                });
+                self.flush_soon();
+                required()
+            }
             Err(error) => ModelList {
+                authentication_required: false,
                 models: Vec::new(),
                 error: Some(cap(&error, 500)),
             },
@@ -530,11 +589,7 @@ impl Agent {
                                 let cli = self.cli_for(driver)?;
                                 let env = profile_env(driver, profile.as_deref());
                                 let probe = Probe { cli, env };
-                                run_with_timeout(
-                                    USAGE_TIMEOUT,
-                                    "The agent did not answer in time.",
-                                    move || (driver.usage)(&probe),
-                                )
+                                with_deadline(USAGE_TIMEOUT, || (driver.usage)(&probe))
                             })();
                             self.with(|state| {
                                 if state.provider(id).is_err() {
@@ -572,10 +627,19 @@ impl Agent {
             return Err("Opening a login terminal is not supported on this platform yet.".into());
         }
         let driver = self.resolve_driver(&kind)?;
+        if kind == "grok" {
+            return Err("Use the Grok sign-in dialog.".into());
+        }
         let cli = find_cli(driver.binaries);
         login_command(driver, profile.as_deref(), cli.as_deref())
             .status()
             .map_err(|e| format!("Could not open a terminal: {e}"))?;
+        self.with(|s| {
+            s.data.auth_required.remove(id);
+            s.dirty_data = true;
+        });
+        lock(&self.0.models_cache).remove(id);
+        self.flush_soon();
         Ok(())
     }
 }
@@ -617,6 +681,15 @@ mod version_tests {
         assert!(!older("1.0.0", "1.0.0"));
     }
 
+    #[test]
+    fn grok_agent_alias_cannot_be_probed_by_cursor() {
+        let root=tempfile::tempdir().unwrap();
+        let dirs=[root.path().join(".grok/bin")];
+        std::fs::create_dir_all(&dirs[0]).unwrap();
+        std::fs::write(dirs[0].join("agent.exe"),[]).unwrap();
+        assert!(super::find_cli_in(&["cursor-agent","agent"],&dirs).is_none());
+        assert_eq!(super::find_cli_in(&["grok"],&dirs),Some(dirs[0].join("agent.exe")));
+    }
     #[test]
     fn recognizes_official_npm_packages() {
         assert_eq!(npm_package("codex"), Some("@openai/codex"));

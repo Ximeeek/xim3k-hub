@@ -254,6 +254,10 @@ fn authorization_url(kind: &str, line: &str) -> Option<reqwest::Url> {
                 "gemini",
                 "accounts.google.com",
                 "/o/oauth2/v2/auth" | "/o/oauth2/auth"
+            ) | (
+                "grok",
+                "accounts.x.ai" | "auth.x.ai" | "accounts.grok.com",
+                "/oauth2/authorize" | "/oauth/authorize" | "/authorize"
             ) | ("codex", "auth.openai.com", "/oauth/authorize")
                 | (
                     "claude",
@@ -504,6 +508,14 @@ impl Agent {
                         .into(),
                 );
             }
+            if driver.kind == "grok" {
+                let probe = Probe {
+                    cli: cli.clone(),
+                    env: env.clone(),
+                };
+                (driver.models)(&probe)
+                    .map_err(|_| "Could not verify the Grok session. Retry sign-in.")?;
+            }
             let email = account_email(driver.kind, &cli, &env);
             // Older profiles have no stored email. Probe only the same provider, using
             // the CLI's account response. Keep its credentials in the original profile.
@@ -618,6 +630,11 @@ impl Agent {
         drop(slot);
         self.emit_state();
         if let Some(id) = connected {
+            self.with(|s| {
+                s.data.auth_required.remove(&id);
+                s.dirty_data = true;
+            });
+            lock(&self.0.models_cache).remove(&id);
             lock(&self.0.usage).invalidate_limits(&id);
             self.flush_soon();
             if self.usage_inner(Some(&id), false).is_ok() {
@@ -653,4 +670,25 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn explicit_login_cancellation_reaps_the_only_browser_fixture() {
+    let dir=tempfile::tempdir().unwrap();
+    let trace=dir.path().join("login");
+    let env=[("TRACE".to_string(),trace.display().to_string())];
+    let cancelled=AtomicBool::new(false);
+    thread::scope(|scope| {
+        let worker=scope.spawn(|| wait_for_browser(std::path::Path::new("node"),
+            &["-e","require('node:fs').appendFileSync(process.env.TRACE,String(process.pid)+'\\n');setInterval(()=>{},1000)"],
+            &env,&cancelled,"grok",Arc::new(Mutex::new(CodeLogin::default()))));
+        let end=Instant::now()+Duration::from_secs(5);
+        while !trace.is_file() && Instant::now()<end {thread::sleep(Duration::from_millis(10));}
+        cancelled.store(true,Ordering::Release);
+        assert!(worker.join().unwrap().unwrap_err().contains("cancelled"));
+    });
+    let launched=fs::read_to_string(trace).unwrap();
+    assert_eq!(launched.lines().count(),1);
+    let status=io::command("node").args(["-e","try{process.kill(Number(process.argv[1]),0);process.exit(1)}catch(e){process.exit(e.code==='ESRCH'?0:2)}",launched.trim()]).status().unwrap();
+    assert!(status.success());
 }

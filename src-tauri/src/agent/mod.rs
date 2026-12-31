@@ -303,6 +303,7 @@ pub struct Message {
 #[serde(rename_all = "camelCase", default)]
 struct Data {
     dismissed_defaults: HashSet<String>,
+    auth_required: HashSet<String>,
     schema_version: u32,
     providers: Vec<Provider>,
     projects: Vec<Project>,
@@ -344,6 +345,8 @@ pub struct ModelInfo {
 }
 #[derive(Serialize)]
 pub struct ModelList {
+    #[serde(rename = "authenticationRequired")]
+    authentication_required: bool,
     models: Vec<ModelInfo>,
     error: Option<String>,
 }
@@ -675,6 +678,9 @@ impl State {
     fn seed_providers(&mut self, installed: &[&adapter::Driver]) -> bool {
         let mut changed = false;
         for driver in installed {
+            if driver.kind == "grok" {
+                continue;
+            }
             if !self.has_default(driver.kind) && !self.data.dismissed_defaults.contains(driver.kind)
             {
                 self.data
@@ -1129,6 +1135,7 @@ struct Inner {
     deleg: Mutex<Delegations>,
     task_changed: Condvar,
     mcp: OnceLock<Option<mcp::McpServer>>,
+    discovery: Mutex<HashMap<String, Arc<Mutex<()>>>>,
     models_cache: Mutex<HashMap<String, (Instant, Vec<ModelInfo>)>>,
     status_cache: Mutex<HashMap<String, (Instant, ProviderStatus)>>,
     usage: Mutex<usage::Usage>,
@@ -1157,6 +1164,7 @@ impl Agent {
             deleg: Mutex::new(Delegations::default()),
             task_changed: Condvar::new(),
             mcp: OnceLock::new(),
+            discovery: Mutex::default(),
             models_cache: Mutex::new(HashMap::new()),
             status_cache: Mutex::new(HashMap::new()),
             usage: Mutex::new(usage),

@@ -289,35 +289,14 @@ fn format_auth_error(err: &str) -> String {
     }
 }
 
-fn api_auth_method_from_env(env: &[(String, String)]) -> Option<&'static str> {
-    if env_val(env, "GEMINI_API_KEY").is_some() {
-        Some("gemini-api-key")
-    } else if env_val(env, "GOOGLE_API_KEY").is_some() {
-        Some("agent-platform")
-    } else {
-        None
-    }
-}
-
 fn call_session_setup(
     rpc: &Rpc,
     method: &str,
     params: Value,
-    env: &[(String, String)],
+    _env: &[(String, String)],
     timeout: Duration,
 ) -> Result<Value, String> {
-    match rpc.call(method, params.clone(), timeout) {
-        Ok(val) => Ok(val),
-        Err(err) if is_auth_required_error(&err) => {
-            if let Some(method_id) = api_auth_method_from_env(env) {
-                rpc.call("authenticate", json!({ "methodId": method_id }), timeout)?;
-                rpc.call(method, params, timeout)
-            } else {
-                Err(err)
-            }
-        }
-        Err(err) => Err(err),
-    }
+    rpc.call(method, params, timeout)
 }
 
 fn handle_process_closed(state: &Mutex<SharedState>, stderr: &str) {
@@ -2485,7 +2464,6 @@ mod tests {
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("CHROME_CRASHPAD_PIPE_NAME")));
         assert!(!env.iter().any(|(k, _)| k == "AGY_ACP_FORCE_FILE_STORAGE"));
-        assert_eq!(api_auth_method_from_env(&env), Some("agent-platform"));
 
         let env_gemini = build_env(&[
             ("GEMINI_HOME".into(), "C:\\profile".into()),
@@ -2494,10 +2472,6 @@ mod tests {
         assert!(env_gemini
             .iter()
             .any(|(k, v)| k == "AGY_ACP_FORCE_FILE_STORAGE" && v == "1"));
-        assert_eq!(
-            api_auth_method_from_env(&env_gemini),
-            Some("gemini-api-key")
-        );
     }
 
     #[test]
