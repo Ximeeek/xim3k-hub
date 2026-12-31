@@ -86,13 +86,19 @@ pub async fn run_shell(
         let exe = Path::new(&root).join("System32").join(shell);
         let key = (session_id, id);
         let cancel = Arc::new(AtomicBool::new(false));
-        {
+        // Check the grant and register the job under the same locks as agent_access.
+        agent.with(|s| {
+            let session = s.session(&key.0)?;
+            if s.full_access.get(&key.0) != Some(&session.provider_instance_id) {
+                return Err("Running local scripts requires Full access in this chat.".to_string());
+            }
             let mut jobs = lock(&agent.0.commands);
             if jobs.keys().any(|(sid,_)| sid == &key.0) {
                 return Err("Finish or cancel the current command in this chat first.".into());
             }
             jobs.insert(key.clone(), cancel.clone());
-        }
+            Ok(())
+        })?;
         let approved = window.dialog().message(format!(
             "Run with your Windows account? This can change files and access private data.\n\nInterpreter: {}\nDirectory: {}\n\n{}",exe.display(),cwd.display(),script))
             .parent(&window).title("Confirm local command").kind(MessageDialogKind::Warning)

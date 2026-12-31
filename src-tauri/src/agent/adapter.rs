@@ -54,6 +54,10 @@ impl TokenUsage {
     rename_all_fields = "camelCase"
 )]
 pub enum Event {
+    #[serde(skip)]
+    Request(super::requests::Request),
+    #[serde(skip)]
+    Resolved(Value),
     Status {
         status: Status,
     },
@@ -122,6 +126,7 @@ pub struct McpEndpoint {
 pub struct Launch {
     pub cwd: PathBuf,
     pub ephemeral: bool,
+    pub full_access: bool,
     /// Extra environment (provider profile directory).
     pub env: Vec<(String, String)>,
     /// Resolved provider executable.

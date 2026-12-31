@@ -126,6 +126,7 @@ impl State {
             .map(str::to_owned);
         let session = &mut self.data.sessions[session_index];
         if let Some(provider) = provider {
+            self.full_access.remove(&session.id);
             self.adapter_ids.remove(&session.id);
             session.provider_instance_id = provider;
             session.provider_session_id = None;
@@ -338,7 +339,17 @@ mod tests {
             "vaults": [{"path": root.path(), "label": "Notes", "selected": ["skill.md"]}]
         }))
         .unwrap();
+        agent.with(|s| {
+            let previous = s
+                .session(&orchestrator)
+                .unwrap()
+                .provider_instance_id
+                .clone();
+            assert_ne!(previous, provider.id);
+            s.full_access.insert(orchestrator.clone(), previous);
+        });
         let saved = agent.set_project_settings(&project.id, settings).unwrap();
+        assert!(!agent.with(|s| s.full_access.contains_key(&orchestrator)));
         let reloaded = Agent::new(root.path());
         assert!(saved == reloaded.project_settings(&project.id).unwrap());
         assert_eq!(

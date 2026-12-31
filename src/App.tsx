@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { NotificationSettings, useAgentNotifications } from "./AgentNotifications";
+import { findSession } from "./agentModel";
 import { createPortal } from "react-dom";
 import type { CSSProperties, ReactNode } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -472,6 +474,12 @@ export default function App() {
     sidebar.closeOnMobile();
   };
   const openAgent = () => navigate("agent");
+  const unreadNotice = useAgentNotifications(native,id=>{
+    if (findSession(agent.getSnapshot().state,id)) {
+      setTargetChat({id});
+      openAgent();
+    }
+  });
   const operate = async (action: McpAction, id: string) => {
     if (!native) {
       notify(
@@ -811,6 +819,7 @@ export default function App() {
               </div>
             </div>
             <div className="top-actions">
+              {unreadNotice}
               <ChatActivity store={agent} open={(id) => { setTargetChat({ id }); openAgent(); }} />
               <button type="button" className="theme-toggle"
                 aria-label={appearance.theme === "dark" ? "Switch to light theme" : "Switch to black theme"}
@@ -2088,6 +2097,7 @@ function Settings({
     <div className="settings-layout">
       <AppearanceSettings appearance={appearance} onAppearance={onAppearance} />
       <AppUpdateSettings updates={appUpdates} busy={busy} />
+      {isTauri() && <NotificationSettings />}
       <section className="settings-panel">
         <div className="settings-section-icon">
           <RefreshCw size={20} />

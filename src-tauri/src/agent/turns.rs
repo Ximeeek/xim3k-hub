@@ -215,6 +215,7 @@ impl Agent {
             }
             if switching {
                 let provider = provider.to_owned();
+                s.full_access.remove(sid);
                 s.adapter_ids.remove(sid);
                 let session = s.data.sessions.iter_mut().find(|x| x.id == sid).unwrap();
                 session.provider_instance_id = provider;
@@ -388,8 +389,17 @@ impl Agent {
     }
 
     fn dispatch_send(&self, sid: &str, turn: PendingTurn, saved: &[PathBuf]) -> Result<(), String> {
+        self.with(|s| {
+            if s.session(sid)
+                .is_ok_and(|session| session.parent_session_id.is_none())
+            {
+                s.notice_turns
+                    .insert(sid.to_string(), turn.message_id.clone());
+            }
+        });
         let sent = self.dispatch_work(sid, Work::Send { turn });
         if sent.is_err() {
+            self.terminal_notice(sid, true);
             saved.iter().for_each(|p| drop(fs::remove_file(p)));
             self.with(|s| {
                 if let Some(x) = s.data.sessions.iter_mut().find(|x| x.id == sid) {
@@ -405,6 +415,8 @@ impl Agent {
     }
 
     pub fn interrupt(&self, sid: &str) -> Result<(), String> {
+        self.with(|s| s.notice_turns.remove(sid));
+        self.clear_requests(sid);
         let (tx, was_running) = self.with(|s| {
             let session = s.session(sid)?;
             let was_running = session.status == Status::Running;
@@ -441,6 +453,7 @@ impl Agent {
 
     /// Sends interrupt to a session worker without touching delegation tracking (used by delegation cancel/timeout).
     pub(super) fn interrupt_only(&self, sid: &str) {
+        self.clear_requests(sid);
         let tx = self.with(|s| {
             s.steering.remove(sid);
             s.suppress_terminal_status.remove(sid);
@@ -459,6 +472,7 @@ impl Agent {
 
     /// Releases a deleted session: revokes MCP token, ends delegations, stops worker.
     pub(super) fn drop_session(&self, session: &Session) {
+        self.clear_requests(&session.id);
         self.revoke_mcp(&session.id);
         self.cancel_delegations(&session.id, "Interrupted");
         self.finish_with(
@@ -467,6 +481,8 @@ impl Agent {
             Some("Interrupted".into()),
         );
         let tx = self.with(|s| {
+            s.notice_turns.remove(&session.id);
+            s.full_access.remove(&session.id);
             s.stopping.insert(session.id.clone());
             lock(&self.0.usage).discard(&session.id);
             s.adapter_ids.remove(&session.id);
@@ -700,7 +716,7 @@ impl Agent {
         adapter_id: u64,
         settings: Option<&super::orchestrator::ProjectSettings>,
     ) -> Result<Box<dyn Adapter>, String> {
-        let (cwd, kind, profile, resume, is_child) = self.with(|s| {
+        let (cwd, kind, profile, resume, is_child, full_access) = self.with(|s| {
             if s.stopping.contains(sid) {
                 return Err("This chat is closing.".to_string());
             }
@@ -719,6 +735,7 @@ impl Agent {
                     .clone()
                     .filter(|_| !session.needs_handoff),
                 session.parent_session_id.is_some(),
+                s.full_access.get(sid) == Some(&provider.id),
             ))
         })?;
         // Text endpoints cannot call the local MCP server. Keep account names and IDs local.
@@ -746,6 +763,7 @@ impl Agent {
         let env = providers::profile_env(driver, profile.as_deref());
         let launch = Launch {
             ephemeral: false,
+            full_access,
             cwd,
             env,
             cli,
@@ -757,6 +775,10 @@ impl Agent {
         #[cfg(test)]
         if let Some(open) = self.0.test_open.get() {
             return open(launch);
+        }
+        if !full_access && !matches!(kind.as_str(), "codex" | "claude") {
+            self.revoke_mcp(sid);
+            return Err("This provider cannot enforce Ask for approval. Select Full access for this chat to run it.".into());
         }
         (driver.open)(launch)
     }
@@ -788,6 +810,7 @@ impl Agent {
             let _ = self.dispatch_send(sid, turn, &[]);
             return;
         }
+        self.terminal_notice(sid, true);
         let msg = cap(reason, 2000);
         let event = json!({"kind": "error", "message": msg});
         if self.with(|s| s.apply(sid, &event)).is_some() {
@@ -811,6 +834,7 @@ impl Agent {
                 return;
             }
             adapter::Event::RetryExhausted { message } => {
+                self.clear_requests(sid);
                 self.apply_event_value(
                     sid,
                     Some(adapter_id),
@@ -818,6 +842,9 @@ impl Agent {
                 );
                 return;
             }
+            adapter::Event::Request(request) => return self.request(sid, adapter_id, request),
+            adapter::Event::Resolved(id) => return self.resolved(sid, adapter_id, &id),
+            adapter::Event::Done { .. } | adapter::Event::Error { .. } => self.clear_requests(sid),
             adapter::Event::Context { used, capacity } => {
                 self.emit(
                     sid,
@@ -833,6 +860,7 @@ impl Agent {
                 return;
             }
             adapter::Event::Exited => {
+                self.clear_requests(sid);
                 self.end_checkpoint(sid, Some(adapter_id));
                 let (tx, next_on_steer, failed_unexpectedly) = self.with(|s| {
                     let tx = s.workers.get(sid).cloned();
@@ -874,6 +902,7 @@ impl Agent {
                     let _ = self.flush();
                     let _ = self.dispatch_send(sid, turn, &[]);
                 } else if failed_unexpectedly {
+                    self.terminal_notice(sid, true);
                     let reason = "The agent process stopped unexpectedly.";
                     if let Some(provider) = self.provider_of(sid) {
                         lock(&self.0.usage).finish(sid, &provider, &Value::Null);
@@ -1046,6 +1075,7 @@ impl Agent {
                 let _ = self.dispatch_send(sid, turn, &[]);
             }
             FollowUp::Ended(error) => {
+                self.terminal_notice(sid, error.is_some());
                 if urgent {
                     let _ = self.flush();
                 } else {

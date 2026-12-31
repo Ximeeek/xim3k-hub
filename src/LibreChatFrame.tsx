@@ -1,3 +1,4 @@
+import { AccessSelector, AgentRequests } from "./AgentRequests";
 import { useAppUpdates } from "./AppUpdates";
 import { desktopLinks } from "./webLinks";
 import { Channel, invoke } from "@tauri-apps/api/core";
@@ -143,6 +144,23 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       (!models[p.id] || models[p.id]?.loading || (models[p.id]?.models.length && usableProvider(p, models[p.id], providerStatus[p.id]))));
   });
   const [activeId, setActiveId] = useState("");
+  // Cached conversations can change the route without making a bridge request.
+  useEffect(() => {
+    const view = frame.current?.contentWindow;
+    if (!ready || !view || !visible) return;
+    const sync = () => setActiveId(chatSessionId(view.location));
+    const navigation = (view as Window & { navigation?: EventTarget }).navigation;
+    sync();
+    navigation?.addEventListener("currententrychange", sync);
+    view.addEventListener("popstate", sync);
+    return () => {
+      navigation?.removeEventListener("currententrychange", sync);
+      view.removeEventListener("popstate", sync);
+    };
+  }, [ready, visible]);
+  const activeState = useSyncExternalStore(store.subscribe, () => store.getSnapshot().state);
+  const chat = activeId ? findSession(activeState, activeId) : undefined;
+  const account = chat && activeState.providers.find(p=>p.id===chat.providerInstanceId);
   const context = useSyncExternalStore(store.subscribe, () => {
     const { state, contexts } = store.getSnapshot();
     const session = findSession(state, activeId);
@@ -297,6 +315,9 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
   }, [visible,ready]);
   return (
     <section className="librechat-frame" inert={!visible} style={visible ? undefined : { display: "none" }} aria-label="Agent workspace">
+      {ready && chat && account && account.kind!=="api" && !chat.parentSessionId &&
+        <AccessSelector key={chat.id+":"+account.id} sessionId={chat.id} providerId={account.id} kind={account.kind} running={chat.status==="running"}/>}
+      {ready && activeId && <AgentRequests key={activeId} sessionId={activeId}/>}
       {ready && repair && <div className="agent-banner">
         <button type="button" onClick={async () => {
           const session = findSession(store.getSnapshot().state, activeId);

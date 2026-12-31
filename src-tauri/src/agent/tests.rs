@@ -1324,3 +1324,125 @@ fn turn_labels_are_masked_and_disambiguated() {
     assert_ne!(one.display_label(&list), two.display_label(&list));
     assert!(!one.display_label(&list).contains("alexander"));
 }
+
+#[test]
+fn command_review_is_bound_to_session_generation_and_single_use_ticket() {
+    use requests::{Decision, Detail, Request};
+    let (dir, agent) = agent();
+    let sid = session_in(&dir, &agent);
+    let path = dir.path().join("approved.txt");
+    agent.with(|s| {
+        s.adapter_ids.insert(sid.clone(), 42);
+        s.data
+            .sessions
+            .iter_mut()
+            .find(|x| x.id == sid)
+            .unwrap()
+            .status = Status::Running;
+    });
+    let issue = |id| {
+        let target = path.clone();
+        agent.request(
+            &sid,
+            42,
+            Request {
+                rpc_id: json!(id),
+                turn: "turn-1".into(),
+                detail: Detail::Command {
+                    command: "fixture".into(),
+                    cwd: "fixture".into(),
+                    reason: String::new(),
+                },
+                reply: Box::new(move |d| {
+                    if matches!(d, Decision::Approve) {
+                        fs::OpenOptions::new()
+                            .create_new(true)
+                            .write(true)
+                            .open(target)
+                            .unwrap();
+                    }
+                }),
+            },
+        );
+        agent.with(|s| s.requests[&sid][0].ticket.clone())
+    };
+    let ticket = issue(1);
+    assert!(agent.decide("other", &ticket, Decision::Approve).is_err());
+    agent.decide(&sid, &ticket, Decision::Deny).unwrap();
+    assert!(agent.decide(&sid, &ticket, Decision::Approve).is_err());
+    let ticket = issue(2);
+    agent.clear_requests(&sid);
+    assert!(agent.decide(&sid, &ticket, Decision::Approve).is_err());
+    let ticket = issue(3);
+    agent.resolved(&sid, 42, &json!(3));
+    assert!(agent.decide(&sid, &ticket, Decision::Approve).is_err());
+    let ticket = issue(4);
+    agent.with(|s| s.adapter_ids.insert(sid.clone(), 43));
+    assert!(agent.decide(&sid, &ticket, Decision::Approve).is_err());
+    agent.clear_requests(&sid);
+    assert!(!path.exists());
+    agent.with(|s| s.adapter_ids.insert(sid.clone(), 42));
+    let ticket = issue(5);
+    agent.decide(&sid, &ticket, Decision::Approve).unwrap();
+    assert!(path.exists());
+    assert!(agent.decide(&sid, &ticket, Decision::Approve).is_err());
+}
+
+#[test]
+fn input_requests_and_completion_emit_only_generic_single_use_notices() {
+    use requests::{Decision, Detail, Question, Request};
+    let (dir, agent) = agent();
+    let sid = session_in(&dir, &agent);
+    let worker = fake(&agent);
+    let (tx, notices) = mpsc::channel();
+    agent.configure(move |name, payload| {
+        if name == "agent-notice" {
+            tx.send(payload).unwrap();
+        }
+    });
+    agent
+        .send(&sid, "private task", SendOpts::default())
+        .unwrap();
+    let launch = opened(&worker);
+    assert!(!launch.full_access);
+    sent(&worker);
+    let (reply, result) = mpsc::channel();
+    (launch.emit)(Event::Request(Request {
+        rpc_id: json!(7),
+        turn: "turn".into(),
+        detail: Detail::Input {
+            questions: vec![Question {
+                prompt: "private question".into(),
+                options: vec!["private answer".into()],
+                free: false,
+            }],
+        },
+        reply: Box::new(move |decision| reply.send(decision).unwrap()),
+    }));
+    let ticket = agent.with(|s| s.requests[&sid][0].ticket.clone());
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        json!({"sessionId":sid,"id":ticket,"kind":"input"})
+    );
+    let answer = |value: &str| Decision::Answer {
+        answers: vec![value.into()],
+    };
+    assert!(agent.decide(&sid, &ticket, Decision::Approve).is_err());
+    assert!(agent.decide(&sid, &ticket, answer("invalid")).is_err());
+    assert!(result.try_recv().is_err());
+    agent
+        .decide(&sid, &ticket, answer("private answer"))
+        .unwrap();
+    assert!(
+        matches!(result.try_recv(), Ok(Decision::Answer { answers }) if answers == ["private answer"])
+    );
+    assert!(agent.decide(&sid, &ticket, Decision::Cancel).is_err());
+    let id = agent.with(|s| s.notice_turns[&sid].clone());
+    done(&launch);
+    assert_eq!(
+        notices.try_recv().unwrap(),
+        json!({"sessionId":sid,"id":id,"kind":"done"})
+    );
+    agent.terminal_notice(&sid, true);
+    assert!(notices.try_recv().is_err());
+}

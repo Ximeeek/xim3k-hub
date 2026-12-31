@@ -11,6 +11,7 @@ pub(crate) mod orchestrator;
 pub(crate) mod pricing;
 pub mod process;
 mod providers;
+pub mod requests;
 pub mod shell;
 pub mod sign_in;
 pub(crate) mod skill_suggest;
@@ -533,6 +534,9 @@ struct State {
     dirty_data: bool,
     dirty: HashSet<String>,
     adapter_ids: HashMap<String, u64>,
+    requests: HashMap<String, Vec<requests::Pending>>,
+    full_access: HashMap<String, String>,
+    notice_turns: HashMap<String, String>,
     updating_providers: HashSet<String>,
     removing_providers: HashSet<String>,
     active_checkpoints: HashMap<String, checkpoints::Active>,
@@ -569,6 +573,9 @@ impl State {
             dirty_data: false,
             dirty: HashSet::new(),
             adapter_ids: HashMap::new(),
+            requests: HashMap::new(),
+            full_access: HashMap::new(),
+            notice_turns: HashMap::new(),
             updating_providers: HashSet::new(),
             removing_providers: HashSet::new(),
             active_checkpoints: HashMap::new(),
@@ -960,6 +967,7 @@ impl State {
             if session.provider_instance_id != id {
                 continue;
             }
+            self.full_access.remove(&session.id);
             if let Some(adapter) = self.adapter_ids.remove(&session.id) {
                 if let Some(worker) = self.workers.get(&session.id) {
                     let _ = worker.send(Work::DropAdapter(adapter));

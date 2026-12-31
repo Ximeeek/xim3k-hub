@@ -15,6 +15,7 @@ mod io;
 mod links;
 mod manager;
 mod mcp_usage;
+mod notifications;
 mod repository;
 mod runtime;
 mod secrets;
@@ -466,6 +467,10 @@ pub fn run() {
             agent::updates::agent_open_provider_instructions,
             agent::agent_models,
             agent::agent_usage,
+            notifications::agent_notify,
+            agent::requests::agent_access,
+            agent::requests::agent_requests,
+            agent::requests::agent_decide,
             agent::agent_meter,
             agent::agent_git_status,
             agent::agent_git_diff,

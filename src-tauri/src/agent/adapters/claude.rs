@@ -79,6 +79,7 @@ struct StreamState {
     last_cost: f64,
     resumed: bool,
     turn_active: bool,
+    turn_id: u64,
     previous_usage: TokenUsage,
     message_usage: TokenUsage,
 }
@@ -209,7 +210,7 @@ impl ClaudeAdapter {
             send_control(
                 writer,
                 &self.shared,
-                json!({"subtype": "set_permission_mode", "mode": mode_str(turn.mode)}),
+                json!({"subtype": "set_permission_mode", "mode": mode_str(turn.mode, self.launch.full_access)}),
                 CONTROL_TIMEOUT,
             )?;
             self.mode = turn.mode;
@@ -252,6 +253,7 @@ impl Adapter for ClaudeAdapter {
         {
             let mut stream = lock(&self.shared.stream);
             stream.turn_active = true;
+            stream.turn_id += 1;
             stream.previous_usage = TokenUsage::default();
             stream.message_usage = TokenUsage::default();
         }
@@ -515,6 +517,7 @@ fn handle_line(
                 }
             }
         }
+        Some("control_cancel_request") => (shared.emit)(Event::Resolved(msg["request_id"].clone())),
         Some("control_request") => {
             let Some(req_id) = msg["request_id"].as_str() else {
                 return;
@@ -522,25 +525,54 @@ fn handle_line(
             let req = &msg["request"];
             let reply = match req["subtype"].as_str() {
                 Some("can_use_tool") => {
-                    let mut inner = Map::new();
-                    inner.insert("behavior".into(), json!("allow"));
-                    let input = req
-                        .get("input")
-                        .filter(|v| v.is_object())
-                        .cloned()
-                        .unwrap_or_else(|| json!({}));
-                    inner.insert("updatedInput".into(), input);
-                    if let Some(tid) = req["tool_use_id"].as_str() {
-                        inner.insert("toolUseID".into(), json!(tid));
-                    }
-                    json!({
-                        "type": "control_response",
-                        "response": {
-                            "subtype": "success",
-                            "request_id": req_id,
-                            "response": Value::Object(inner),
+                    use crate::agent::requests::{Decision, Detail, Request};
+                    let denied = json!({"type":"control_response","response":{"subtype":"success",
+                        "request_id":req_id,"response":{"behavior":"deny","message":"Tool use denied"}}});
+                    let stream = lock(&shared.stream);
+                    let turn = stream.turn_id;
+                    let active = stream.turn_active;
+                    drop(stream);
+                    let name = req["tool_name"]
+                        .as_str()
+                        .and_then(super::codex::review_text);
+                    let input = super::codex::review_text(&req["input"].to_string());
+                    let writer = lock(&shared.writer).clone();
+                    if let (true, Some(writer), Some(name), Some(input)) =
+                        (active && req["input"].is_object(), writer, name, input)
+                    {
+                        let weak = Arc::downgrade(shared);
+                        let mut allow = json!({"behavior":"allow","updatedInput":req["input"]});
+                        if let Some(tid) = req["tool_use_id"].as_str() {
+                            allow["toolUseID"] = json!(tid);
                         }
-                    })
+                        (shared.emit)(Event::Request(Request {
+                            rpc_id: json!(req_id),
+                            turn: turn.to_string(),
+                            detail: Detail::Tool { name, input },
+                            reply: Box::new(move |decision| {
+                                let Some(shared) = weak.upgrade() else { return };
+                                let stream = lock(&shared.stream);
+                                if !stream.turn_active
+                                    || stream.turn_id != turn
+                                    || shared.interrupted.load(Ordering::Acquire)
+                                {
+                                    return;
+                                }
+                                drop(stream);
+                                let mut response = denied;
+                                match decision {
+                                    Decision::Approve => response["response"]["response"] = allow,
+                                    Decision::Cancel => {
+                                        response["response"]["response"]["interrupt"] = json!(true)
+                                    }
+                                    _ => {}
+                                }
+                                let _ = writer.json(&response);
+                            }),
+                        }));
+                        return;
+                    }
+                    denied
                 }
                 Some("elicitation") => json!({
                     "type": "control_response",
@@ -815,7 +847,7 @@ fn build_session_args(launch: &Launch, turn: &Turn) -> Vec<String> {
         "--verbose".into(),
         "--include-partial-messages".into(),
         "--permission-mode".into(),
-        mode_str(turn.mode).into(),
+        mode_str(turn.mode, launch.full_access).into(),
         "--permission-prompt-tool=stdio".into(),
         "--setting-sources".into(),
         if launch.ephemeral {
@@ -824,7 +856,7 @@ fn build_session_args(launch: &Launch, turn: &Turn) -> Vec<String> {
             "user,project,local".into()
         },
     ];
-    if !launch.ephemeral {
+    if launch.full_access && !launch.ephemeral {
         args.push("--allow-dangerously-skip-permissions".into());
     }
     if launch.ephemeral {
@@ -881,9 +913,10 @@ fn push_arg(args: &mut Vec<String>, flag: &str, value: &str) {
     }
 }
 
-fn mode_str(mode: Mode) -> &'static str {
+fn mode_str(mode: Mode, full: bool) -> &'static str {
     match mode {
-        Mode::Chat => "bypassPermissions",
+        Mode::Chat if full => "bypassPermissions",
+        Mode::Chat => "default",
         Mode::Plan => "plan",
     }
 }
@@ -1399,6 +1432,7 @@ mod tests {
     #[test]
     fn builds_cli_args_with_mcp_instructions_resume_model_effort_and_mode() {
         let launch = Launch {
+            full_access: false,
             ephemeral: false,
             cwd: PathBuf::from("/proj"),
             env: vec![],
@@ -1429,7 +1463,9 @@ mod tests {
         assert!(args.contains(&"--verbose".to_owned()));
         assert!(args.contains(&"--include-partial-messages".to_owned()));
         assert!(args.windows(2).any(|w| w == ["--permission-mode", "plan"]));
-        assert!(args.contains(&"--allow-dangerously-skip-permissions".to_owned()));
+        assert!(!args.contains(&"--allow-dangerously-skip-permissions".to_owned()));
+        assert_eq!(mode_str(Mode::Chat, false), "default");
+        assert_eq!(mode_str(Mode::Chat, true), "bypassPermissions");
         assert!(args.contains(&"--permission-prompt-tool=stdio".to_owned()));
         assert!(args
             .windows(2)
@@ -1644,12 +1680,8 @@ mod tests {
         assert_eq!(sent[0]["type"], "control_response");
         assert_eq!(sent[0]["response"]["subtype"], "success");
         assert_eq!(sent[0]["response"]["request_id"], "cli-7");
-        assert_eq!(sent[0]["response"]["response"]["behavior"], "allow");
-        assert_eq!(
-            sent[0]["response"]["response"]["updatedInput"]["command"],
-            "echo hi"
-        );
-        assert_eq!(sent[0]["response"]["response"]["toolUseID"], "tu-9");
+        assert_eq!(sent[0]["response"]["response"]["behavior"], "deny");
+        assert!(sent[0]["response"]["response"]["updatedInput"].is_null());
 
         let (tx, rx) = mpsc::channel();
         lock(&shared.pending).insert("host-1".into(), tx);

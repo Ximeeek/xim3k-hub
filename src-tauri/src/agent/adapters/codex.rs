@@ -38,6 +38,7 @@ pub const DRIVER: Driver = Driver {
 };
 
 struct CodexAdapter {
+    full_access: bool,
     rpc: Rpc,
     state: Arc<Mutex<SessionState>>,
     emit: Emit,
@@ -54,6 +55,7 @@ impl Adapter for CodexAdapter {
                 &state.cwd,
                 state.default_model.as_deref(),
                 turn,
+                self.full_access,
             )
         };
         let chosen_model = turn.model.map(str::trim).filter(|m| !m.is_empty());
@@ -136,13 +138,21 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
             &env,
             move |incoming, peer| match incoming {
                 Incoming::Notification { method, params } => {
+                    if method == "serverRequest/resolved" {
+                        emit(Event::Resolved(params["requestId"].clone()));
+                    }
                     let events = lock(&state).handle_notification(&method, &params);
                     for ev in events {
                         emit(ev);
                     }
                 }
                 Incoming::Request { id, method, params } => {
-                    handle_server_request(id, &method, &params, peer);
+                    if let Some(request) = interactive_request(&state, &id, &method, &params, peer)
+                    {
+                        emit(Event::Request(request));
+                    } else {
+                        handle_server_request(id, &method, &params, peer);
+                    }
                 }
                 Incoming::Closed { stderr } => {
                     if closing.load(Ordering::Acquire) {
@@ -195,6 +205,7 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
     });
 
     Ok(Box::new(CodexAdapter {
+        full_access: launch.full_access,
         rpc,
         state,
         emit: launch.emit,
@@ -289,8 +300,15 @@ fn initialize_params() -> Value {
 
 fn thread_open_request(launch: &Launch) -> (&'static str, Value) {
     let mut obj = Map::new();
-    obj.insert("approvalPolicy".into(), json!("never"));
-    obj.insert("sandbox".into(), json!("danger-full-access"));
+    obj.insert("approvalPolicy".into(), json!("on-request"));
+    obj.insert(
+        "sandbox".into(),
+        json!(if launch.full_access {
+            "danger-full-access"
+        } else {
+            "workspace-write"
+        }),
+    );
     obj.insert("cwd".into(), json!(launch.cwd.to_string_lossy()));
 
     if let Some(instructions) = launch.instructions.as_deref() {
@@ -336,6 +354,7 @@ fn turn_start_params(
     cwd: &str,
     default_model: Option<&str>,
     turn: &Turn,
+    full_access: bool,
 ) -> Value {
     let mut input = Vec::with_capacity(1 + turn.images.len());
     if !turn.prompt.is_empty() || turn.images.is_empty() {
@@ -352,12 +371,15 @@ fn turn_start_params(
     obj.insert("threadId".into(), json!(thread_id));
     obj.insert("input".into(), Value::Array(input));
     obj.insert("cwd".into(), json!(cwd));
-    obj.insert("approvalPolicy".into(), json!("never"));
+    obj.insert("approvalPolicy".into(), json!("on-request"));
     obj.insert(
         "sandboxPolicy".into(),
-        json!({ "type": "dangerFullAccess" }),
+        json!({ "type": "workspaceWrite", "networkAccess":false, "excludeTmpdirEnvVar":true,"excludeSlashTmp":true,"writableRoots":[cwd] }),
     );
 
+    if full_access {
+        obj.insert("sandboxPolicy".into(), json!({"type":"dangerFullAccess"}));
+    }
     let chosen_model = turn.model.map(str::trim).filter(|m| !m.is_empty());
     let effective_model = chosen_model.or(default_model);
     if let Some(model) = chosen_model {
@@ -390,19 +412,19 @@ fn turn_start_params(
     Value::Object(obj)
 }
 
-fn handle_server_request(id: Value, method: &str, params: &Value, peer: &Peer) {
+fn handle_server_request(id: Value, method: &str, _params: &Value, peer: &Peer) {
     let result = match method {
         "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
-            peer.respond(id, json!({ "decision": "accept" }))
+            peer.respond(id, json!({ "decision": "decline" }))
         }
         "item/permissions/requestApproval" => peer.respond(
             id,
             json!({
-                "permissions": params.get("permissions").cloned().unwrap_or_else(|| json!({})),
+                "permissions": {},
                 "scope": "turn",
             }),
         ),
-        "item/tool/requestUserInput" => peer.respond(id, json!({ "answers": {} })),
+        "item/tool/requestUserInput" => peer.fail(id, -32800, "Input unavailable"),
         _ => peer.fail(id, -32601, "Method not found"),
     };
     let _ = result;
@@ -1155,6 +1177,126 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub(super) fn review_text(raw: &str) -> Option<String> {
+    static SENSITIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+        r"(?i)(bearer|password|passwd|secret|token|api[_-]?key|authorization|cookie|sk-|gh[pousr]_|github_pat_|://[^/ ]+@|[a-z0-9+/=_-]{40,})"
+    ).unwrap()
+    });
+    if raw.len() > 2048
+        || raw
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+        || SENSITIVE.is_match(raw)
+    {
+        None
+    } else {
+        Some(raw.to_owned())
+    }
+}
+
+fn interactive_request(
+    state: &Arc<Mutex<SessionState>>,
+    id: &Value,
+    method: &str,
+    params: &Value,
+    peer: &Peer,
+) -> Option<crate::agent::requests::Request> {
+    use crate::agent::requests::{Decision, Detail, Question, Request};
+    let turn = params["turnId"].as_str()?.to_owned();
+    {
+        let st = lock(state);
+        if !st.active
+            || st.interrupted
+            || st.thread_id != params["threadId"].as_str()?
+            || st.turn_id.as_ref() != Some(&turn)
+        {
+            return None;
+        }
+    }
+    let mut keys = Vec::new();
+    let detail = match method {
+        "item/commandExecution/requestApproval"
+            if params["networkApprovalContext"].is_null()
+                && params["kind"].as_str().unwrap_or("command") == "command" =>
+        {
+            Detail::Command {
+                command: review_text(params["command"].as_str()?)?,
+                cwd: review_text(params["cwd"].as_str()?)?,
+                reason: review_text(params["reason"].as_str().unwrap_or(""))?,
+            }
+        }
+        "item/tool/requestUserInput" => {
+            let items = params["questions"].as_array()?;
+            if !(1..=8).contains(&items.len()) {
+                return None;
+            }
+            let mut questions = Vec::new();
+            for item in items {
+                if item["isSecret"].as_bool() == Some(true) {
+                    return None;
+                }
+                let key = item["id"].as_str()?.to_owned();
+                if key.len() > 128 || keys.contains(&key) {
+                    return None;
+                }
+                keys.push(key);
+                let mut options = Vec::new();
+                if let Some(list) = item["options"].as_array() {
+                    if list.len() > 12 {
+                        return None;
+                    }
+                    for opt in list {
+                        options.push(review_text(opt["label"].as_str()?)?);
+                    }
+                }
+                questions.push(Question {
+                    prompt: review_text(item["question"].as_str()?)?,
+                    free: options.is_empty() || item["isOther"].as_bool() == Some(true),
+                    options,
+                });
+            }
+            Detail::Input { questions }
+        }
+        _ => return None,
+    };
+    let weak = Arc::downgrade(state);
+    let rpc_id = id.clone();
+    let id = id.clone();
+    let peer = peer.clone();
+    Some(Request {
+        rpc_id,
+        detail,
+        turn: turn.clone(),
+        reply: Box::new(move |decision| {
+            let Some(state) = weak.upgrade() else { return };
+            let st = lock(&state);
+            if !st.active || st.interrupted || st.turn_id.as_ref() != Some(&turn) {
+                return;
+            }
+            drop(st);
+            let result = match decision {
+                Decision::Answer { answers } => {
+                    let answers: Map<String, Value> = keys
+                        .into_iter()
+                        .zip(answers)
+                        .map(|(key, value)| (key, json!({"answers":[value]})))
+                        .collect();
+                    json!({"answers":answers})
+                }
+                Decision::Cancel if !keys.is_empty() => {
+                    let _ = peer.fail(id, -32800, "Cancelled");
+                    return;
+                }
+                Decision::Approve => json!({"decision":"accept"}),
+                Decision::Deny => json!({"decision":"decline"}),
+                Decision::Cancel => json!({"decision":"cancel"}),
+            };
+            let _ = peer.respond(id, result);
+        }),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1163,6 +1305,7 @@ mod tests {
 
     fn test_launch(resume: Option<&str>, with_mcp: bool, instructions: Option<&str>) -> Launch {
         Launch {
+            full_access: false,
             ephemeral: false,
             cwd: PathBuf::from("/workspace/project"),
             env: vec![],
@@ -1179,12 +1322,20 @@ mod tests {
     }
 
     #[test]
+    fn rejects_sensitive_or_ambiguous_prompts() {
+        assert!(review_text("echo hello").is_some());
+        assert!(review_text("echo --password dummy").is_none());
+        assert!(review_text("echo hello\r\nnext").is_none());
+        assert!(review_text(&"x".repeat(2049)).is_none());
+    }
+
+    #[test]
     fn thread_open_params_support_start_resume_mcp_and_instructions() {
         let start = test_launch(None, true, Some("Use sub-agents carefully."));
         let (method, params) = thread_open_request(&start);
         assert_eq!(method, "thread/start");
-        assert_eq!(params["approvalPolicy"], "never");
-        assert_eq!(params["sandbox"], "danger-full-access");
+        assert_eq!(params["approvalPolicy"], "on-request");
+        assert_eq!(params["sandbox"], "workspace-write");
         assert_eq!(params["developerInstructions"], "Use sub-agents carefully.");
         assert_eq!(
             params["config"]["mcp_servers.xim3k-agents"]["url"],
@@ -1200,8 +1351,8 @@ mod tests {
         let (method, params) = thread_open_request(&resume);
         assert_eq!(method, "thread/resume");
         assert_eq!(params["threadId"], "thr_123");
-        assert_eq!(params["approvalPolicy"], "never");
-        assert_eq!(params["sandbox"], "danger-full-access");
+        assert_eq!(params["approvalPolicy"], "on-request");
+        assert_eq!(params["sandbox"], "workspace-write");
         assert!(params.get("config").is_none());
         assert!(params.get("developerInstructions").is_none());
     }
@@ -1219,12 +1370,18 @@ mod tests {
             effort: Some(Effort::Xhigh),
             mode: Mode::Plan,
         };
-        let params = turn_start_params("thr_1", "/work", None, &turn);
+        let params = turn_start_params("thr_1", "/work", None, &turn, false);
         assert_eq!(params["threadId"], "thr_1");
         assert_eq!(params["model"], "gpt-5.4");
         assert_eq!(params["effort"], "xhigh");
-        assert_eq!(params["approvalPolicy"], "never");
-        assert_eq!(params["sandboxPolicy"]["type"], "dangerFullAccess");
+        assert_eq!(params["approvalPolicy"], "on-request");
+        assert_eq!(params["sandboxPolicy"]["type"], "workspaceWrite");
+        assert_eq!(params["sandboxPolicy"]["networkAccess"], false);
+        assert_eq!(params["sandboxPolicy"]["writableRoots"], json!(["/work"]));
+        assert_eq!(
+            turn_start_params("thr_1", "/work", None, &turn, true)["sandboxPolicy"]["type"],
+            "dangerFullAccess"
+        );
         assert_eq!(params["collaborationMode"]["mode"], "plan");
         assert_eq!(params["collaborationMode"]["settings"]["model"], "gpt-5.4");
         assert_eq!(
@@ -1246,7 +1403,7 @@ mod tests {
             effort: None,
             mode: Mode::Chat,
         };
-        let params = turn_start_params("thr_1", "/work", Some("gpt-5.4"), &chat_turn);
+        let params = turn_start_params("thr_1", "/work", Some("gpt-5.4"), &chat_turn, false);
         assert!(params.get("model").is_none());
         assert_eq!(params["collaborationMode"]["mode"], "default");
         assert_eq!(params["collaborationMode"]["settings"]["model"], "gpt-5.4");
@@ -1717,7 +1874,7 @@ mod tests {
             effort: None,
             mode: Mode::Chat,
         };
-        let params = turn_start_params("thr_1", "/work", None, &empty_model_turn);
+        let params = turn_start_params("thr_1", "/work", None, &empty_model_turn, false);
         assert!(params.get("model").is_none());
         assert!(params.get("collaborationMode").is_none());
 

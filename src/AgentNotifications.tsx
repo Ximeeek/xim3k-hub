@@ -1,0 +1,153 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { Bell } from "lucide-react";
+import { chatSessionId } from "./librechatSettingsContext";
+
+const labels = {
+  away: "Show only when away",
+  approval: "Approval needed",
+  input: "Input needed",
+  done: "Task completed",
+  error: "Task failed or provider stopped",
+};
+type Key = keyof typeof labels;
+type Notice = { kind: Exclude<Key, "away">; sessionId: string; id: string };
+const key = (name: Key) => "xim3k-notifications-" + name;
+const enabled = (name: Key) => localStorage.getItem(key(name)) !== "off";
+
+export function shouldNotify(
+  notice: Notice,
+  awayOnly: boolean,
+  focused: boolean,
+  current: string,
+) {
+  return !awayOnly || !focused || current !== notice.sessionId;
+}
+
+export function useAgentNotifications(
+  native: boolean,
+  open: (id: string) => void,
+) {
+  const route = useRef(open);
+  route.current = open;
+  const [unread, setUnread] = useState("");
+  useEffect(() => {
+    if (!native) return;
+    let closed = false;
+    const seen = new Set<string>();
+    const subscriptions = [
+      listen<Notice>("agent-notice", ({ payload }) => {
+        if (closed || !enabled(payload.kind)) return;
+        const id = JSON.stringify([
+          payload.sessionId,
+          payload.id,
+          payload.kind,
+        ]);
+        if (seen.has(id)) return;
+        seen.add(id);
+        if (seen.size > 256) seen.delete(seen.values().next().value!);
+        const frame = document.querySelector<HTMLIFrameElement>(
+          ".librechat-frame iframe",
+        );
+        const current = frame?.getClientRects().length
+          ? chatSessionId(frame.contentWindow?.location)
+          : "";
+        if (
+          !shouldNotify(
+            payload,
+            enabled("away"),
+            document.hasFocus() && !document.hidden,
+            current,
+          )
+        )
+          return;
+        void invoke("agent_notify", {
+          kind: payload.kind,
+          sessionId: payload.sessionId,
+        }).catch(() => {
+          if (!closed) setUnread(payload.sessionId);
+        });
+      }),
+      listen<string>("agent-activated", ({ payload }) => {
+        if (!closed) {
+          setUnread("");
+          route.current(payload);
+        }
+      }),
+    ];
+    return () => {
+      closed = true;
+      for (const subscription of subscriptions)
+        void subscription.then((dispose) => dispose());
+    };
+  }, [native]);
+  return (
+    unread && (
+      <button
+        className="theme-toggle"
+        title="Agent activity"
+        aria-label="Open agent activity"
+        onClick={() => {
+          route.current(unread);
+          setUnread("");
+        }}
+      >
+        <Bell size={16} />
+      </button>
+    )
+  );
+}
+
+function Preference({ name }: { name: Key }) {
+  const [checked, set] = useState(() => enabled(name));
+  return (
+    <label className="setting-row">
+      {labels[name]}
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => {
+          const next = event.target.checked;
+          localStorage.setItem(key(name), next ? "on" : "off");
+          set(next);
+        }}
+      />
+    </label>
+  );
+}
+export function NotificationSettings() {
+  const [status, set] = useState("");
+  return (
+    <section className="settings-panel">
+      <div className="settings-section-icon">
+        <Bell size={20} />
+      </div>
+      <h2>Notifications</h2>
+      <p>
+        Windows alerts use generic text. Keep Hub open for background work and
+        click navigation.
+      </p>
+      {(Object.keys(labels) as Key[]).map((name) => (
+        <Preference key={name} name={name} />
+      ))}
+      <button
+        className="btn"
+        onClick={() =>
+          void invoke("agent_notify", { kind: "test", sessionId: "" })
+            .then(() =>
+              set("Sent to Windows. Do Not Disturb may hide the banner."),
+            )
+            .catch(() =>
+              set(
+                "Windows notifications unavailable. Check notification settings.",
+              ),
+            )
+        }
+      >
+        Test notification
+      </button>
+      <p role="status">{status}</p>
+    </section>
+  );
+}

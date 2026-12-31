@@ -160,3 +160,12 @@ html[data-motion="full"] .librechat-frame iframe { transition: opacity 200ms eas
 
 @keyframes agents-entry {from {opacity:.3;translate:0 6px}}
 :root[data-motion=full] .librechat-frame:not([inert]) {animation:agents-entry 190ms ease-out}
+.agent-requests { max-height: 45vh; overflow: auto; order: 2; }
+.agent-request { margin: 8px auto; max-width: 760px; padding: 14px; border: 1px solid rgb(var(--lc-border-light)); border-radius: 14px; font-size: 14px; overflow-wrap: anywhere; }
+.agent-request pre { white-space: pre-wrap; user-select: text; padding: 8px; background: #80808020; border-radius: 6px; }
+.agent-request button, .agent-request input:not([type=radio]) { color: inherit; background: #80808020; border: 1px solid rgb(var(--lc-border-light)); padding: 7px 12px; border-radius: 9px; margin: 6px 6px 0 0; }
+.agent-request button:hover { background: #80808040; }
+.agent-request label { display: block; padding-block: 4px; }
+.agent-access { display:flex; flex-wrap:wrap; order:3; gap:8px; align-items:center; justify-content:center; padding:6px; font-size:12px; }
+.agent-access label { display:flex; align-items:center; gap:6px; }
+.agent-access select { font:inherit; background:rgb(var(--lc-surface-primary)); color:inherit; padding:4px; border:1px solid rgb(var(--lc-border-light)); border-radius:8px; }
