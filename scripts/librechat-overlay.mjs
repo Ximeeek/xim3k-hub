@@ -484,7 +484,35 @@ export async function applyOverlay(source) {
   ], chat);
   // The usage meter renders next to the assistant's name; the chat package reaches the client
   // component through this global, which UsageMeter.tsx sets when it loads.
+  await patch("hooks/Endpoint/useEndpoints.ts", [
+    ["import { ProviderIcon }", "import { Terminal as Connector } from 'lucide-react';\nimport { ProviderIcon }"],
+    ["  if (imageURL != null) {", "  if (String(provider) === 'custom') return React.createElement(Connector,{size:artSize,className:artClassName});\n  if (imageURL != null) {"],
+  ], client);
+  // Only locally composed turns receive an entry marker. History and retry rows never register.
+  await patch("build.ts", [
+    ["  const currentMsg: TMessage = {", `  if (!regenerateShaped && !isContinued) {
+    const host = globalThis as typeof globalThis & { __ximEntries?: Map<string,number> };
+    const entries = host.__ximEntries ??= new Map<string,number>();
+    if (entries.size >= 24) entries.delete(entries.keys().next().value!);
+    entries.set(intermediateId, performance.now());
+  }
+  const currentMsg: TMessage = {`],
+  ], join(source, "packages", "chat", "src", "core", "turns"));
   await patch("MessageRow.tsx", [
+    ["import type { ReactNode,", "import {useLayoutEffect as useTurnEntry} from 'react';\nimport type { ReactNode,"],
+    ["  const { rowRef, reach } = useOffscreenRow(useWidenedRow());", `  const { rowRef, reach } = useOffscreenRow(useWidenedRow());
+  useTurnEntry(() => {
+    const entries = (globalThis as typeof globalThis & { __ximEntries?: Map<string,number> }).__ximEntries;
+    const id = message?.messageId;
+    if (!isCreatedByUser || !entries || !id) return;
+    const started = entries.get(id);
+    if (started == null) return;
+    entries.delete(id);
+    if (performance.now()-started > 2000 || document.documentElement.dataset.motion !== 'full') return;
+    const animation = rowRef.current?.animate([{opacity:.3,transform:'translateY(8px)'},{opacity:1,transform:'none'}],
+      {duration:180,easing:'cubic-bezier(.16,1,.3,1)'});
+    return () => animation?.cancel();
+  }, [message?.messageId,isCreatedByUser,rowRef]);`],
     ["  const isUserSide = isCreatedByUser && !isSystem;", `  const ProviderMark = (globalThis as any).__xim3kMark;
   const providerKind = (message as any)?.xim3kProvider;
   const isUserSide = isCreatedByUser && !isSystem;`],

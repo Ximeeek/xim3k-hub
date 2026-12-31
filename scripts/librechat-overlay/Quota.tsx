@@ -84,7 +84,7 @@ export function useQuota(endpoint?: string|null, model?:string|null, selected=fa
   return {...state,id,enabled,usage};
 }
 export function QuotaStrip({quota:q}: {quota:ReturnType<typeof useQuota>}) {
-  const previous = useRef<{id:string;w:UsageWindow}>();
+  const previous = useRef<{id:string;w:UsageWindow}|undefined>(undefined);
   const [delta,setDelta] = useState(0);
   const w = q.five;
   useEffect(()=>{
@@ -102,7 +102,7 @@ export function QuotaStrip({quota:q}: {quota:ReturnType<typeof useQuota>}) {
   if (!q.enabled && !q.reason) return null;
   return <div className="text-text-secondary flex items-center justify-end gap-2 text-xs">
     {q.reason && <button type="button" className="truncate text-red-500" title={q.reason} onClick={()=>void refresh(q.id,true).catch(()=>{})}>{q.reason} · Refresh</button>}
-    {q.enabled && <span key={q.id} className="flex h-6 shrink-0 items-center gap-2" tabIndex={0}
+    {q.enabled && <span key={q.id + '/' + w?.id} className="flex h-6 shrink-0 items-center gap-2" tabIndex={0}
       title={q.usage ? q.status+' · Updated '+new Date(q.usage.checkedAt).toLocaleString()+' · '+(w?.resetsAt ? 'Resets '+new Date(w.resetsAt).toLocaleString() : 'Reset time unavailable') : undefined}>
       {w ? <>{q.status==='stale' || q.status==='reset pending' ? 'Last known ' : ''}5h · {left>0 && left<1 ? '<1' : Math.round(left)}% left
         <span role="meter" aria-label="Five-hour quota remaining" aria-valuenow={left} aria-valuemin={0} aria-valuemax={100} className="h-1 w-16 overflow-hidden rounded bg-neutral-500/30">

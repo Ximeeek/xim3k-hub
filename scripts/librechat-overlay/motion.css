@@ -1,6 +1,6 @@
 @media all {
   :root:not([data-motion="reduced"]) [data-greeting-ready="false"] .xim-greeting-letter { opacity: 0; }
-  :root:not([data-motion="reduced"]) :is([data-panel-transition], .xim-settings-tab, .xim-panel, .xim-usage tbody) {
+  :root:not([data-motion="reduced"]) :is([data-panel-transition]) {
     animation: xim-rise 180ms cubic-bezier(.2,.8,.2,1) backwards !important;
   }
 }
@@ -107,7 +107,7 @@ button.bg-surface-destructive:is(:hover,:focus-visible), [role=dialog] button.bg
 }
 
 :root { --xim-ease: cubic-bezier(.2,.8,.2,1); }
-:root[data-motion=full] :is(.xim-profile, .xim-section-menu:popover-open, dialog[open], [role=alert], [role=listbox], [role=menu], [data-conversation-id][aria-current=true]) {
+:root[data-motion=full] :is(.xim-profile, .xim-section-menu:popover-open, [role=listbox], [role=menu], [data-conversation-id][aria-current=true]) {
  animation: xim-rise 155ms var(--xim-ease) backwards;
 }
 :root[data-motion=full] :is(.xim-section-menu,dialog) {
@@ -129,7 +129,7 @@ div:not(.grid) > .xim-profile { margin-top: .85rem; width:min(24rem,80vw); }
 }
 :root[data-motion=full] :is(.animate-popover, .animate-popover-left, .animate-popover-bottom)[data-enter] {transform:none!important}
 :root[data-motion=full] :is(.animate-popover, .animate-popover-left, .animate-popover-bottom)[data-leave] {transition-duration:110ms!important}
-:root[data-motion=full] :is(.xim-settings-tab, .xim-actions) {
+:root[data-motion=full] :is(.xim-settings-tab, .xim-actions, [data-testid=composer-tray] [role=list] > *) {
   animation: xim-rise 165ms var(--xim-ease) backwards;
 }
 :root[data-motion=full] :is([role=tab], [data-section-actions], [role=option], [role=menuitem]) {
@@ -148,3 +148,9 @@ dialog.xim-viewer::backdrop {background:rgb(0 0 0 / .56)}
 :root[data-motion=full] .xim-remaining {transition:transform 245ms var(--xim-ease)}
 .xim-exhausted {opacity:.68}
 .xim-exhausted:is(:focus,:hover)::after {content:attr(aria-description);display:block;font-size:12px;white-space:normal}
+
+:root[data-motion=full] #session-rail {animation:xim-session-in 195ms var(--xim-ease) backwards}
+@keyframes xim-session-in {from {opacity:.25; transform:translateX(10px)}}
+:root[data-motion=full] [data-fold-root] .tool-call-expand {transition-duration:180ms}
+[data-fold-root] pre {max-height: min(45vh,28rem); overflow:auto; overscroll-behavior:contain}
+[data-fold-root]:focus-within button:focus-visible {opacity:1;outline:2px solid currentColor}
