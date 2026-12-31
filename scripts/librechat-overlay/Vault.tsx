@@ -1,3 +1,4 @@
+import { confirmHub } from "./HubControls";
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronRight, FileText, Folder, FolderOpen, Minus, Plus, RefreshCw, Sparkles, X } from 'lucide-react';
 import type { DragEvent } from 'react';
@@ -216,8 +217,8 @@ export default function VaultSettings({ projectId, vault, initialScan, autoPick,
         : <Action icon={Sparkles} label="Pick skills automatically"
             title={providerName ? `Sends note titles to ${providerName}` : 'Picks skills using local rules'}
             onClick={() => void startPicking()} />}
-      <Action icon={Minus} label="Detach vault" onClick={() => {
-        if (window.confirm(`Detach ${vault.label}?`)) onRemove();
+      <Action icon={Minus} label="Detach vault" onClick={async () => {
+        if (await confirmHub(`Detach ${vault.label}?`)) onRemove();
       }} />
     </header>
     {picking && <p className={note + ' flex items-center gap-2'} role="status">

@@ -1,3 +1,4 @@
+import { confirmHub } from "./HubControls";
 import { useEffect, useRef, useState } from 'react';
 import { Bot, FolderOpen, FolderPlus, Info, Save } from 'lucide-react';
 import { Button, Popover, PopoverContent, PopoverTrigger, useToastContext } from '@librechat/client';
@@ -10,8 +11,8 @@ import VaultSettings from './Vault';
 
 const pendingProjectEdits = new Set<() => boolean>();
 
-export function canDiscardProjectEdits() {
-  return ![...pendingProjectEdits].some((dirty) => dirty()) || window.confirm('Discard unsaved changes?');
+export async function canDiscardProjectEdits() {
+  return ![...pendingProjectEdits].some((dirty) => dirty()) || confirmHub('Discard unsaved changes?');
 }
 
 type ProjectData = ProviderData & {

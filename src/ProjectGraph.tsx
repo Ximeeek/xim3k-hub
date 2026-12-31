@@ -1,3 +1,4 @@
+import { Choices } from "./HubControls";
 import { Activity as ActivityIcon, ArrowUpRight, GitFork, X } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ProviderMark } from "./AgentChat";
@@ -131,12 +132,8 @@ export const ProjectGraph = memo(function ProjectGraph({ store, initialProjectId
     <dialog {...modal} className="project-graph-dialog" aria-label="Project activity">
       <header>
         <h2><GitFork size={19} aria-hidden="true" />Project activity</h2>
-        {project && <select aria-label="Project" value={project.id} onChange={(event) => {
-          setProjectId(event.target.value);
-          setSelectedId("");
-        }}>
-          {projects.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-        </select>}
+        {project && <Choices label="Project" value={project.id} options={projects.map(({id,name})=>({value:id,label:name}))}
+          onChange={id=>{setProjectId(id);setSelectedId("");}}/>}
         <button type="button" aria-label="Close" title="Close" onClick={onClose}><X size={18} aria-hidden="true" /></button>
       </header>
       {selected ? <div className="project-graph-content">

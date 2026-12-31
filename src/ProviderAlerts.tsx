@@ -1,3 +1,4 @@
+import { confirmHub } from "./HubControls";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
@@ -140,9 +141,9 @@ export function ProviderAlerts({ store }: { store: AgentStore }) {
           {status?.canUpdate && (
             <button
               className="button"
-              onClick={() => {
+              onClick={async () => {
                 if (
-                  window.confirm(
+                  await confirmHub(
                     "Update " +
                       label +
                       " to " +

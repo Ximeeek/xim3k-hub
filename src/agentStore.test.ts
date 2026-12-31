@@ -31,6 +31,26 @@ function fixture(initial: string[] = []) {
 }
 
 describe("agent store", () => {
+  it("keeps typed authentication failures quiet on background refresh", async () => {
+    const f=fixture();
+    f.call.mockResolvedValueOnce({authenticationRequired:true,models:[],error:"Authentication required"} as never);
+    await Promise.all(Array.from({length:12},()=>f.store.loadModels("grok")));
+    await f.store.loadModels("grok",false,true);
+    await f.store.loadModels("grok");
+    expect(f.call).toHaveBeenCalledTimes(1);
+    expect(f.store.getSnapshot().models.grok.authenticationRequired).toBe(true);
+    await f.store.loadModels("grok",true);
+    expect(f.call).toHaveBeenCalledTimes(2);
+  });
+  it("shares install work across views without signing in automatically",async()=>{
+    const f=fixture();
+    f.call.mockResolvedValueOnce({installed:"1.0.122",outdated:false} as never);
+    const install=f.store.updateProvider("grok",true);
+    expect(f.store.updateProvider("grok",true)).toBe(install);
+    await install;
+    expect(f.call).toHaveBeenCalledWith("agent_install_provider",{kind:"grok"});
+    expect(f.call.mock.calls.filter(([name])=>name==="agent_sign_in")).toHaveLength(0);
+  });
   it("checks only used installed drivers and shares in-flight work across account views",async()=>{
     const f=fixture(["a","b"]);
     await f.store.load();

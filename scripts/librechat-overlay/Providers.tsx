@@ -1,3 +1,4 @@
+import { PolicyMenu, Choices, type AccessOptions } from "./HubControls";
 import { useReading, refresh as readQuota } from './Quota';
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -26,6 +27,17 @@ const names: Record<string, string> = { codex: 'OpenAI', claude: 'Claude', gemin
 const cliNames: Record<string, string> = { codex: 'Codex', claude: 'Claude Code', gemini: 'agy', grok: 'Grok' };
 
 type SignInData = ProviderData & { signIn: ProviderSignIn | null };
+
+function Defaults({id,kind}:{id:string;kind:string}) {
+  const [state,set]=useState<AccessOptions>();
+  const [error,fail]=useState(false);
+  const load=(save?:string)=>api<AccessOptions>('providers/access',{id,save}).then(set).catch(()=>fail(true));
+  useEffect(()=>{void load();},[id]);
+  return <div className="flex items-center justify-between gap-2 text-xs">
+    New chats in this workspace
+    {error ? 'Access unavailable' : state && <PolicyMenu defaults options={state} kind={kind} change={load}/>}
+  </div>;
+}
 
 function AccountQuota({ id, refresh }: { id: string; refresh: number }) {
   const usage = useReading(id);
@@ -244,17 +256,8 @@ export default function Providers() {
         <textarea required rows={5} aria-label="Model and deployment IDs" className={field} value={models} onChange={e => setModels(e.target.value)} />
         {[...new Set(models.split(/[,\n]/).map(s => s.trim()).filter(Boolean))].map(id =>
           <label key={id} className="block break-all">{id}
-            <select className={field} value={thinking[id] || ''} onChange={e => setThinking({...thinking,[id]:e.target.value})}>
-              <option value="">Automatic · Provider default if unknown</option>
-              <option value="unknown">Provider default</option>
-              <option value="unsupported">Unsupported</option>
-              <option value="always">Always on</option>
-              <option value="effort">reasoning_effort · Low / Medium / High</option>
-              <option value="enabled">thinking.type · Enabled</option>
-              <option value="disabled">thinking.type · Disabled</option>
-              <option value="budget1024">thinking.budget_tokens · 1024</option>
-              <option value="budget4096">thinking.budget_tokens · 4096</option>
-            </select>
+            <Choices label="Thinking override" value={thinking[id] || ''} onChange={value => setThinking({...thinking,[id]:value})}
+              options={[{"value": "", "label": "Automatic \u00b7 Provider default if unknown"}, {"value": "unknown", "label": "Provider default"}, {"value": "unsupported", "label": "Unsupported"}, {"value": "always", "label": "Always on"}, {"value": "effort", "label": "reasoning_effort \u00b7 Low / Medium / High"}, {"value": "enabled", "label": "thinking.type \u00b7 Enabled"}, {"value": "disabled", "label": "thinking.type \u00b7 Disabled"}, {"value": "budget1024", "label": "thinking.budget_tokens \u00b7 1024"}, {"value": "budget4096", "label": "thinking.budget_tokens \u00b7 4096"}]}/>
           </label>)}
         <Button type="submit" disabled={busy}>Save models</Button>
         <Button type="button" variant="outline" onClick={reset}>Back</Button>
@@ -346,6 +349,7 @@ export default function Providers() {
               (status?.error ? 'bg-status-error' : installed ? 'bg-status-success' : 'bg-text-tertiary')}
               role="img" aria-label={statusLabel} title={statusLabel} />
           </div>
+          {provider.kind !== 'api' && <Defaults id={id} kind={provider.kind}/>}
           <div className="flex flex-wrap items-center gap-1">
             {provider.kind === 'api' ? <>
               <Switch aria-label={'Enable ' + provider.label} checked={provider.enabled !== false} disabled={busy}
@@ -361,7 +365,7 @@ export default function Providers() {
                 onCheckedChange={(allow) => void changeAccount('sub-agent', { id, allow })} />
             </div>}
             {provider.kind !== 'api' && <Action icon={LogIn} label="Log in" disabled={busy} onClick={() => void run(async () => {
-              if (provider.kind === 'grok') return signIn('grok');
+              if (popular.includes(provider.kind)) return signIn(provider.kind);
               await api('providers/login', { id });
               showToast({ message: loginHint[provider.kind] || 'Sign in in the console window.', status: 'success' });
             })} />}

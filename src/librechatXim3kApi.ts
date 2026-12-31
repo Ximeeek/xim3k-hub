@@ -12,7 +12,7 @@ import { errorText } from "./model";
 export type Xim3kActions = {
   localPaths?: string[];
   pathsAccepted?: (paths: string[]) => void;
-  consumeDraftAccess?: (providerId: string) => boolean;
+  consumeDraftAccess?: (providerId: string) => string | undefined;
   sessionId: string;
   projectId: () => Promise<string>;
   takeVaultDrop?: (projectId: string, token: string) => string[];
@@ -67,7 +67,7 @@ function settingsFrom(value: unknown, allowedPaths: ReadonlySet<string>): Projec
 const routes = {
   "providers/sign-in": "GET, POST", "providers/sign-in/close": "POST", "providers/rename": "POST",
   "providers/sign-in/open": "POST", "providers/sign-in/link": "POST", "providers/sign-in/code": "POST", "providers/email": "POST",
-  "providers/install": "POST", "providers/job": "POST", "providers/cancel": "POST",
+  "providers/access": "POST", "providers/install": "POST", "providers/job": "POST", "providers/cancel": "POST",
   "providers/quota": "POST", "providers/update-status": "POST", "providers/update": "POST", "providers/instructions": "POST",
   "providers/settings": "POST", "providers/configure": "POST",
   "providers/discover": "POST", "providers/api": "POST",
@@ -145,6 +145,8 @@ export function createXim3kApi(store: AgentStore, forgetGeneration: (sessionId: 
         }
         case "providers/update-status":
           return Response.json(await store.checkProviderUpdate(string(body.kind)));
+        case "providers/access":
+          return Response.json(await store.accessOptions(provider().id, await actions.projectId(), body.save ? string(body.save) : undefined));
         case "providers/install":
           return Response.json(await store.updateProvider(string(body.kind), true));
         case "providers/job":

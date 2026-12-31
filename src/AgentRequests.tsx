@@ -1,5 +1,5 @@
 import { chatSessionId } from "./librechatSettingsContext";
-import { Shield } from "lucide-react";
+import { PolicyMenu, type AccessOptions } from "./HubControls";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
@@ -180,94 +180,34 @@ export function AgentRequests({ sessionId, target }: { sessionId: string; target
   ) : null;
 }
 
-export function AccessSelector({
-  onDraft,
-  sessionId,
-  providerId,
-  kind,
-  running,
-}: {
-  sessionId: string;
-  providerId: string;
-  kind: string;
-  running: boolean;
-  onDraft: (full: boolean) => void;
+export function AccessSelector({sessionId, providerId, kind, running, project, onDraft}: {
+  sessionId:string;providerId:string;kind:string;running:boolean;
+  project:()=>Promise<string>;onDraft:(policy:string)=>void;
 }) {
-  const [full, setFull] = useState<boolean>();
-  const [pending, setPending] = useState(false);
-  const [message, setMessage] = useState("");
-  useEffect(() => {
-    let closed = false;
-    if (!sessionId) { setFull(false); return; }
-    void invoke<boolean>("agent_access", { sessionId, providerId })
-      .then((value) => {
-        if (!closed) setFull(value);
-      })
-      .catch(() => {
-        if (!closed) setMessage("Access unavailable");
-      });
-    return () => {
-      closed = true;
-    };
-  }, [sessionId, providerId]);
-  async function change(next: boolean) {
-    if (!isVisibleChat(sessionId)) return;
-    if (
-      next &&
-      !window.confirm(
-        "Allow this provider to execute commands, edit files outside the project, access the network and use tools without further approval? This applies to this chat until you change providers or restart Hub.",
-      )
-    )
-      return;
-    if (!sessionId) {
-      onDraft(next);
-      setFull(next);
-      return;
-    }
+  const [options,setOptions]=useState<AccessOptions>();
+  const [pending,setPending]=useState(false);
+  const [message,setMessage]=useState("");
+  useEffect(()=>{
+    let closed=false;
+    void (async()=>{
+      const projectId=await project();
+      const available=await invoke<AccessOptions>("agent_access_options",{providerId,projectId});
+      if(sessionId) available.selected=await invoke<string>("agent_access",{sessionId,providerId});
+      if(!closed)setOptions(available);
+    })().catch(()=>{if(!closed)setMessage("Access unavailable");});
+    return ()=>{closed=true;};
+  },[providerId,sessionId,project]);
+  async function change(policy:string){
+    if(!options || running || !isVisibleChat(sessionId))return;
     setPending(true);
     try {
-      setFull(
-        await invoke<boolean>("agent_access", {
-          sessionId,
-          providerId,
-          full: next,
-        }),
-      );
+      if(sessionId)await invoke("agent_access",{sessionId,providerId,policy});
+      else onDraft(policy);
+      setOptions({...options,selected:policy});
       setMessage("");
-    } catch {
-      setMessage("Access unchanged. Wait for all chat operations to stop.");
-    } finally {
-      setPending(false);
-    }
+    } catch {setMessage("Access unchanged. Stop active operations first.");}
+    finally {setPending(false);}
   }
-  return (
-    <div className="flex items-center gap-1 text-xs">
-      <label className="flex items-center gap-1 rounded-lg px-1 hover:bg-surface-hover"
-        title={running ? "Stop the turn before changing access" : "Permissions for this chat"}>
-        <Shield size={15} aria-hidden="true" />
-        <select
-          aria-label="Permissions"
-          aria-describedby="hub-access-scope"
-          className="w-44 rounded-md bg-surface-primary py-1 text-text-primary"
-          value={full === undefined ? "loading" : full ? "full" : "ask"}
-          disabled={pending || running || full === undefined}
-          onChange={(e) => void change(e.target.value === "full")}
-        >
-          {full === undefined && <option value="loading">Checking…</option>}
-          <option value="ask">Ask for approval</option>
-          <option value="full">Full access</option>
-        </select>
-      </label>
-      <span id="hub-access-scope" role="status" className={message || (!full && !["codex","claude"].includes(kind)) ? "text-xs" : "sr-only"}>
-        {message || (running && "Stop this turn before changing permissions") ||
-          (full && "Local files, commands and network allowed within your OS permissions") ||
-          (full === false &&
-            (kind === "codex"
-              ? "Workspace writes allowed · command escalation requires approval"
-              : kind === "claude"
-                ? "Claude default permissions · existing tool rules apply"
-                : "Restricted execution unavailable · provider blocked"))}
-      </span>
-    </div>
-  );
+  return <>{options && <PolicyMenu kind={kind} options={options} disabled={pending||running} change={change}/>}
+    {message && <small role="alert">{message}</small>}</>;
 }

@@ -146,12 +146,12 @@ export class AgentStore {
     if (ok) this.dropTranscripts(doomed);
     return ok;
   };
-  createSession = async (projectId: string, providerInstanceId: string, title?: string, fullAccess = false) => {
+  createSession = async (projectId: string, providerInstanceId: string, title?: string, policy?: string) => {
     const all = (s: AgentState) => s.projects.flatMap((p) => p.sessions.map((x) => x.id));
     const before = all(this.snapshot.state);
     try {
       const session = await this.transport.call<AgentSession | undefined>("agent_create_session", {
-        projectId, providerInstanceId, title, ...(fullAccess && {fullAccess}),
+        projectId, providerInstanceId, title, ...(policy && {policy}),
       });
       await this.load();
       return session?.id ?? newIds(before, all(this.snapshot.state))[0] ?? null;
@@ -277,6 +277,9 @@ export class AgentStore {
     this.checks.set(kind, pending);
     return pending;
   };
+  accessOptions = (providerId:string, projectId:string, save?:string) => this.transport.call("agent_access_options", {
+    providerId,projectId:projectId || "00000000-0000-4000-8000-000000000001",save,
+  });
   cliJob = (kind: string) => this.transport.call("agent_cli_job", {kind});
   cancelCliJob = (kind: string, operationId: string) => this.transport.call("agent_cancel_cli_job", {kind, operationId});
   updateProvider = (kind: string, install = false) => {
@@ -341,6 +344,7 @@ export class AgentStore {
     const existing = this.modelLoads.get(providerId);
     if (existing) return existing;
     const current = this.snapshot.models[providerId];
+    if (current?.authenticationRequired && !force) return Promise.resolve();
     if (current && !force && (!current.error || (background && (this.modelFailures.get(providerId) ?? 0) > Date.now()))) return Promise.resolve();
     const put = (next: ModelsState) => {
       if (!next.loading) {

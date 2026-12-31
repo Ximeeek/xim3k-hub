@@ -471,7 +471,7 @@ export function saveLastSettings(settings: SessionSettings, storage?: Pick<Stora
 
 // ---- model list ----
 export interface AgentModel { id: string; name: string; description: string; supportsEffort: boolean; effortLevels: string[] }
-export interface ModelsState { models: AgentModel[]; loading: boolean; error: string }
+export interface ModelsState { authenticationRequired?: boolean; models: AgentModel[]; loading: boolean; error: string }
 export function usableProvider(p: AgentProvider, models: ModelsState | undefined, status?: ProviderStatus) {
   return p.enabled !== false && !models?.error && status?.installed !== false &&
     (p.kind !== "claude" || !!models?.models.length);
@@ -479,8 +479,8 @@ export function usableProvider(p: AgentProvider, models: ModelsState | undefined
 export const EMPTY_MODELS: ModelsState = { models: [], loading: false, error: "" };
 const str = (value: unknown) => typeof value === "string" ? value : "";
 export function toModelsState(raw: unknown): ModelsState {
-  const { models, error } = (raw && typeof raw === "object" ? raw : {}) as { models?: unknown; error?: unknown };
-  return { loading: false, error: str(error), models: !Array.isArray(models) ? [] : models.flatMap((item): AgentModel[] => {
+  const { models, error, authenticationRequired } = (raw && typeof raw === "object" ? raw : {}) as { models?: unknown; error?: unknown; authenticationRequired?: boolean };
+  return { ...(authenticationRequired === true && { authenticationRequired: true }), loading: false, error: str(error), models: !Array.isArray(models) ? [] : models.flatMap((item): AgentModel[] => {
     const m = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
     return typeof m.id === "string" && m.id ? [{ id: m.id, name: str(m.name) || m.id, description: str(m.description),
       supportsEffort: m.supportsEffort === true, effortLevels: Array.isArray(m.effortLevels) ? m.effortLevels.filter((l): l is string => typeof l === "string") : [] }] : [];

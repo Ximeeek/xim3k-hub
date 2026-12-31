@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const overlay = here("./librechat-overlay/");
-const models = ["checkbox.css", "agentMeterModel.ts", "agentModel.ts", "agentUsageModel.ts", "projectSettingsModel.ts"];
+const models = ["HubControls.tsx", "hub-controls.css", "checkbox.css", "agentMeterModel.ts", "agentModel.ts", "agentUsageModel.ts", "projectSettingsModel.ts"];
 const tabs = [
   ["Privacy", "Shield", "web previews privacy local name profile"],
   ["Providers", "KeyRound", "accounts login install sub-agent"],

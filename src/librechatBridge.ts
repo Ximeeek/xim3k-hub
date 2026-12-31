@@ -1327,7 +1327,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       const project = resolveProject(requestedProject);
       if (requestedProject && !project) return apiError("Project not found.", 404);
       const createdId = await store.createSession(project?.id ?? STANDALONE_PROJECT_ID, provider.id, titleFromPrompt(rawText.trim() || (attachments[0]?.provenance === "paste" ? new TextDecoder().decode(base64ToBytes(attachments[0].dataBase64)) : attachments[0]?.name) || ""),
-        actions?.sessionId === "" && actions.consumeDraftAccess?.(provider.id) === true);
+        actions?.sessionId === "" ? actions.consumeDraftAccess?.(provider.id) : undefined);
       if (!createdId) {
         return apiError(store.getSnapshot().error || "Failed to create chat session.", 400);
       }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { OGDialog, OGDialogContent, OGDialogHeader, OGDialogTitle } from '@librechat/client';
 import { Download, ExternalLink, LoaderCircle } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -14,7 +14,7 @@ function useJob(kind: string, active: boolean) {
 function Progress({ kind, job }: {kind: string; job?: Job | null}) {
   const cancel = useMutation(() => api('providers/cancel', {kind, operationId: job?.operationId}));
   return <div role="status" className="flex items-center gap-2 text-sm">
-    <LoaderCircle size={16} className="motion-safe:animate-spin"/>{job?.stage || 'Preparing…'}
+    <LoaderCircle size={16} className="motion-safe:animate-spin"/>{job?.stage || 'Preparingâ€¦'}
     {job?.cancellable && <Button variant="outline" disabled={cancel.isLoading} onClick={() => cancel.mutate()}>Cancel</Button>}
   </div>;
 }
@@ -32,13 +32,18 @@ export function InstallDialog({kind, label, close, connect, refresh}: {
     onError: (e:Error) => setError(e.message),
   });
   const job = useJob(kind,install.isLoading);
+  const previous=useRef(false);
+  useEffect(()=>{
+    if(previous.current && job.data===null) { void status.refetch(); refresh(); }
+    previous.current=!!job.data;
+  },[job.data]);
   const info = status.data;
   return <OGDialog open onOpenChange={open => {if (!open) close();}}>
     <OGDialogContent className="w-11/12 max-w-md space-y-4 rounded-2xl p-6">
       <OGDialogHeader><OGDialogTitle><span className="flex items-center gap-3"><Mark kind={kind} size={26}/>{label} CLI</span></OGDialogTitle></OGDialogHeader>
-      {info?.installed ? <><p role="status">Installed · {info.installed}</p><Button onClick={connect}>Continue to sign-in</Button></> :
+      {info?.installed ? <><p role="status">Installed Â· {info.installed}</p><Button onClick={connect}>Continue to sign-in</Button></> :
         install.isLoading || job.data ? <Progress kind={kind} job={job.data}/> : <>
-          {status.isLoading && <p role="status">Checking package…</p>}
+          {status.isLoading && <p role="status">Checking packageâ€¦</p>}
           {info?.package && !info.limitation && <>
             <p className="text-sm">Install {info.package} by {info.publisher} for your Windows account using WinGet. WinGet verifies the download and resolves required dependencies.</p>
             <Button className="w-full gap-2" onClick={() => install.mutate()}><Download size={16}/>{error ? 'Retry installation' : 'Install automatically'}</Button>
@@ -73,6 +78,11 @@ function ProviderVersion({ provider, install }: { provider: ProviderKindInfo; in
   );
 
   const job = useJob(kind,update.isLoading);
+  const previous = useRef(false);
+  useEffect(() => {
+    if (previous.current && job.data === null) void refetch();
+    previous.current = !!job.data;
+  }, [job.data,refetch]);
   const current = data?.installed && !data.outdated && !data.error && !data.canUpdate;
   return <li className="flex flex-wrap items-center justify-between gap-2 border-t border-border-light py-2">
     <div className="min-w-0">

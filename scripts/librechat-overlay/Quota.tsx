@@ -1,3 +1,4 @@
+import { Toggle } from "./HubControls";
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useGetEndpointsQuery } from '~/data-provider';
 import { quotaState, quotaDeduction } from './agentUsageModel';
@@ -41,8 +42,8 @@ export function useReading(id: string) {
 export function LiveSetting() {
   const enabled = useSyncExternalStore(subscribe,()=>live);
   return <label className="flex items-center justify-between gap-3">Show live 5-hour quota
-    <input type="checkbox" checked={enabled} onChange={event=>{
-      live = event.target.checked;
+    <Toggle label="Show live quota" checked={enabled} onChange={value=>{
+      live = value;
       localStorage.setItem(preference,live?'1':'0');
       notify();
     }}/>

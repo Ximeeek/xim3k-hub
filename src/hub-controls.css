@@ -1,0 +1,24 @@
+
+.hub-dialog,.hub-choices {color:var(--text-primary,CanvasText);background:var(--surface-primary,Canvas);border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:16px;box-shadow:0 12px 48px #0003;font:inherit;font-size:14px;}
+.hub-choices {position:fixed;inset:auto;margin:0;padding:5px;width:min(310px,95vw);max-height:90vh;overflow:auto;}
+.hub-dialog {margin:auto;padding:22px;max-width:min(420px,90vw);line-height:1.55;}
+.hub-dialog::backdrop {background:#080b1466;backdrop-filter:blur(3px)}
+.hub-dialog footer,.hub-choice,.hub-shield,.hub-choices button {display:flex;align-items:center;gap:10px;}
+.hub-dialog footer {margin-top:22px;justify-content:flex-end}
+.hub-choice,.hub-shield,.hub-dialog button,.hub-choices button {cursor:pointer;border:none;background:transparent;color:inherit;padding:8px 11px;border-radius:10px;font:inherit;}
+.hub-choice {justify-content:space-between;border:1px solid color-mix(in srgb,currentColor 20%,transparent)}
+.hub-shield {padding:6px;flex-shrink:0}
+.hub-choices button {width:100%;text-align:left;line-height:1.35}
+.hub-choices span {flex:1}
+.hub-choices small {display:block;opacity:.73;font-size:12px;margin-top:3px}
+.hub-choices button:hover,.hub-choices button:focus-visible,.hub-shield:hover,.hub-choice:hover,.hub-dialog button:hover {background:color-mix(in srgb,currentColor 9%,transparent)}
+.hub-dialog button:last-child {color:white;background:#2c6259}
+.hub-switch {position:relative;cursor:pointer;flex:none;width:34px;height:20px;padding:3px;border-radius:20px;background:#8888}
+.hub-switch span {display:block;width:14px;height:14px;background:white;border-radius:50%}
+.hub-switch[aria-checked=true]{background:#258573}
+.hub-switch[aria-checked=true] span{transform:translateX(14px)}
+@media(prefers-reduced-motion:no-preference){
+ .hub-switch,.hub-switch span,.hub-choices button {transition:background .15s,transform .15s}
+ .hub-choices:popover-open,.hub-dialog[open] {animation:hub-enter .15s ease-out}
+}
+@keyframes hub-enter{from{opacity:0;transform:translateY(4px) scale(.99)}}

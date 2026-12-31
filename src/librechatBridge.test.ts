@@ -899,10 +899,10 @@ describe("librechatBridge", () => {
     const response = await f.bridge.request(new Request("http://localhost/api/agents/chat/Work", {
       method:"POST",body:JSON.stringify({conversationId:"new",text:"Inspect"}),
     }), {sessionId:"",projectId:async()=>"",openGraph:()=>{},back:()=>{},localPaths,
-      pathsAccepted, consumeDraftAccess: id => id === "prov-claude"});
+      pathsAccepted, consumeDraftAccess: id => id === "prov-claude" ? "full" : undefined});
     expect(response.status).toBe(200);
     expect(f.call).toHaveBeenCalledWith("agent_send",expect.objectContaining({localPaths,attachments:undefined,prompt:"Inspect"}));
-    expect(f.call).toHaveBeenCalledWith("agent_create_session",expect.objectContaining({fullAccess:true}));
+    expect(f.call).toHaveBeenCalledWith("agent_create_session",expect.objectContaining({policy:"full"}));
     expect(pathsAccepted).toHaveBeenCalledWith(localPaths);
     f.bridge.dispose();
   });

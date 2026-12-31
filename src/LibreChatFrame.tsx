@@ -1,3 +1,4 @@
+import { confirmHub } from "./HubControls";
 import { HubCommands } from "./HubCommands";
 import { AccessSelector, AgentRequests } from "./AgentRequests";
 import { useAppUpdates } from "./AppUpdates";
@@ -10,7 +11,7 @@ import { LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentStore } from "./agentStore";
 import { createPortal } from "react-dom";
-import { buildProviderEndpointMap, type LibreChatBridge } from "./librechatBridge";
+import { STANDALONE_PROJECT_ID, buildProviderEndpointMap, type LibreChatBridge } from "./librechatBridge";
 import { ProjectGraph } from "./ProjectGraph";
 import { chatSessionId, settingsProjectId } from "./librechatSettingsContext";
 import "./librechat-frame.css";
@@ -181,7 +182,8 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
   const activeState = useSyncExternalStore(store.subscribe, () => store.getSnapshot().state);
   const chat = activeId ? findSession(activeState, activeId) : undefined;
   const [slot, setSlot] = useState<{node: HTMLElement; endpoint: string}>();
-  const draftAccess = useRef("");
+  const draftAccess = useRef<{id:string;policy:string} | null>(null);
+  const accessProject = useCallback(async () => (await settingsProjectId(store,bridge,frame.current?.contentWindow?.location)) || STANDALONE_PROJECT_ID,[store,bridge]);
   useEffect(() => {
     const doc = frame.current?.contentDocument;
     if (!ready || !doc?.body) return;
@@ -193,7 +195,7 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       if (node === last && endpoint === previous) return;
       last = node;
       previous = endpoint;
-      draftAccess.current = "";
+      draftAccess.current = null;
       setSlot(node ? {node, endpoint} : undefined);
     };
     const observer = new MutationObserver(records => {
@@ -277,7 +279,7 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
         const id = chatSessionId(iframe.contentWindow?.location);
         const next = [...new Set([...references(id), ...payload.paths])];
         if (next.length > 32 || next.some(path => !/^[a-z]:\\[^:\x00-\x1f]+$/i.test(path))) {
-          window.alert("Drop up to 32 files or folders from a local drive.");
+          void confirmHub("Drop up to 32 files or folders from a local drive.","OK",document,true);
           return;
         }
         updatePaths(id, next);
@@ -307,8 +309,8 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
           updatePaths(id, references(id).filter(path => !used.includes(path)));
         },
         consumeDraftAccess: id => {
-          const approved = draftAccess.current === id && !chatSessionId(frame.current?.contentWindow?.location);
-          draftAccess.current = "";
+          const approved = draftAccess.current?.id === id && !chatSessionId(frame.current?.contentWindow?.location) ? draftAccess.current.policy : undefined;
+          draftAccess.current = null;
           return approved;
         },
         projectId: () => settingsProjectId(store, bridge, route),
@@ -383,7 +385,7 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
         switching ? <span className="text-xs">Switching resets access to Ask</span> :
         <AccessSelector key={activeId+":"+account.id} sessionId={activeId} providerId={account.id}
           kind={account.kind} running={chat?.status==="running"}
-          onDraft={full => { draftAccess.current = full ? account.id : ""; }}/>, slot.node)}
+          project={accessProject} onDraft={policy => { draftAccess.current = {id:account.id,policy}; }}/>, slot.node)}
       {ready && paths.length > 0 && <div className="agent-access" aria-label="Local path references">
         {paths.map(path => <button key={path} type="button" title={path}
           aria-label={"Remove reference " + path} onClick={() => updatePaths(activeId,paths.filter(p=>p!==path))}>
@@ -397,7 +399,7 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
           const session = findSession(store.getSnapshot().state, activeId);
           if (!session || session.titleSetByUser === true || !/^new (session|chat)$/i.test(session.title) ||
               chatSessionId(frame.current?.contentWindow?.location) !== activeId) return;
-          if (window.confirm("Rename this chat to “" + repair + "”?") && await store.renameSession(activeId, repair)) {
+          if (await confirmHub("Rename this chat to “" + repair + "”?") && await store.renameSession(activeId, repair)) {
             frame.current?.contentWindow?.dispatchEvent(new Event("xim3k-title-updated"));
           }
         }}>Use suggested title · {repair}</button>

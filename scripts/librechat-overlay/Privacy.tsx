@@ -1,3 +1,4 @@
+import { Toggle } from "./HubControls";
 import {useEffect,useState} from 'react';
 
 const key='xim3k.publicLinkPreviews';
@@ -44,7 +45,7 @@ export default function Privacy(){
   },[]);
   return <div className="grid gap-5">
     {name!==undefined&&<Profile key={name} initial={name??''}/>}
-    <label><input type="checkbox" checked={enabled} onChange={e=>{set(e.target.checked);localStorage.setItem(key,e.target.checked?'on':'off')}}/> Web previews
+    <label><Toggle label="Web previews" checked={enabled} onChange={value=>{set(value);localStorage.setItem(key,value?'on':'off')}}/> Web previews
       <p className="text-text-secondary mt-1 text-sm">Hovering a public link contacts the linked site to fetch its title or file details.</p>
     </label>
   </div>

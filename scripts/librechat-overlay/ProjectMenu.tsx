@@ -46,8 +46,8 @@ export default function useProjectMenu(scope: string | null) {
       </button>
     } />,
     dialog: dialog && dialog.scope === scope && (
-      <OGDialog open onOpenChange={(open) => {
-        if (!open && (dialog.action.id !== 'project' || canDiscardProjectEdits())) setDialog(undefined);
+      <OGDialog open onOpenChange={async (open) => {
+        if (!open && (dialog.action.id !== 'project' || await canDiscardProjectEdits())) setDialog(undefined);
       }}>
         <OGDialogContent
           className="flex max-h-[85dvh] w-11/12 max-w-3xl flex-col overflow-hidden"

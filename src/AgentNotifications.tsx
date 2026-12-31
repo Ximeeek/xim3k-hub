@@ -1,3 +1,4 @@
+import { Toggle, Choices } from "./HubControls";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -110,11 +111,7 @@ function Preference({ name }: { name: Key }) {
   return (
     <label className="setting-row">
       {labels[name]}
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(event) => {
-          const next = event.target.checked;
+      <Toggle label={labels[name]} checked={checked} onChange={next => {
           localStorage.setItem(key(name), next ? "on" : "off");
           set(next);
         }}
@@ -123,6 +120,8 @@ function Preference({ name }: { name: Key }) {
   );
 }
 export function NotificationSettings() {
+  const [toasts, setToasts]=useState(localStorage.getItem("provider-toasts")==="on");
+  const [interval,setIntervalValue]=useState(localStorage.getItem("provider-interval")??"30");
   const [status, set] = useState("");
   return (
     <section className="settings-panel">
@@ -138,17 +137,16 @@ export function NotificationSettings() {
         <Preference key={name} name={name} />
       ))}
       <label className="setting-row">Windows provider update alerts
-        <input type="checkbox" defaultChecked={localStorage.getItem("provider-toasts") === "on"}
-          onChange={e=>localStorage.setItem("provider-toasts",e.target.checked ? "on" : "off")}/>
+        <Toggle label="Windows provider update alerts" checked={toasts}
+          onChange={v=>{setToasts(v);localStorage.setItem("provider-toasts",v?"on":"off");}}/>
       </label>
       <label className="setting-row">Check used providers
-        <select defaultValue={localStorage.getItem("provider-interval") ?? "30"} onChange={e=>{
-          localStorage.setItem("provider-interval",e.target.value);
-          window.dispatchEvent(new Event("provider-schedule"));
-        }}>
-          <option value="15">Every 15 minutes</option><option value="30">Every 30 minutes</option>
-          <option value="60">Hourly</option><option value="0">Off</option>
-        </select>
+        <Choices label="Check used providers" value={interval} options={[
+          {value:"15",label:"Every 15 minutes"},{value:"30",label:"Every 30 minutes"},
+          {value:"60",label:"Hourly"},{value:"0",label:"Off"}]} onChange={v=>{
+            setIntervalValue(v);localStorage.setItem("provider-interval",v);
+            window.dispatchEvent(new Event("provider-schedule"));
+          }}/>
       </label>
       <button
         className="btn"
