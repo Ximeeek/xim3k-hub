@@ -211,6 +211,9 @@ function linkCards(doc: Document) {
           ? [data.name, data.mime, data.size != null && bytes(data.size)].filter(Boolean).join(" · ")
           : [data.title, data.description].filter(Boolean).join(" — ") ||
             (data.kind === "page" ? "No public metadata" : "Unsupported content");
+        if (data.kind === "page" && !data.file) {
+          meta.textContent += " · Metadata only. Isolated page capture unavailable.";
+        }
       } catch (error) {
         if (token !== revision) return;
         if (failures.size >= 64) failures.clear();
