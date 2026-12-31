@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const overlay = here("./librechat-overlay/");
-const models = ["agentMeterModel.ts", "agentModel.ts", "agentUsageModel.ts", "projectSettingsModel.ts"];
+const models = ["checkbox.css", "agentMeterModel.ts", "agentModel.ts", "agentUsageModel.ts", "projectSettingsModel.ts"];
 const tabs = [
   ["Privacy", "Shield", "web previews privacy local name profile"],
   ["Providers", "KeyRound", "accounts login install sub-agent"],
@@ -48,6 +48,8 @@ export async function applyOverlay(source) {
   const nav = join(client, "components", "Nav");
   const destination = join(nav, "SettingsTabs", "Xim3k");
   await mkdir(destination, { recursive: true });
+  const style = join(client, "style.css");
+  await writeFile(style, (await readFile(style, "utf8")) + "\n" + await readFile(here("../src/checkbox.css"), "utf8"));
   await cp(overlay, destination, { recursive: true });
   for (const name of models) await cp(here("../src/" + name), join(destination, name));
 
@@ -91,6 +93,9 @@ export async function applyOverlay(source) {
       "          setError('Cannot read ' + originalFile.name + '. Check access and file format, then reattach it.');"],
   ], client);
   const chat = join(client, "components", "Chat");
+  await patch("Input/TokenUsage/index.tsx", [
+    ["export default TokenUsage;", "export {default} from '../../../Nav/SettingsTabs/Xim3k/ContextGauge';"],
+  ], chat);
   await patch("App.jsx", [
     ["import { useEffect } from 'react';", "import { useEffect } from 'react';\nimport { QueryKeys } from 'librechat-data-provider';"],
     ["    initializeFontSize();\n  }, []);", `    initializeFontSize();
@@ -398,6 +403,8 @@ export async function applyOverlay(source) {
     const hook = model ? "  const avatarUrl =" : "  const isEndpointSelected =";
     await patch("../Chat/Menus/Endpoints/components/" + (model ? "EndpointModelItem" : "EndpointItem") + ".tsx", [
       ["import type { Endpoint }", "import {useQuota} from '../../../../Nav/SettingsTabs/Xim3k/Quota';\nimport type { Endpoint }"],
+      ...(model ? [] : [['    <div className="flex min-w-0 items-center gap-2">', `    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {quota.group && <span className="w-full border-t pt-2 text-xs font-semibold text-text-secondary">{quota.group}</span>}`]]),
       [hook, "  const quota = useQuota(endpoint.value" + (model ? ",modelId" : "") + ");\n" + hook],
       [anchor, `  if (quota.reason) return <button type="button" aria-disabled="true" aria-description={quota.reason}
       title={quota.reason} className="xim-exhausted w-full rounded-lg px-2 py-1 text-start text-sm"

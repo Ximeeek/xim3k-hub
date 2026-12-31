@@ -28,6 +28,7 @@ export type AgentSnapshot = {
   git: Readonly<Record<string, GitState>>;
   /** By provider instance id; filled by `refreshUsage` and the `agent-usage` event. */
   usage: Readonly<Record<string, ProviderUsage>>;
+  contexts?: Record<string, {used:number; capacity:number|null; at:number; account:string; model?:string|null}>;
 };
 export interface SendOptions { topic?: string; providerId?: string; model?: string | null; effort?: Effort | null; mode?: AgentMode; attachments?: AttachmentPayload[]; messageId?: string; turnSettings?: TurnConfiguration; retryMessageId?: string }
 
@@ -71,10 +72,12 @@ export class AgentStore {
   };
   load = async () => {
     try {
-      const [state, rawKinds] = await Promise.all([
+      const [state, rawKinds, cached] = await Promise.all([
         this.transport.call<AgentState>("agent_state"),
         this.transport.call<unknown>("agent_provider_kinds").catch(() => null),
+        this.snapshot.loading ? this.transport.call<ProviderUsage[]>("agent_usage", { cachedOnly: true }).catch(() => []) : [],
       ]);
+      if (cached?.length) this.putUsage(cached);
       this.projectActivity.syncSessions(state.projects.flatMap((project) => project.sessions.map((session) => session.id)));
       this.publish({
         state: toAgentState(state),
@@ -87,6 +90,13 @@ export class AgentStore {
   handleEvent = (envelope: AgentEnvelope, previousState = this.snapshot.state) => {
     this.projectActivity.receive(envelope);
     const { sessionId, event } = envelope;
+    if (event.kind === "context") {
+      const session = findSession(previousState, sessionId);
+      if (session) this.publish({ contexts: { ...this.snapshot.contexts, [sessionId]: {
+        ...event, account: session.providerInstanceId, model: session.model,
+      } } });
+      return;
+    }
     const status = event.kind === "status" ? event.status : event.kind === "done" ? "idle" : event.kind === "error" ? "error" : null;
     let state = status ? setSessionStatus(previousState, sessionId, status) : previousState;
     if (event.kind === "session" && event.model) state = setSessionSettings(state, sessionId, { model: event.model });

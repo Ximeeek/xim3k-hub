@@ -818,6 +818,13 @@ impl Agent {
                 );
                 return;
             }
+            adapter::Event::Context { used, capacity } => {
+                self.emit(
+                    sid,
+                    json!({"kind":"context", "used":used, "capacity":capacity, "at":now_ms()}),
+                );
+                return;
+            }
             adapter::Event::Usage(limits) => {
                 if let Some(provider) = self.provider_of(sid) {
                     lock(&self.0.usage).set_limits(&provider, limits, now_ms());

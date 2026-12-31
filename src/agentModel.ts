@@ -159,6 +159,7 @@ export type AgentEvent =
   | { kind: "done"; durationMs: number; costUsd: number | null }
   | { kind: "error"; message: string; retryable?: boolean }
   | { kind: "retrying"; attempt: number; total: number }
+  | { kind: "context"; used: number; capacity: number | null; at: number }
   | { kind: "tokens"; usage: Omit<UsageTotals, "runs"> }
   | { kind: "usage" }
   | { kind: "exited" };
@@ -202,6 +203,7 @@ export function applyAgentEvent(transcript: Transcript, event: AgentEvent, now =
     case "session":
     case "thinking":
     case "usage":
+    case "context":
     case "tokens":
     case "exited": return transcript;
     case "text": {

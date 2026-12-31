@@ -84,6 +84,10 @@ pub enum Event {
     Tokens {
         usage: TokenUsage,
     },
+    Context {
+        used: u64,
+        capacity: Option<u64>,
+    },
     /// Fresh plan limits.
     Usage(Limits),
     /// Turn finished. Follow with `Status { status: Idle }`.

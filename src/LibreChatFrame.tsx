@@ -127,6 +127,9 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
     if (ready) publish();
     return () => window.removeEventListener("message", listener);
   }, [ready, check, update.phase, update.version]);
+  useEffect(() => {
+    if (ready && visible) void store.refreshUsage();
+  }, [store, ready, visible]);
   const usage = useSyncExternalStore(store.subscribe, () => store.getSnapshot().usage);
   useEffect(() => {
     if (!ready) return;
@@ -140,6 +143,21 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       (!models[p.id] || models[p.id]?.loading || (models[p.id]?.models.length && usableProvider(p, models[p.id], providerStatus[p.id]))));
   });
   const [activeId, setActiveId] = useState("");
+  const context = useSyncExternalStore(store.subscribe, () => {
+    const { state, contexts } = store.getSnapshot();
+    const session = findSession(state, activeId);
+    const value = contexts?.[activeId];
+    return value && session && value.account === session.providerInstanceId && value.model === session.model ? value : null;
+  });
+  useEffect(() => {
+    const send = () => frame.current?.contentWindow?.postMessage({ type: "xim3k-context", id: activeId, context }, location.origin);
+    const receive = (e: MessageEvent) => {
+      if (e.origin === location.origin && e.source === frame.current?.contentWindow && e.data?.type === "xim3k-context-ready") send();
+    };
+    window.addEventListener("message", receive);
+    if (ready) send();
+    return () => window.removeEventListener("message", receive);
+  }, [ready, activeId, context]);
   const repair = useSyncExternalStore(store.subscribe, () => {
     const { state, transcripts } = store.getSnapshot();
     const session = activeId && findSession(state, activeId);

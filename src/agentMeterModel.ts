@@ -50,3 +50,9 @@ export function meterQuality(total: UsageTotals) {
     total.costUsd != null && total.unpriced ? "Some prices unknown" : null,
   ].filter(Boolean).join(" · ");
 }
+
+export function contextWindow(used: number, capacity: number | null) {
+  if (!capacity || !Number.isSafeInteger(capacity) || capacity < 1 ||
+      !Number.isSafeInteger(used) || used < 0 || used > capacity) return null;
+  return { used, capacity, remaining: capacity - used, percent: Math.round(1000 * used / capacity) / 10 };
+}

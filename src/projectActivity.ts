@@ -120,6 +120,7 @@ export function reduceActivity(activity: Activity = EMPTY, event: AgentEvent, ti
       return activity.status === "working" ? { ...activity, status: "idle", now: "" } : activity;
     case "session":
     case "usage":
+    case "context":
     case "tokens":
     case "retrying":
       return activity;

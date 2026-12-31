@@ -659,6 +659,12 @@ impl SessionState {
                 if self.active && self.turn_id.as_deref().is_none_or(|id| id == turn_id) {
                     let tokens = self.turn_tokens.entry(turn_id.to_owned()).or_default();
                     tokens.add_assign(delta);
+                    if let Some(used) = usage["last"]["totalTokens"].as_u64() {
+                        events.push(Event::Context {
+                            used,
+                            capacity: usage["modelContextWindow"].as_u64().filter(|n| *n > 0),
+                        });
+                    }
                     let usage = tokens.into_token_usage();
                     if usage.has_tokens() {
                         events.push(Event::Tokens { usage });
@@ -1366,6 +1372,7 @@ mod tests {
                 "threadId": "thr_1",
                 "turnId": "turn_1",
                 "tokenUsage": {
+                    "modelContextWindow": 100000,
                     "last": { "inputTokens": 120, "cachedInputTokens": 20, "cacheWriteInputTokens": 10, "outputTokens": 30, "reasoningOutputTokens": 5, "totalTokens": 150 },
                     "total": { "inputTokens": 120, "cachedInputTokens": 20, "cacheWriteInputTokens": 10, "outputTokens": 30, "reasoningOutputTokens": 5, "totalTokens": 150 }
                 }
@@ -1376,6 +1383,13 @@ mod tests {
             &json!({ "threadId": "thr_1", "turn": { "id": "turn_1", "status": "completed", "durationMs": 420 } }),
         ));
 
+        assert!(matches!(
+            emitted.remove(10),
+            Event::Context {
+                used: 150,
+                capacity: Some(100000)
+            }
+        ));
         let values: Vec<Value> = emitted
             .into_iter()
             .map(|e| serde_json::to_value(e).unwrap())
