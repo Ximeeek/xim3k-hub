@@ -1,3 +1,4 @@
+import { providerBrand } from "./agentModel";
 import { invoke as desktopInvoke } from "@tauri-apps/api/core";
 async function localName(name?: string) {
   if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return "";
@@ -566,7 +567,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         order, xim3kPending: pending,
         ...(Object.keys(modelReasoningEfforts).length ? { modelReasoningEfforts } : {}),
         type: endpointTypeOf(provider.kind),
-        providerId: kindToEndpoint(provider.kind),
+        providerId: providerBrand(provider.kind),
         modelDisplayLabel: provider.label,
         userProvide: false,
         userProvideURL: false,

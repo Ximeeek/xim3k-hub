@@ -3,7 +3,7 @@ import type { ComponentProps } from 'react';
 import { Code2, Compass, Feather, Layers, MousePointer, Terminal } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { ProviderIcon, useToastContext } from '@librechat/client';
-import { resolveProviderId } from 'librechat-data-provider';
+import { providerBrand } from './agentModel';
 
 export const field = 'border-border-medium bg-surface-primary text-text-primary rounded-theme-control w-full border px-3 py-2 text-sm';
 export const card = 'border-border-light bg-surface-primary rounded-xl border p-3';
@@ -17,8 +17,9 @@ const localMarks: Record<string, LucideIcon> = {
 export function Mark({ kind, size = 20 }: { kind?: string; size?: number }) {
   const Icon = kind ? localMarks[kind] : undefined;
   if (Icon) return <Icon size={size} className="shrink-0" aria-hidden="true" />;
-  const provider = kind === 'codex' ? 'chatgpt' : kind === 'grok' ? 'xai' : kind;
-  return <ProviderIcon provider={resolveProviderId(provider)} size={size} className="shrink-0" />;
+  const provider = providerBrand(kind);
+  if (provider === 'custom') return <Terminal size={size} aria-hidden="true" />;
+  return <ProviderIcon provider={provider} size={size} className="shrink-0" />;
 }
 
 Object.assign(globalThis, { __xim3kMark: Mark });

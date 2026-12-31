@@ -557,3 +557,13 @@ export interface ProviderUsage {
   error?: string;
   totals: UsageTotals;
 }
+
+export function providerBrand(kind?: ProviderKind) {
+  switch (kind) {
+    case "codex": return "openai";
+    case "claude": return "anthropic";
+    case "gemini": return "google";
+    case "grok": return "xai";
+    default: return "custom";
+  }
+}

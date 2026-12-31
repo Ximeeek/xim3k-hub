@@ -140,7 +140,14 @@ export default function Providers() {
       if (operation === 'configure') refreshModels();
       if (operation === 'remove') { setRemoving(''); refreshModels(); }
     });
+  const groups = new Map<string, AgentProvider[]>();
   const kinds = new Map(data.kinds.map((entry) => [entry.kind, entry]));
+  for (const provider of data.providers) {
+    if (provider.kind !== 'api' && provider.profileDir == null && !kinds.get(provider.kind)?.installed) continue;
+    const accounts = groups.get(provider.kind) ?? [];
+    accounts.push(provider);
+    groups.set(provider.kind, accounts);
+  }
 
   const signIn = async (name: string) => {
     if (mutating.current) return;
@@ -307,8 +314,14 @@ export default function Providers() {
       <h4 className="font-medium">Connected providers</h4>
       <button className={note + ' hover:underline'} onClick={() => setQuotaRefresh(n => n + 1)}>Refresh limits</button>
     </div>
-    <div className="grid gap-3 sm:grid-cols-2">
-      {data.providers.filter((p) => p.profileDir != null || kinds.get(p.kind)?.installed).map((provider) => {
+    {[...groups].map(([group, accounts]) => <section key={group} className="space-y-2">
+      <h4 className="flex items-center gap-2 font-medium">
+        <Mark kind={group} />
+        {group === 'api' ? 'Custom endpoints' : names[group] ?? kinds.get(group)?.label ?? group}
+        <span className={note}>{accounts.length}</span>
+      </h4>
+      <div className="grid gap-3 sm:grid-cols-2">
+      {accounts.map((provider) => {
         const { id } = provider;
         const entry = kinds.get(provider.kind);
         const status = data.status[id];
@@ -316,7 +329,7 @@ export default function Providers() {
         const statusLabel = status?.error || (installed ? status?.version || 'Installed' : 'Not installed');
         return <article key={id} className={card + ' xim-provider-card flex min-w-0 flex-col gap-2'}>
           <div className="flex items-start gap-2">
-            <Mark kind={provider.kind} size={26} />
+            <Mark kind={provider.kind} size={20} />
             <div className="min-w-0 flex-1">
               <h4 className="truncate font-medium">{provider.kind === 'api' ? 'API key' : entry?.label ?? provider.kind}</h4>
               <p className={note + ' truncate'} title={provider.label}>{provider.label}</p>
@@ -358,6 +371,7 @@ export default function Providers() {
         </article>;
       })}
     </div>
+    </section>)}
     <ProviderUpdates kinds={data.kinds.filter(entry => entry.kind !== 'api')} />
   </div>;
 }
