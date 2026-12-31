@@ -277,12 +277,15 @@ export class AgentStore {
     this.checks.set(kind, pending);
     return pending;
   };
-  updateProvider = (kind: string) => {
+  cliJob = (kind: string) => this.transport.call("agent_cli_job", {kind});
+  cancelCliJob = (kind: string, operationId: string) => this.transport.call("agent_cancel_cli_job", {kind, operationId});
+  updateProvider = (kind: string, install = false) => {
     const active = this.jobs.get(kind);
     if (active) return active;
     const status = this.snapshot.updates?.[kind]?.status;
-    const pending = this.transport.call<ProviderUpdate>("agent_update_provider", { kind }).then(result => {
-      const failure = result.error || (result.outdated || !result.installed ? "Update could not be verified." : undefined);
+    const pending = this.transport.call<ProviderUpdate>(install ? "agent_install_provider" : "agent_update_provider", { kind }).then(async result => {
+      if (install && result.installed) await this.load();
+      const failure = result.error || ((!install && result.outdated) || !result.installed ? "Update could not be verified." : undefined);
       this.publish({updates:{...this.snapshot.updates,[kind]:{status:result,running:false,failure,completed:!failure}}});
       if (!failure) for (const p of this.snapshot.state.providers.filter(p=>p.kind===kind)) {
         void this.refreshProviderStatus(p);

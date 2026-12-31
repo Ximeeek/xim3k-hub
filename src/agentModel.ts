@@ -117,7 +117,7 @@ export type ProviderSignIn = { attemptId: string; kind: string } & (
 );
 export interface AgentState { projects: AgentProject[]; providers: AgentProvider[] }
 export interface ProviderStatus { installed: boolean; version: string | null; error: string | null; latest?: string | null; outdated?: boolean }
-export interface ProviderUpdate { installed: string | null; available: string | null; outdated: boolean; canUpdate: boolean; instructions: boolean; error?: string | null }
+export interface ProviderUpdate { package?: string | null; publisher?: string | null; limitation?: string | null; installed: string | null; available: string | null; outdated: boolean; canUpdate: boolean; instructions: boolean; error?: string | null }
 export interface AgentTool {
   toolUseId: string;
   name: string;

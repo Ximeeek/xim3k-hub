@@ -6,7 +6,7 @@ import { Bot, LogIn, Plus, Trash2, X } from 'lucide-react';
 import { Button, Switch, useToastContext } from '@librechat/client';
 import type { AgentProvider, ProviderKindInfo, ProviderSignIn, ProviderStatus } from './agentModel';
 import { Limits } from './Usage';
-import ProviderUpdates from './ProviderUpdates';
+import ProviderUpdates, { InstallDialog } from './ProviderUpdates';
 import './motion.css';
 
 import { Action, Mark, api, card, field, note, tile, useData, useOperation } from './shared';
@@ -72,6 +72,7 @@ export default function Providers() {
     void client.invalidateQueries([QueryKeys.models]);
   };
   const { busy, run } = useOperation();
+  const [install, setInstall] = useState('');
   const [kind, setKind] = useState('');
   const [base, setBase] = useState('');
   const [key, setKey] = useState('');
@@ -185,6 +186,12 @@ export default function Providers() {
   const apiForm = kind === 'api';
   const popular = Object.keys(names);
   return <div className="space-y-3">
+    {install && <InstallDialog key={install} kind={install} label={kinds.get(install)?.label || install}
+      close={() => setInstall('')} refresh={reload} connect={() => {
+        setInstall('');
+        if (popular.includes(install)) void signIn(install);
+        else setKind(install);
+      }}/>}
     <section className={card + ' xim-panel space-y-3'} aria-label="Add account">
       <header className="flex items-center justify-between">
         <h4 className="font-medium">Connect Provider</h4>
@@ -285,11 +292,11 @@ export default function Providers() {
         <div className="grid gap-2 sm:grid-cols-2">
           {popular.map((name) => {
             const installed = kinds.get(name)?.installed;
-            return <button key={name} type="button" className={tile + ' xim-tile flex items-center gap-3 text-left'} disabled={busy || !installed}
-              onClick={() => void signIn(name)}>
+            return <button key={name} type="button" className={tile + ' xim-tile flex items-center gap-3 text-left'} disabled={busy}
+              onClick={() => installed ? void signIn(name) : setInstall(name)}>
               <span aria-hidden="true"><Mark kind={name} size={30} /></span>
               <span>{names[name]}<small className={note + ' block'}>
-                {installed ? 'Sign in with browser' : 'Requires ' + cliNames[name] + ' CLI'}
+                {installed ? 'Sign in with browser' : 'Install ' + cliNames[name] + ' CLI'}
               </small></span>
             </button>;
           })}
@@ -304,7 +311,7 @@ export default function Providers() {
         <details><summary className="cursor-pointer text-sm">Other CLI providers</summary>
           <div className="mt-2 grid grid-cols-2 gap-2">
             {data.kinds.filter((entry) => !popular.includes(entry.kind) && entry.kind !== 'api').map((entry) =>
-              <button key={entry.kind} type="button" className={tile + ' flex items-center gap-2'} onClick={() => setKind(entry.kind)}>
+              <button key={entry.kind} type="button" className={tile + ' flex items-center gap-2'} onClick={() => entry.installed ? setKind(entry.kind) : setInstall(entry.kind)}>
                 <Mark kind={entry.kind} />{entry.label}{!entry.installed && ' · Install CLI'}
               </button>)}
           </div>
@@ -374,6 +381,6 @@ export default function Providers() {
       })}
     </div>
     </section>)}
-    <ProviderUpdates kinds={data.kinds.filter(entry => entry.kind !== 'api')} />
+    <ProviderUpdates install={setInstall} kinds={data.kinds.filter(entry => entry.kind !== 'api')} />
   </div>;
 }

@@ -1130,6 +1130,7 @@ type TestOpen =
 struct Inner {
     state: Mutex<State>,
     sign_in: Mutex<Option<sign_in::Attempt>>,
+    cli_jobs: crate::install_jobs::InstallJobs,
     skill_jobs: Mutex<skill_suggest::Jobs>,
     checkpoint_io: Mutex<()>,
     deleg: Mutex<Delegations>,
@@ -1159,6 +1160,7 @@ impl Agent {
         Agent(Arc::new(Inner {
             state: Mutex::new(state),
             sign_in: Mutex::default(),
+            cli_jobs: Default::default(),
             skill_jobs: Mutex::default(),
             checkpoint_io: Mutex::new(()),
             deleg: Mutex::new(Delegations::default()),

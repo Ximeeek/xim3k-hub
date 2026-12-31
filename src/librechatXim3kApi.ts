@@ -67,6 +67,7 @@ function settingsFrom(value: unknown, allowedPaths: ReadonlySet<string>): Projec
 const routes = {
   "providers/sign-in": "GET, POST", "providers/sign-in/close": "POST", "providers/rename": "POST",
   "providers/sign-in/open": "POST", "providers/sign-in/link": "POST", "providers/sign-in/code": "POST", "providers/email": "POST",
+  "providers/install": "POST", "providers/job": "POST", "providers/cancel": "POST",
   "providers/quota": "POST", "providers/update-status": "POST", "providers/update": "POST", "providers/instructions": "POST",
   "providers/settings": "POST", "providers/configure": "POST",
   "providers/discover": "POST", "providers/api": "POST",
@@ -144,6 +145,12 @@ export function createXim3kApi(store: AgentStore, forgetGeneration: (sessionId: 
         }
         case "providers/update-status":
           return Response.json(await store.checkProviderUpdate(string(body.kind)));
+        case "providers/install":
+          return Response.json(await store.updateProvider(string(body.kind), true));
+        case "providers/job":
+          return Response.json(await store.cliJob(string(body.kind)));
+        case "providers/cancel":
+          return Response.json(await store.cancelCliJob(string(body.kind), string(body.operationId)));
         case "providers/update":
           return Response.json(await store.updateProvider(string(body.kind)));
         case "providers/instructions":

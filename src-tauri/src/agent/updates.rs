@@ -16,7 +16,57 @@ pub struct ProviderUpdate {
     outdated: bool,
     can_update: bool,
     instructions: bool,
+    package: Option<&'static str>,
+    publisher: Option<&'static str>,
+    limitation: Option<&'static str>,
     error: Option<String>,
+}
+
+// Only exact IDs in the signed WinGet community source. WinGet validates
+// installer hashes, architecture, applicability and package dependencies.
+fn package(kind: &str) -> Option<(&'static str, &'static str)> {
+    match kind {
+        "codex" => Some(("OpenAI.Codex", "OpenAI, Inc.")),
+        "claude" => Some(("Anthropic.ClaudeCode", "Anthropic PBC")),
+        "grok" => Some(("xAI.GrokBuild", "xAI Corp.")),
+        "gemini" => Some(("Google.AntigravityCLI", "Google")),
+        "kiro" => Some(("Amazon.KiroCLI", "Amazon Web Services")),
+        "opencode" => Some(("Anomaly.OpenCode", "OpenCode")),
+        _ => None,
+    }
+}
+fn winget() -> Option<std::path::PathBuf> {
+    let exe = dirs::data_local_dir()?.join("Microsoft/WindowsApps/winget.exe");
+    exe.is_file().then_some(exe)
+}
+fn limitation(kind: &str) -> Option<&'static str> {
+    match kind{
+        "cursor"=>Some("Cursor CLI uses a separate bootstrap installer. No verified WinGet CLI package was found."),
+        "pi"=>Some("Pi requires Node.js and npm. Hub does not run npm lifecycle scripts for new installations."),
+        "fx"|"muse"=>Some("No verified Windows CLI package was found in the WinGet catalog."),
+        _ if winget().is_none()=>Some("Install Microsoft App Installer to enable WinGet."),
+        _=>None,
+    }
+}
+fn package_command(kind: &str, action: &str) -> Option<Command> {
+    let (id, _) = package(kind)?;
+    let mut cmd = io::command(winget()?);
+    cmd.args([
+        action,
+        "--id",
+        id,
+        "--exact",
+        "--source",
+        "winget",
+        "--disable-interactivity",
+    ]);
+    if action != "show" {
+        cmd.args(["--scope", "user", "--silent"]);
+    }
+    if action == "install" {
+        cmd.arg("--no-upgrade");
+    }
+    Some(cmd)
 }
 
 fn instructions(kind: &str) -> Option<&'static str> {
@@ -115,6 +165,14 @@ fn npm_shim(cli: &Path, package: &str) -> bool {
 }
 
 fn update_command(kind: &str, cli: &Path, available: Option<&str>) -> Option<Command> {
+    if cfg!(windows)
+        && cli
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .contains("winget")
+    {
+        return package_command(kind, "upgrade");
+    }
     let mut command = io::command(cli);
     match kind {
         "codex" if npm_shim(cli, "@openai/codex") => {
@@ -128,7 +186,7 @@ fn update_command(kind: &str, cli: &Path, available: Option<&str>) -> Option<Com
                 .arg("update")
                 .env_remove("AGY_CLI_DISABLE_AUTO_UPDATE");
         }
-        "grok" if !cfg!(windows) => {
+        "grok" => {
             command.arg("update");
         }
         "opencode" => {
@@ -232,11 +290,82 @@ impl Agent {
             outdated,
             can_update,
             instructions: instructions(kind).is_some(),
+            package: package(kind).map(|p| p.0),
+            publisher: package(kind).map(|p| p.1),
+            limitation: limitation(kind),
             error,
         })
     }
 
+    fn install_provider(&self, kind: &str) -> Result<ProviderUpdate, String> {
+        let driver = self.resolve_driver(kind)?;
+        let jobs = &self.0.cli_jobs;
+        let _job = jobs.begin(kind, &self.with(|s| s.dir()))?;
+        let (id, publisher) = package(kind).ok_or("This CLI requires manual installation.")?;
+        let command =
+            package_command(kind, "install").ok_or("Microsoft App Installer is required.")?;
+        self.with(|state| {
+            if state.updating_providers.insert(kind.into()) {
+                Ok(())
+            } else {
+                Err("Provider is busy.")
+            }
+        })?;
+        let _reservation = UpdateReservation { agent: self, kind };
+        if providers::find_cli(driver.binaries).is_some() {
+            return Err("Already installed. Use Update instead.".into());
+        }
+        jobs.progress(kind, "Checking package and publisher");
+        let manifest = io::run_process(
+            package_command(kind, "show").ok_or("WinGet unavailable.")?,
+            Duration::from_secs(30),
+        )?;
+        if !manifest.contains(&format!("[{id}]"))
+            || !manifest
+                .lines()
+                .any(|l| l.trim().ends_with(&format!(": {publisher}")))
+        {
+            return Err(
+                "WinGet could not verify the expected publisher. Check the package manually."
+                    .into(),
+            );
+        }
+        let version = manifest
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Version: "))
+            .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+            .ok_or("Could not verify the package version.")?;
+        let mut command = command;
+        command.args(["--version", version]);
+        if providers::find_cli(driver.binaries).is_some() {
+            return Err("A CLI appeared during installation. No files replaced.".into());
+        }
+        crate::install_jobs::begin_commit()?;
+        jobs.progress(kind, "Installing verified package");
+        io::run_process(command,Duration::from_secs(300)).map_err(|_|"WinGet could not install this package for the current user. Check App Installer, source agreements and package scope.")?;
+        jobs.progress(kind, "Verifying executable");
+        let cli = self.cli_for(driver)?;
+        let actual = providers::probe_version(&cli, &probe_env(kind), VERSION_TIMEOUT)?;
+        let normalized = |s: &str| {
+            let mut v = providers::parse_version(s)?;
+            while v.last() == Some(&0) {
+                v.pop();
+            }
+            Some(v)
+        };
+        if normalized(&actual).is_none() || normalized(&actual) != normalized(version) {
+            return Err("Installed CLI version did not match the selected package.".into());
+        }
+        let mut result = self.provider_update_status(kind)?;
+        result.error = None;
+        result.installed = Some(actual);
+        Ok(result)
+    }
+
     fn update_provider(&self, kind: &str) -> Result<ProviderUpdate, String> {
+        let jobs = &self.0.cli_jobs;
+        let _job = jobs.begin(kind, &self.with(|s| s.dir()))?;
+        jobs.progress(kind, "Checking update");
         let status = self.provider_update_status(kind)?;
         let driver = self.resolve_driver(kind)?;
         if !status.can_update {
@@ -270,7 +399,10 @@ impl Agent {
         drop(sign_in);
         let _reservation = UpdateReservation { agent: self, kind };
 
+        crate::install_jobs::begin_commit()?;
+        jobs.progress(kind, "Updating CLI");
         let ran = io::run_process(command, Duration::from_secs(180)).is_ok();
+        jobs.progress(kind, "Verifying executable");
         let mut verified = self.provider_update_status(kind)?;
         let expected = status
             .available
@@ -340,4 +472,36 @@ pub async fn agent_open_provider_instructions(kind: String) -> Result<(), String
         open::that(url).map_err(|_| "Could not open the official update instructions.".into())
     })
     .await
+}
+
+#[tauri::command]
+pub async fn agent_install_provider(
+    kind: String,
+    agent: tauri::State<'_, Agent>,
+) -> Result<ProviderUpdate, String> {
+    let agent = agent.inner().clone();
+    run(move || agent.install_provider(&kind)).await
+}
+#[tauri::command]
+pub fn agent_cli_job(
+    kind: String,
+    agent: tauri::State<'_, Agent>,
+) -> Option<crate::install_jobs::JobView> {
+    agent.0.cli_jobs.view(&kind)
+}
+#[tauri::command]
+pub fn agent_cancel_cli_job(
+    kind: String,
+    operation_id: String,
+    agent: tauri::State<'_, Agent>,
+) -> Result<crate::install_jobs::CancelResult, String> {
+    agent.0.cli_jobs.cancel(&kind, &operation_id)
+}
+#[test]
+fn cli_packages_are_exact_and_cannot_be_supplied_by_callers() {
+    assert_eq!(package("grok"), Some(("xAI.GrokBuild", "xAI Corp.")));
+    assert!(package("--override").is_none());
+    for d in super::adapters::DRIVERS {
+        assert!(package(d.kind).is_some() || limitation(d.kind).is_some());
+    }
 }

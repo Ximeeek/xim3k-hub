@@ -90,12 +90,17 @@ pub(super) fn find_cli_in(binaries: &[&str], dirs: &[PathBuf]) -> Option<PathBuf
         })
         .find(|candidate| {
             // Grok also installs agent.exe. Never use that alias for Cursor.
-            let grok_dir = candidate.parent().is_some_and(|p|p.ends_with(".grok/bin"));
-            candidate.is_file() && (!grok_dir || binaries==["grok"])
+            let grok_dir = candidate.parent().is_some_and(|p| p.ends_with(".grok/bin"));
+            candidate.is_file() && (!grok_dir || binaries == ["grok"])
         })
         .or_else(|| {
-            if binaries != ["grok"] {return None;}
-            dirs.iter().filter(|dir|dir.ends_with(".grok/bin")).map(|d|d.join("agent.exe")).find(|p|p.is_file())
+            if binaries != ["grok"] {
+                return None;
+            }
+            dirs.iter()
+                .filter(|dir| dir.ends_with(".grok/bin"))
+                .map(|d| d.join("agent.exe"))
+                .find(|p| p.is_file())
         })
 }
 
@@ -683,12 +688,15 @@ mod version_tests {
 
     #[test]
     fn grok_agent_alias_cannot_be_probed_by_cursor() {
-        let root=tempfile::tempdir().unwrap();
-        let dirs=[root.path().join(".grok/bin")];
+        let root = tempfile::tempdir().unwrap();
+        let dirs = [root.path().join(".grok/bin")];
         std::fs::create_dir_all(&dirs[0]).unwrap();
-        std::fs::write(dirs[0].join("agent.exe"),[]).unwrap();
-        assert!(super::find_cli_in(&["cursor-agent","agent"],&dirs).is_none());
-        assert_eq!(super::find_cli_in(&["grok"],&dirs),Some(dirs[0].join("agent.exe")));
+        std::fs::write(dirs[0].join("agent.exe"), []).unwrap();
+        assert!(super::find_cli_in(&["cursor-agent", "agent"], &dirs).is_none());
+        assert_eq!(
+            super::find_cli_in(&["grok"], &dirs),
+            Some(dirs[0].join("agent.exe"))
+        );
     }
     #[test]
     fn recognizes_official_npm_packages() {
