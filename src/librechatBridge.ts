@@ -383,6 +383,10 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     drafts()?.update("upload:" + id, null);
     return stagedFiles.delete(id);
   }
+  function forgetDraft(sid: string) {
+    for (const [id, file] of stagedFiles) if (file.owner === sid) forgetUpload(id);
+    for (const key of ["textDraft_", "filesDraft_"]) drafts()?.update(key + sid, null);
+  }
   function fileInfo(file: StagedFile) {
     return { _id: file.fileId, file_id: file.fileId, user: LOCAL_USER_ID, filename: file.name,
       filepath: "/api/files/download/" + LOCAL_USER_ID + "/" + file.fileId,
@@ -528,7 +532,12 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       probes.set(p.id, task);
       return task;
     });
-    if (!actions?.modelsReady) await Promise.allSettled(tasks);
+    if (!actions?.modelsReady) {
+      // A caller without a refresh listener may consume quickly resolved local results.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([Promise.allSettled(tasks), new Promise(resolve => { timer = setTimeout(resolve, 20); })]);
+      clearTimeout(timer);
+    }
   };
 
   const buildEndpointsPayload = () => {
@@ -1434,7 +1443,15 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       ...(modeToSend && { mode: modeToSend }),
       ...(attachments.length > 0 && { attachments }),
     });
-    if (accepted) for (const id of consumedIds) forgetUpload(id);
+    if (accepted) {
+      for (const id of consumedIds) forgetUpload(id);
+    } else if (consumedIds.length) {
+      const draft = drafts();
+      const key = "filesDraft_" + (rawConvoId || "new");
+      if (!draft?.get(key)) draft?.update(key, JSON.stringify({
+        fileIds: consumedIds, pastedTextIds: consumedIds.filter(id => stagedFiles.get(id)?.provenance === "paste"),
+      }));
+    }
 
     return json({
       streamId,
@@ -1543,6 +1560,8 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     const dataBase64 = bytesToBase64(bytes);
     const nowIso = new Date().toISOString();
 
+    if ([...stagedFiles.values()].reduce((total, file) => total + file.bytes, bytes.length) > ATTACH_LIMITS.totalBytes * 2)
+      return apiError("Pending drafts exceed 48 MB. Remove an unused upload.", 400);
     if (stagedFiles.size >= MAX_STAGED_FILES) {
       return apiError("Too many pending uploads. Remove unused attachments from drafts and try again.", 400);
     }
@@ -1709,7 +1728,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         const defaultEndpoint = (recent && idToEndpoint.get(recent.providerInstanceId)) || Object.keys(endpoints)[0];
         const defaultProvider = defaultEndpoint ? resolveProvider(snap.state.providers, defaultEndpoint) : undefined;
         const defaultModel =
-          defaultProvider && snap.models[defaultProvider.id]
+          defaultProvider && snap.models[defaultProvider.id]?.models.length
             ? buildModelMapping(snap.models[defaultProvider.id]).toDisplay(recent?.model)
             : undefined;
         return json({
@@ -1903,6 +1922,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           const hexId = ensureProjectHex(project.id);
           const ok = await store.deleteProject(project.id);
           if (!ok) return apiError(store.getSnapshot().error || "Failed to delete project.", 400);
+          for (const session of project.sessions) forgetDraft(session.id);
           return json({ message: "Project deleted", deletedProjectId: hexId });
         }
         return apiError("Method not allowed.", 405);
@@ -2096,6 +2116,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           const ok = await store.deleteSession(convoId);
           if (!ok) return apiError(store.getSnapshot().error || "Failed to delete conversation.", 400);
           for (const id of [convoId, ...children]) {
+            forgetDraft(id);
             bridge.forgetGeneration(id);
             historyRefreshes.delete(id);
           }
@@ -2161,7 +2182,9 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           return apiError("Conversation not found.", 404);
         }
         if (!store.getSnapshot().transcripts[convoId]) {
+          const start = performance.now();
           await store.open(convoId);
+          performance.measure("xim3k:agents:history", { start });
         }
         refreshHistoryModels(initialSession, actions?.modelsReady);
         const rawMessages = store.getSnapshot().transcripts[convoId]?.messages ?? [];

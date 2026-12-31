@@ -92,7 +92,7 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       if (doc.querySelector('[role="alert"]') && !performance.getEntriesByName("xim3k:agents:alert").length) {
         performance.mark("xim3k:agents:alert");
       }
-      if ((composer && !composer.disabled) || alternate) markShell();
+      if ((composer && !composer.disabled) || alternate || doc.querySelector("[data-section-actions]")) markShell();
     };
     readyObserver.current = new MutationObserver(check);
     readyObserver.current.observe(doc.documentElement, {
@@ -104,7 +104,7 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
     if (!readyBridge) return;
     // The load event handles normal navigation. This also covers a cached document already loaded.
     observeReady();
-    const fallback = window.setTimeout(markShell, 8000);
+    const fallback = window.setTimeout(() => { if (!composerSeen.current) performance.mark("xim3k:agents:still-loading"); }, 8000);
     return () => {
       readyObserver.current?.disconnect();
       clearTimeout(fallback);
@@ -112,7 +112,8 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
   }, [readyBridge, observeReady, markShell]);
   const connect = useSyncExternalStore(store.subscribe, () => {
     const { state, models, providerStatus, loading } = store.getSnapshot();
-    return !loading && !state.providers.some(p => usableProvider(p, models[p.id], providerStatus[p.id]));
+    return !loading && !state.providers.some(p => p.enabled !== false && providerStatus[p.id]?.installed !== false &&
+      (!models[p.id] || models[p.id]?.loading || (models[p.id]?.models.length && usableProvider(p, models[p.id], providerStatus[p.id]))));
   });
   const back = useRef(onBack);
   back.current = onBack;

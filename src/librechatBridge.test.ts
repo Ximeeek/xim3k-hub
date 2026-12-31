@@ -548,6 +548,29 @@ describe("librechatBridge", () => {
     expect(f.call).toHaveBeenCalledWith("agent_delete_session", { id: "sess-older" });
   });
 
+  it("returns startup metadata while every desktop probe is still pending", async () => {
+    const f = createTestFixture();
+    await f.store.load();
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const call = f.call.getMockImplementation()!;
+    f.call.mockImplementation(async (command, args) => {
+      if (command === "agent_models") await pending;
+      return call(command, args);
+    });
+    const modelsReady = vi.fn();
+    const get = (path: string) => f.bridge.request(new Request("http://localhost/api/" + path), {
+      sessionId: "", projectId: async () => "", openGraph: () => {}, back: () => {}, modelsReady,
+    }).then(r => r.json());
+    const [, endpoints, models] = await Promise.all(["config","endpoints","models"].map(get));
+    expect(endpoints.Work.xim3kPending).toBe(true);
+    expect(Object.values(models).flat()).toEqual([]);
+    expect(f.call.mock.calls.filter(([cmd]) => cmd === "agent_models")).toHaveLength(2);
+    release();
+    await vi.waitFor(() => expect(modelsReady).toHaveBeenCalledTimes(2));
+    expect((await get("models"))["Work (2)"]).toEqual(["GPT-5"]);
+  });
+
   it("serves saved history during discovery and publishes the resolved model label", async () => {
     const f = createTestFixture();
     await f.store.load();

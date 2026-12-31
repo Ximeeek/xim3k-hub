@@ -220,3 +220,10 @@ it("combines account, model, and effort changes from adjacent submitted turns", 
   expect(configurationChanges(undefined, prior)).toEqual([]);
   expect(configurationChanges(prior, undefined)).toEqual([]);
 });
+
+it("uses the first substantive topic in Polish or English", async () => {
+  const { titleFromPrompt } = await import("./agentModel");
+  expect(titleFromPrompt("Hej! Proszę napisz mi plan podróży do Gdańska")).toBe("plan podróży do Gdańska");
+  expect(titleFromPrompt("Hello, can you help me with encrypted drafts? More details")).toBe("encrypted drafts");
+  expect(titleFromPrompt("Hej!")).toBe("New chat");
+});

@@ -1261,3 +1261,66 @@ fn migrates_and_reopens_private_files_without_plaintext() {
     fs::write(&file, damaged).unwrap();
     assert!(storage::read(&file).is_err());
 }
+
+#[test]
+fn encrypted_attachment_ownership_survives_restart() {
+    let (dir, agent) = agent();
+    let sid = session_in(&dir, &agent);
+    let rx = fake(&agent);
+    let text = "  zażółć 👋\r\n\n".repeat(4096);
+    let mut paste = att("notes.txt", "text/plain", text.as_bytes());
+    paste.provenance = Some("paste".into());
+    let id = Uuid::new_v4().to_string();
+    paste.id = Some(id.clone());
+    agent
+        .send(
+            &sid,
+            "topic",
+            SendOpts {
+                attachments: vec![
+                    paste,
+                    att("notes.txt", "text/plain", b"other"),
+                    att("clip.png", "image/png", b"png"),
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let launch = opened(&rx);
+    sent(&rx);
+    done(&launch);
+    let restarted = Agent::new(dir.path());
+    let view = restarted.get_session(&sid).unwrap();
+    let msg = &view.messages[0];
+    let refs = msg.attachments.as_ref().unwrap();
+    assert_eq!(refs[0].provenance, "paste");
+    assert_eq!(refs[0].bytes, text.len());
+    assert_eq!(
+        restarted.attachment(&sid, &msg.id, &id).unwrap(),
+        STANDARD.encode(text.as_bytes())
+    );
+    assert_eq!(
+        restarted
+            .attachment(&sid, &msg.id, refs[1].id.as_ref().unwrap())
+            .unwrap(),
+        STANDARD.encode(b"other")
+    );
+    assert!(restarted.attachment(&sid, "wrong", &id).is_err());
+    assert!(restarted.attachment("wrong", &msg.id, &id).is_err());
+    assert!(restarted.attachment(&sid, &msg.id, "../state").is_err());
+    restarted.delete_session(&sid).unwrap();
+    assert!(restarted.attachment(&sid, &msg.id, &id).is_err());
+    assert!(!restarted.with(|s| s.attachments_dir(&sid)).exists());
+}
+
+#[test]
+fn turn_labels_are_masked_and_disambiguated() {
+    let mut one = Provider::default_for("codex", "Account");
+    one.email = Some("alexander@gmail.com".into());
+    let mut two = Provider::default_for("codex", "Account");
+    two.email = Some("alexis@gmail.com".into());
+    let list = vec![one.clone(), two.clone()];
+    assert_eq!(one.display_label(&[]), "alex…@g…");
+    assert_ne!(one.display_label(&list), two.display_label(&list));
+    assert!(!one.display_label(&list).contains("alexander"));
+}

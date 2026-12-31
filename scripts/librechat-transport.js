@@ -50,6 +50,20 @@
       return length.call(this) + (this === localStorage ? drafts.keys().length : 0);
     } });
   }
+  // Keep the source on the multipart request, including files renamed by the composer.
+  const source = new WeakMap();
+  for (const type of ["paste", "drop"]) {
+    document.addEventListener(type, event => {
+      for (const file of (event.clipboardData ?? event.dataTransfer)?.files ?? []) {
+        source.set(file, type === "paste" ? "clipboard" : "drop");
+      }
+    }, true);
+  }
+  const append = FormData.prototype.append;
+  FormData.prototype.append = function (name, value, ...rest) {
+    if (name === "file" && source.has(value)) this.set("provenance", source.get(value));
+    return append.call(this, name, value, ...rest);
+  };
   const nativeFetch = window.fetch.bind(window);
   const bridge = window.parent !== window ? window.parent.xim3kLibreChatRequest : undefined;
   const localOnly = (request) => {
