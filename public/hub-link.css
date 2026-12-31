@@ -8,3 +8,15 @@ body a[href^="http"] { text-decoration: underline dotted !important; text-underl
     .hub-link button { font:inherit; font-weight:550; padding:6px 9px; margin:5px 4px 0 0; border-radius:8px;
       color:inherit; background:color-mix(in srgb,currentColor 8%,transparent); border:0; cursor:pointer; }
     .hub-link button:is(:hover,:focus-visible) { background:color-mix(in srgb,currentColor 16%,transparent); }
+
+.hub-downloads {position:fixed;bottom:15px;right:15px;display:grid;gap:6px;max-height:70vh;overflow:auto;z-index:2147483647}
+.hub-downloads .hub-link {position:relative;padding:9px}
+.hub-link button[hidden] {display:none!important}
+:root[data-motion=full] .hub-link {animation:hub-link-enter 130ms ease-out}
+@keyframes hub-link-enter {from{opacity:0;translate:0 4px}}
+
+dialog.hub-artifact {margin:auto;width:fit-content;max-width:92vw;max-height:90vh}
+.hub-artifact img {max-height:70vh;max-width:84vw;cursor:zoom-in}
+.hub-artifact img.actual {max-width:none;max-height:none;cursor:zoom-out}
+.hub-artifact::backdrop {background:#08090b88}
+.hub-artifact pre {font:inherit;line-height:1.55;max-width:70ch;white-space:pre-wrap;max-height:62vh;overflow:auto}

@@ -1,3 +1,10 @@
+import { invoke as desktopInvoke } from "@tauri-apps/api/core";
+async function localName(name?: string) {
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return "";
+  const value = desktopInvoke<string | null>("agent_display_name", {name: name ?? null});
+  // A damaged optional preference should never prevent access to chat history.
+  return name === undefined ? value.catch(() => "") : value;
+}
 import { createXim3kApi, type Xim3kActions } from "./librechatXim3kApi";
 import type {
   AgentMessage,
@@ -73,7 +80,7 @@ const LOCAL_USER = {
   _id: LOCAL_USER_ID,
   username: "local",
   email: "local@xim3k.hub",
-  name: "Local Workspace",
+  name: "",
   avatar: "",
   role: "USER",
   provider: "local",
@@ -1670,6 +1677,12 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       if (!parsed) return apiError("Not found.", 404);
       const { path, url } = parsed;
       restoreUploads();
+      if (path === "/api/xim3k/profile") {
+        if (method === "GET") return json({name: await localName()});
+        const body = await readJsonBody(request);
+        if (method !== "POST" || typeof body?.name !== "string") return apiError("Invalid name", 400);
+        return json({name: await localName(body.name)});
+      }
       if (path === "/api/xim3k/retry-status" && method === "GET") {
         const stream = latestStreamByConvo.get(actions?.sessionId ?? "");
         return json(stream?.retryStatus ?? null);
@@ -1706,7 +1719,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       // ---- Auth & startup ----
       if (path === "/api/auth/refresh") {
         if (method !== "POST") return apiError("Method not allowed.", 405);
-        return json({ token: LOCAL_SESSION_TOKEN, user: LOCAL_USER });
+        return json({ token: LOCAL_SESSION_TOKEN, user: {...LOCAL_USER, name: await localName() ?? ""} });
       }
       if (path === "/api/auth/logout") {
         if (method !== "POST") return apiError("Method not allowed.", 405);
@@ -1714,7 +1727,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       }
       if (path === "/api/user") {
         if (method !== "GET") return apiError("Method not allowed.", 405);
-        return json(LOCAL_USER);
+        return json({...LOCAL_USER, name: await localName() ?? ""});
       }
       if (path === "/api/user/terms") {
         if (method !== "GET") return apiError("Method not allowed.", 405);

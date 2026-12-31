@@ -157,3 +157,6 @@ html[data-motion="full"] .librechat-frame iframe { transition: opacity 200ms eas
 .chat-activity > div button { width: 100%; justify-content: space-between; font-size: 13px; }
 .chat-activity span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-activity small { color: rgb(var(--lc-text-secondary)); }
+
+@keyframes agents-entry {from {opacity:.3;translate:0 6px}}
+:root[data-motion=full] .librechat-frame:not([inert]) {animation:agents-entry 190ms ease-out}

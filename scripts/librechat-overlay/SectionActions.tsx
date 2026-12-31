@@ -7,7 +7,9 @@ type Project = { _id: string; name: string };
 export function sectionSpace(event: React.MouseEvent<HTMLElement>) {
   const target = event.target as HTMLElement;
   if (target.closest('a,button,input,li,[role=button],[role=menuitem],[role=dialog],[data-conversation-id]')) return;
-  event.currentTarget.querySelector<HTMLButtonElement>('[data-section-actions]')?.click();
+  event.preventDefault();
+  event.stopPropagation();
+  event.currentTarget.querySelector('[data-section-actions]')?.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:event.clientX,clientY:event.clientY}));
 }
 
 export default function SectionActions({title,create}: {title:string;create?:()=>void}) {
@@ -28,6 +30,7 @@ export default function SectionActions({title,create}: {title:string;create?:()=
       list.push(...page.projects);
       cursor = page.nextCursor;
     } while (cursor);
+    if(panel.current)panel.current.style.top=Math.max(6,Math.min(innerHeight-330,panel.current.getBoundingClientRect().top))+"px";
     setProjects(list);
     requestAnimationFrame(()=>panel.current?.querySelector('input')?.focus());
   };
@@ -42,12 +45,14 @@ export default function SectionActions({title,create}: {title:string;create?:()=
   };
   const visible = projects?.filter(p=>p.name.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
   return <>
-    <button data-section-actions type="button" aria-haspopup="dialog" className="text-text-secondary hover:bg-surface-hover flex h-8 min-w-0 flex-1 items-center rounded-lg px-2 text-sm font-medium" onClick={event=>{
+    <button data-section-actions type="button" aria-haspopup="dialog" className="text-text-secondary hover:bg-surface-hover flex h-8 min-w-0 flex-1 items-center rounded-lg px-2 text-sm font-medium" onClick={event=>(event.currentTarget.nextElementSibling?.nextElementSibling as HTMLElement)?.click()}
+    onContextMenu={event=>{
+      event.preventDefault();event.stopPropagation();
       const el=panel.current!;
       const box=event.currentTarget.getBoundingClientRect();
       setProjects(undefined); setFilter(''); setError('');
-      el.style.left=Math.max(6,Math.min(innerWidth-282,box.left))+'px';
-      el.style.top=Math.max(6,Math.min(innerHeight-330,box.bottom+3))+'px';
+      el.style.left=Math.max(6,Math.min(innerWidth-282,event.clientX || box.left))+'px';
+      el.style.top=Math.max(6,Math.min(innerHeight-(create?70:118),event.clientY || box.bottom+3))+'px';
       el.showPopover();
       requestAnimationFrame(()=>el.querySelector('button')?.focus());
     }}>{title}</button>

@@ -1,4 +1,4 @@
-@media (prefers-reduced-motion: no-preference) {
+@media all {
   :root:not([data-motion="reduced"]) [data-greeting-ready="false"] .xim-greeting-letter { opacity: 0; }
   :root:not([data-motion="reduced"]) :is([data-panel-transition], .xim-settings-tab, .xim-panel, .xim-usage tbody) {
     animation: xim-rise 180ms cubic-bezier(.2,.8,.2,1) backwards !important;
@@ -33,7 +33,7 @@
 .xim-usage button[aria-pressed] { border-radius: 8px; padding: 5px 10px; }
 .xim-usage :is(td, th) { text-align: right; padding: 9px 3px; border-bottom: 1px solid rgb(var(--border-light)); }
 .xim-usage :is(td, th):first-child { text-align: left; overflow-wrap: anywhere; }
-@media (prefers-reduced-motion: no-preference) {
+@media all {
   :root:not([data-motion="reduced"]) :is(.popover-ui, .popover-animate) {
     transition-duration: 180ms;
   }
@@ -62,7 +62,7 @@
 .xim-quota-number { position: relative; counter-reset: xim-quota var(--xim-quota); }
 .xim-quota-number::after { content: counter(xim-quota) "% left"; }
 .xim-quota-delta { display: none; }
-@media (prefers-reduced-motion: no-preference) {
+@media all {
   :root:not([data-motion="reduced"]) .xim-quota-number { transition: --xim-quota 240ms ease-out; }
   :root:not([data-motion="reduced"]) .xim-quota-delta {
     display: block;
@@ -105,3 +105,41 @@ button.bg-surface-destructive:is(:hover,:focus-visible), [role=dialog] button.bg
   outline:2px solid var(--xim-danger);
   outline-offset:2px;
 }
+
+:root { --xim-ease: cubic-bezier(.2,.8,.2,1); }
+:root[data-motion=full] :is(.xim-profile, .xim-section-menu:popover-open, dialog[open], [role=alert], [role=listbox], [role=menu], [data-conversation-id][aria-current=true]) {
+ animation: xim-rise 155ms var(--xim-ease) backwards;
+}
+:root[data-motion=full] :is(.xim-section-menu,dialog) {
+ transition: opacity 130ms, translate 130ms var(--xim-ease), display 130ms allow-discrete, overlay 130ms allow-discrete;
+}
+:root[data-motion=full] :is(.xim-section-menu:not(:popover-open),dialog:not([open])) { opacity:0; translate:0 5px }
+:root[data-motion=full] :is(.xim-section-menu button, .xim-profile button, [data-conversation-id]) {transition: background-color 140ms, scale 120ms}
+:root[data-motion=full] :is(.xim-section-menu button,.xim-profile button):active {scale:.98}
+:root[data-motion=full] :is(.animate-popover,.animate-popover-enter,.composer-effort-glide) {transition-duration:155ms!important;transition-timing-function:var(--xim-ease)!important}
+:root[data-motion=reduced] *, :root[data-motion=reduced] *::before,:root[data-motion=reduced] *::after {animation-duration:0s!important;animation-delay:0s!important;transition-duration:0s!important;transition-delay:0s!important}
+
+/* The pinned desktop landing header is centered above a separately positioned composer. */
+div:has(> .xim-profile):not(.grid) { translate: 0 -5.35rem; }
+div:not(.grid) > .xim-profile { margin-top: .85rem; width:min(24rem,80vw); }
+.xim-profile input {font-weight:400;}
+:root[data-motion=full] :is(.animate-popover, .animate-popover-left, .animate-popover-bottom) {
+  transition: opacity 140ms var(--xim-ease), transform 140ms var(--xim-ease) !important;
+  transform: scale(.97) translateY(-3px) !important;
+}
+:root[data-motion=full] :is(.animate-popover, .animate-popover-left, .animate-popover-bottom)[data-enter] {transform:none!important}
+:root[data-motion=full] :is(.animate-popover, .animate-popover-left, .animate-popover-bottom)[data-leave] {transition-duration:110ms!important}
+:root[data-motion=full] :is([data-composer-band], .xim-actions, [role=status]:not(:empty), .xim-settings-tab section) {
+  animation: xim-rise 165ms var(--xim-ease) backwards;
+}
+:root[data-motion=full] :is([role=tab], [data-section-actions], [role=option], [role=menuitem]) {
+  transition:background-color 130ms, color 130ms;
+}
+:root[data-motion=full] [data-composer-band] button:active {scale:.97}
+:root[data-motion=full] [data-composer-band] button {transition:scale 120ms,background-color 140ms}
+:root[data-motion=full]:has(.xim-settings-tab) {view-transition-name:none}
+:root[data-motion=full] .xim-settings-tab {view-transition-name:settings-pane}
+::view-transition-group(settings-pane){animation-duration:155ms}
+::view-transition-old(settings-pane){animation:settings-out 115ms ease-in both}
+::view-transition-new(settings-pane){animation:xim-rise 180ms var(--xim-ease) both}
+@keyframes settings-out {to {opacity:0;transform:translateY(-4px)}}

@@ -7,6 +7,7 @@ const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const overlay = here("./librechat-overlay/");
 const models = ["agentMeterModel.ts", "agentModel.ts", "agentUsageModel.ts", "projectSettingsModel.ts"];
 const tabs = [
+  ["Privacy", "Shield", "web previews privacy local name profile"],
   ["Providers", "KeyRound", "accounts login install sub-agent"],
   ["Usage", "ChartNoAxesColumn", "limits tokens cost quota"],
 ];
@@ -56,6 +57,14 @@ export async function applyOverlay(source) {
     for (const [before, after] of replacements) content = replaceOnce(content, before, after, file);
     await writeFile(path, content);
   };
+  const markdown = join(source,"packages","chat","src","components","markdown");
+  await patch("url.ts", [
+    ["  return stripSandboxScheme", String.raw`  if (/^(?:file:|[a-z]:(?:[\\/]|%5c))/i.test(url)) return '#xim-file=' + encodeURIComponent(url);
+  return stripSandboxScheme`],
+  ], markdown);
+  await patch("elements.tsx", [
+    ["if (!attachment?.filepath) {\n      return <span>{children}</span>;", "if (!attachment?.filepath) {\n      return <span>{children} (sandbox file unavailable)</span>;"],
+  ], markdown);
   await patch("components/Messages/Content/CodeBlock.tsx", [
     ["import RunCode from '~/components/Messages/Content/RunCode';",
       "import RunCode from '~/components/Nav/SettingsTabs/Xim3k/DesktopRun';"],
@@ -149,14 +158,13 @@ export async function applyOverlay(source) {
       onLetterAnimationComplete?.();
     };
     const root = document.documentElement;
-    const preference = matchMedia('(prefers-reduced-motion: reduce)');
-    const reduced = () => root.dataset.motion === 'reduced' || preference.matches;
+    const reduced = () => root.dataset.motion === 'reduced';
     if (reduced()) { finish(); return; }
     const letters = element.querySelectorAll<HTMLElement>('.xim-greeting-letter');
-    const stagger = Math.min(delay, 600 / letterCount);
+    const stagger = Math.min(delay, 130 / letterCount);
     const animations = Array.from(letters, (letter, index) => letter.animate(
       [animationFrom, animationTo],
-      { duration: 360, delay: index * stagger, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards' },
+      { duration: 230, delay: index * stagger, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards' },
     ));
     const change = () => {
       if (!reduced()) return;
@@ -165,20 +173,22 @@ export async function applyOverlay(source) {
     };
     const observer = new MutationObserver(change);
     observer.observe(root, { attributes: true, attributeFilter: ['data-motion'] });
-    preference.addEventListener('change', change);
     void animations.at(-1)?.finished.then(finish, () => {});
     return () => {
       observer.disconnect();
-      preference.removeEventListener('change', change);
       for (const animation of animations) animation.cancel();
     };
-  }, [inView, letterCount, delay, animationFrom, animationTo, onLetterAnimationComplete]);`],
+  }, [inView, text, letterCount, delay]);`],
     ["        dir=\"auto\"\n        /* Balanced", "        dir=\"auto\"\n        data-greeting-ready={inView}\n        /* Balanced"],
     ["<animated.span", "<span"],
     ["                    style={springs[index]}\n                    className=\"inline-block transform transition-opacity will-change-transform\"", "                    className=\"xim-greeting-letter inline-block\""],
     ["</animated.span>", "</span>"],
   ], split);
   await patch("Landing.tsx", [
+    ["const scheduledGreeting = useGreeting(user?.name);", "const localProfile = useProfile();\n  const scheduledGreeting = useGreeting(localProfile ?? '');"],
+    ["<Description", "{localProfile === null && <Profile welcome />}\n        <Description"],
+    ["translate3d(0,50px,0)", "translate3d(0,10px,0)"],
+    ["import { BirthdayIcon", "import {Profile,useProfile} from '../Nav/SettingsTabs/Xim3k/Privacy';\nimport { BirthdayIcon"],
     [".split-parent .will-change-transform", ".split-parent .xim-greeting-letter"],
     ["pb-16 transition-all duration-200", "pb-16"],
   ], chat);
@@ -228,7 +238,7 @@ export async function applyOverlay(source) {
   const actionsImport = "import SectionActions, { sectionSpace } from '~/components/Nav/SettingsTabs/Xim3k/SectionActions';\n";
   await patch("../Conversations/Conversations.tsx", [
     ["const ChatsHeader: FC", actionsImport + "const ChatsHeader: FC"],
-    ["      ref={chatsRegionRef}", "      onClick={sectionSpace} ref={chatsRegionRef}"],
+    ["      ref={chatsRegionRef}", "      onContextMenu={sectionSpace} ref={chatsRegionRef}"],
     ["      <button\n        onClick={onToggle}", `      <SectionActions title={localize('com_ui_chats')} />
       <button aria-label="Toggle chats"
         onClick={onToggle}`],
@@ -237,7 +247,7 @@ export async function applyOverlay(source) {
   ]);
   await patch("../Conversations/ProjectsSection.tsx", [
     ["const ProjectsSection = (", actionsImport + "const ProjectsSection = ("],
-    ['<div className="group/section flex flex-col px-3 pt-3 text-sm">','<div onClick={sectionSpace} className="group/section flex flex-col px-3 pt-3 text-sm">'],
+    ['<div className="group/section flex flex-col px-3 pt-3 text-sm">','<div onContextMenu={sectionSpace} className="group/section flex flex-col px-3 pt-3 text-sm">'],
     ["        <button\n          ref={sectionToggleRef}", `        <SectionActions title={localize('com_ui_projects')} create={()=>setIsCreateOpen(true)} />
         <button aria-label="Toggle projects"
           ref={sectionToggleRef}`],
@@ -271,6 +281,18 @@ export async function applyOverlay(source) {
     ["const [open, setOpenState] = useState(false);", "const [internalOpen, setOpenState] = useState(false);\n  const open = controlledOpen ?? internalOpen;"],
   ]);
   await patch("Settings/Dialog.tsx", [
+    ["import * as Tabs from", "import { flushSync } from 'react-dom';\nimport * as Tabs from"],
+    ["  const selectTab = (tab: SettingsTab) => {\n    setActiveTab(tab);", `  const switchPane = (tab: SettingsTab) => {
+    if (tab === effectiveTab || !document.startViewTransition || document.documentElement.dataset.motion !== 'full') {
+      setActiveTab(tab);
+      return;
+    }
+    const change = document.startViewTransition(() => flushSync(() => setActiveTab(tab)));
+    void change.ready.catch(() => {});
+  };
+  const selectTab = (tab: SettingsTab) => {
+    switchPane(tab);`],
+    ["onValueChange={(v) => setActiveTab(v as SettingsTab)}", "onValueChange={(v) => switchPane(v as SettingsTab)}"],
     ["'flex-1 overflow-y-auto'", "'min-h-0 flex-1 overflow-y-auto overscroll-contain'"],
     ["className=\"border-border-inset flex items-center", "className=\"border-border-inset flex shrink-0 items-center"],
     ["transition-opacity duration-200", "transition-opacity duration-150"],
@@ -297,6 +319,8 @@ export async function applyOverlay(source) {
     ["<ThinkingControl\n      index={index}\n      setting={reasoning.setting}",
      "<ThinkingControl\n      index={index}\n      setting={{ ...reasoning.setting, options: reasoning.setting.options?.filter((level) => String(level).toLowerCase() !== 'none') }}"],
   ], chat);
+  const dialog = join(nav,"Settings","Dialog.tsx");
+  await writeFile(dialog,(await readFile(dialog,"utf8")).replaceAll("motion-safe:scale-95","scale-95").replaceAll("motion-reduce:transition-none",""));
   await patch("Settings/types.ts", [
     ["import { MessageSquare, Info, Brain }", `import { MessageSquare, Info, Brain, ${tabs.map(([, icon]) => icon).join(", ")} }`],
     ["export type SettingsTab =", "export const AGENT_TABS = [" + tabs.map(([tab]) => `'${tab.toLowerCase()}'`).join(", ") + "] as const;\nexport type SettingsTab =\n  | (typeof AGENT_TABS)[number]"],
@@ -528,14 +552,14 @@ export async function applyOverlay(source) {
     ["  const { messages, isLoading } = useChatSessionMessages(conversationId, index);",
       `  const { messages, isLoading } = useChatSessionMessages(conversationId, index);
   useWorkspaceTransition(() => {
-    if (routePending || isLoading || document.documentElement.dataset.motion === 'reduced' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (routePending || document.documentElement.dataset.motion === 'reduced') return;
     const pane = document.querySelector('[data-chat-pane="' + index + '"]');
     const transition = pane?.animate([
-      { opacity: 0.86, transform: 'translate3d(0, 3px, 0)' },
+      { opacity: 0.38, transform: 'translate3d(0, 9px, 0)' },
       { opacity: 1, transform: 'translate3d(0, 0, 0)' },
-    ], { duration: 145, easing: 'cubic-bezier(.16,1,.3,1)' });
+    ], { duration: 205, easing: 'cubic-bezier(.16,1,.3,1)' });
     return () => transition?.cancel();
-  }, [conversationId, index, routePending, isLoading]);`],
+  }, [conversationId, index, routePending]);`],
   ], chat);
   // The pinned npm lock uses Rolldown 1.1, which removed tsdown's experimental CSS loader.
   // The SPA already imports style.css, so let its Vite pipeline resolve these same styles.

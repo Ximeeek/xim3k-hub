@@ -422,6 +422,8 @@ pub fn run() {
             probe_mcp,
             agent::agent_state,
             agent::agent_attachment,
+            agent::storage::agent_display_name,
+            agent::storage::agent_artifact,
             agent::storage::agent_drafts,
             agent::storage::agent_save_drafts,
             agent::agent_pick_folder,

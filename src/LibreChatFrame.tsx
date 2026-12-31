@@ -247,6 +247,14 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
     };
   }, [bridge, store]);
 
+  useEffect(() => {
+    const doc = frame.current?.contentDocument;
+    if (!doc || !visible || !ready || doc.documentElement.dataset.motion !== "full") return;
+    const animations = Array.from(doc.querySelectorAll("nav, [data-greeting-ready], form:has(textarea)"),
+      (node, i) => node.animate([{opacity:.25, translate:"0 7px"}, {opacity:1,translate:"0 0"}],
+        {duration:185,delay:Math.min(i,3)*25,fill:"backwards",easing:"ease-out"}));
+    return () => animations.forEach(a => a.cancel());
+  }, [visible,ready]);
   return (
     <section className="librechat-frame" inert={!visible} style={visible ? undefined : { display: "none" }} aria-label="Agent workspace">
       {ready && repair && <div className="agent-banner">
@@ -261,7 +269,8 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       </div>}
       {ready && connect && <div role="status" className="agent-banner">Connect Provider · Open Settings → Providers to add or enable an account.</div>}
       {bridge && bridge === readyBridge && <iframe ref={frame} src="/librechat/index.html" title="LibreChat" data-ready={ready} onLoad={() => {
-        if (frame.current?.contentDocument) desktopLinks(frame.current.contentDocument);
+        const doc = frame.current?.contentDocument;
+        if (doc) doc.defaultView?.addEventListener("pagehide",desktopLinks(doc),{once:true});
         performance.mark("xim3k:agents:frame-load");
         observeReady();
       }} />}
