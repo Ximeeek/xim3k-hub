@@ -1592,10 +1592,27 @@ pub async fn agent_models(
 pub async fn agent_usage(
     provider_id: Option<String>,
     force: Option<bool>,
+    cached_only: Option<bool>,
     agent: tauri::State<'_, Agent>,
 ) -> Result<Vec<ProviderUsage>, String> {
     let agent = agent.inner().clone();
     run(move || {
+        if cached_only.unwrap_or(false) {
+            let ids = agent.with(|s| {
+                s.data
+                    .providers
+                    .iter()
+                    .filter(|p| p.enabled && p.kind != "api")
+                    .map(|p| p.id.clone())
+                    .collect::<Vec<_>>()
+            });
+            let usage = lock(&agent.0.usage);
+            return Ok(ids
+                .iter()
+                .filter(|id| usage.has_limits(id))
+                .map(|id| usage.snapshot(id, now_ms()))
+                .collect());
+        }
         if force.unwrap_or(false) {
             agent.usage_inner(provider_id.as_deref(), true)
         } else {

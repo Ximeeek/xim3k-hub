@@ -1,5 +1,5 @@
 //! Agent usage per provider instance: token/cost totals (persisted in `agent/usage.json`)
-//! and the last plan-limit windows the host reported (memory only, refreshed when stale).
+//! and the last plan-limit windows the host reported (stored separately, refreshed on demand).
 use crate::agent::{
     self,
     adapter::TokenUsage,
@@ -139,8 +139,10 @@ struct HistoryRow {
     days: HashMap<String, UsageTotals>,
 }
 
+#[derive(Serialize, Deserialize)]
 struct Cached {
     limits: Limits,
+    #[serde(skip)]
     error: Option<String>,
     /// When `limits` were read (shown to the UI).
     checked_ms: u64,
@@ -205,6 +207,7 @@ pub struct Usage {
     path: PathBuf,
     totals: HashMap<String, UsageTotals>,
     cached: HashMap<String, Cached>,
+    generations: HashMap<String, u64>,
     sessions: HashMap<String, Vec<MeterRow>>,
     live: HashMap<String, Live>,
     prices: Prices,
@@ -226,7 +229,8 @@ impl Usage {
             prices: Prices::load(&pricing_path),
             pricing_path,
             live: HashMap::new(),
-            cached: HashMap::new(),
+            generations: HashMap::new(),
+            cached: agent::read_json(&dir.join("quota-v1.json")).unwrap_or_default(),
         }
     }
 
@@ -388,6 +392,19 @@ impl Usage {
         self.save()
     }
 
+    fn save_limits(&self) {
+        let path = self.path.with_file_name("quota-v1.json");
+        if agent::storage::write_json(&path, &self.cached).is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    pub fn invalidate_limits(&mut self, id: &str) {
+        *self.generations.entry(id.into()).or_default() += 1;
+        self.cached.remove(id);
+        self.save_limits();
+    }
+
     pub fn set_limits(&mut self, id: &str, limits: Limits, now: u64) {
         let cached = Cached {
             limits,
@@ -395,7 +412,9 @@ impl Usage {
             checked_ms: now,
             tried_ms: now,
         };
+        *self.generations.entry(id.into()).or_default() += 1;
         self.cached.insert(id.into(), cached);
+        self.save_limits();
     }
     /// A failed read keeps the previous windows (their `checkedAt` shows the age).
     pub fn set_failed(&mut self, id: &str, error: String, now: u64) {
@@ -410,17 +429,16 @@ impl Usage {
     }
     pub fn exhausted(&self, id: &str, model: Option<&str>, now: u64) -> Option<String> {
         let cached = self.cached.get(id)?;
-        if cached.error.is_some()
-            || cached.limits.unavailable.is_some()
-            || now.checked_sub(cached.checked_ms)? >= STALE_MS
-        {
+        let age = now.checked_sub(cached.checked_ms)?;
+        let fresh = cached.error.is_none() && age < STALE_MS;
+        if cached.limits.unavailable.is_some() || age >= 7 * 86_400_000 {
             return None;
         }
         let labels: Vec<_> = cached
             .limits
             .windows
             .iter()
-            .filter(|window| window.blocks(model, now))
+            .filter(|window| (fresh || window.resets_at.is_some()) && window.blocks(model, now))
             .map(|w| {
                 format!(
                     "{} · {}",
@@ -437,10 +455,12 @@ impl Usage {
         })
     }
 
-    pub fn updated_after(&self, id: &str, started: u64) -> bool {
-        self.cached
-            .get(id)
-            .is_some_and(|entry| entry.checked_ms > started)
+    pub fn has_limits(&self, id: &str) -> bool {
+        self.cached.contains_key(id)
+    }
+
+    pub fn generation(&self, id: &str) -> u64 {
+        self.generations.get(id).copied().unwrap_or_default()
     }
 
     pub fn is_stale(&self, id: &str, now: u64) -> bool {
@@ -449,7 +469,7 @@ impl Usage {
             .is_none_or(|c| now.saturating_sub(c.tried_ms) > STALE_MS)
     }
     pub fn forget(&mut self, id: &str) {
-        self.cached.remove(id);
+        self.invalidate_limits(id);
         if self.totals.remove(id).is_some() {
             let _ = self.save();
         }
@@ -622,7 +642,7 @@ mod tests {
     }
 
     #[test]
-    fn only_fresh_scoped_measurements_deny_admission() {
+    fn only_valid_scoped_measurements_deny_admission() {
         let mut usage = Usage::load(tempfile::tempdir().unwrap().path());
         let observation = |used: f64| {
             limits(json!({"windows":[{
@@ -638,7 +658,31 @@ mod tests {
         assert!(usage.exhausted("b", Some("one"), 1300).is_none());
         assert!(usage.exhausted("a", Some("one"), 4000).is_none());
         usage.set_failed("a", "offline".into(), 1400);
-        assert!(usage.exhausted("a", Some("one"), 1500).is_none());
+        assert!(usage.exhausted("a", Some("one"), 1500).is_some());
+    }
+
+    #[test]
+    fn confirmed_reset_survives_reload_and_failed_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut usage = Usage::load(dir.path());
+        usage.set_limits(
+            "a",
+            limits(json!({"windows":[{
+                "scope":{"type":"account"}, "id":"w", "kind":"weekly",
+                "label":"Weekly", "usedPercent":100, "resetsAt":iso(500000)
+            }]})),
+            1000,
+        );
+        let mut usage = Usage::load(dir.path());
+        usage.set_failed("a", "offline".into(), 90000);
+        assert!(usage.exhausted("a", None, 100000).is_some());
+        assert!(usage.exhausted("a", None, 500000).is_none());
+        let old = usage.generation("a");
+        usage.invalidate_limits("a");
+        assert_ne!(old, usage.generation("a"));
+        assert!(Usage::load(dir.path())
+            .exhausted("a", None, 100000)
+            .is_none());
     }
 
     #[test]

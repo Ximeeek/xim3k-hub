@@ -148,14 +148,15 @@ export function quotaState(id: string, usage?: ProviderUsage, model?: string | n
     (model && w.scope?.type === "model" && model === w.scope.id)) &&
     Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent <= 100);
   const five = applicable.find(w => w.durationMinutes === 300);
-  if (usage.error || !(age >= 0 && age < 60000)) return { ...unknown, status: "stale", five };
+  const stale = !!usage.error || !(age >= 0 && age < 60000);
   if (!applicable.length) return unknown;
   const active = applicable.filter(w => !w.resetsAt || Date.parse(w.resetsAt) > now);
-  const reasons = active.filter(w => w.usedPercent === 100).map(w =>
+  const reasons = active.filter(w => w.usedPercent === 100 && (!stale || (w.resetsAt && age >= 0 && age < 7 * 86400000))).map(w =>
     w.label + " · " + (w.resetsAt ? "Resets " + new Date(w.resetsAt).toLocaleString() : "Reset time unavailable"));
+  if (stale && !reasons.length) return { ...unknown, status: "stale", five };
   return {
     status: reasons.length ? "exhausted" : active.length < applicable.length ? "reset pending" : "available",
-    reason: reasons.length ? "Quota exhausted · " + reasons.join(", ") : "",
+    reason: reasons.length ? (stale ? "Last known quota exhausted · " : "Quota exhausted · ") + reasons.join(", ") : "",
     five,
   };
 }

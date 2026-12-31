@@ -48,24 +48,52 @@ export function LiveSetting() {
     }}/>
   </label>;
 }
-type Account = {ximAccount?:string; ximModels?:Record<string,string>};
+const queue = new Set<string>();
+let running = 0;
+function drain() {
+  while (running < 3 && queue.size) {
+    const id = queue.values().next().value!;
+    queue.delete(id);
+    running++;
+    void refresh(id).catch(()=>{}).finally(()=>{running--; drain()});
+  }
+}
+type Account = {ximGroup?:string; ximGroupStart?:boolean; ximQuota?:ProviderUsage; ximAccount?:string; ximModels?:Record<string,string>};
 export function quotaDenied(data:unknown, endpoint:string, model?:string) {
   const account = (data as Record<string,Account> | undefined)?.[endpoint];
   const id = account?.ximAccount;
-  return id && quotaState(id,readings.get(id),account?.ximModels?.[model ?? ''] ?? model).reason;
+  return id && quotaState(id,readings.get(id) ?? account?.ximQuota,account?.ximModels?.[model ?? ''] ?? model).reason;
 }
 
 export function useQuota(endpoint?: string|null, model?:string|null, selected=false) {
   const {data} = useGetEndpointsQuery();
   const config = (data as Record<string,Account> | undefined)?.[endpoint ?? ''];
   const id = config?.ximAccount ?? '';
-  const usage = useReading(id);
+  const usage = useReading(id) ?? config?.ximQuota;
   const enabled = useSyncExternalStore(subscribe,()=>live);
   const active = useSyncExternalStore(subscribe,()=>visible);
   const [,tick] = useState(0);
   const state = quotaState(id, usage, config?.ximModels?.[model ?? ''] ?? model);
   useEffect(()=>{
-    if (!selected || !active || !id) return;
+    if (!active || !id) return;
+    if (!selected) {
+      if (!model && !pending.has(id) && (!usage || Date.now()-Date.parse(usage.checkedAt)>=60000)) {
+        queue.add(id);
+        drain();
+      }
+      if (!model && usage) {
+        const reset = Math.min(...usage.windows.filter(w=>w.usedPercent===100)
+          .map(w=>Date.parse(w.resetsAt ?? '')).filter(t=>t>Date.now()));
+        if (Number.isFinite(reset) && reset-Date.now()<8*86400000) {
+          const timer = window.setTimeout(()=>{
+            tick(n=>n+1);
+            if (!document.hidden) void refresh(id,true).catch(()=>{});
+          },reset-Date.now()+50);
+          return ()=>clearTimeout(timer);
+        }
+      }
+      return;
+    }
     let timer:number;
     const update = () => {
       clearTimeout(timer);
@@ -86,8 +114,8 @@ export function useQuota(endpoint?: string|null, model?:string|null, selected=fa
     update();
     document.addEventListener('visibilitychange',update);
     return ()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',update)};
-  },[selected,id,enabled,active,usage?.checkedAt]);
-  return {...state,id,enabled,usage,account:endpoint};
+  },[selected,id,model,enabled,active,usage?.checkedAt]);
+  return {...state,group:config?.ximGroupStart ? config.ximGroup : undefined,id,enabled,usage,account:endpoint};
 }
 export function QuotaStrip({quota:q}: {quota:ReturnType<typeof useQuota>}) {
   const previous = useRef<{id:string;w:UsageWindow}|undefined>(undefined);

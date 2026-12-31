@@ -618,6 +618,7 @@ impl Agent {
         drop(slot);
         self.emit_state();
         if let Some(id) = connected {
+            lock(&self.0.usage).invalidate_limits(&id);
             self.flush_soon();
             if self.usage_inner(Some(&id), false).is_ok() {
                 self.emit_usage(&id);

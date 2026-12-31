@@ -15,6 +15,9 @@ test("only current applicable raw measurements block a connection", () => {
   expect(check("a","two").status).toBe("exhausted");
   usage.error = "offline";
   expect(check().reason).toBe("");
+  usage.windows[0].resetsAt = new Date(now + 8 * 86400000).toISOString();
+  expect(check("a","two",now+90000).reason).toContain("Last known");
+  expect(check("a","two",now+7*86400000).reason).toBe("");
   delete usage.error;
   usage.windows[0].resetsAt = usage.checkedAt;
   expect(check().status).toBe("reset pending");

@@ -499,57 +499,65 @@ impl Agent {
             let target = |p: &Provider| (p.id.clone(), p.kind.clone(), p.profile_dir.clone());
             match provider_id {
                 Some(id) => s.provider(id).map(|p| vec![target(p)]),
-                None => Ok(s.data.providers.iter().map(target).collect()),
+                None => Ok(s
+                    .data
+                    .providers
+                    .iter()
+                    .filter(|p| p.enabled)
+                    .map(target)
+                    .collect()),
             }
         })?;
-        thread::scope(|scope| {
-            for (id, kind, profile) in &all {
-                if kind != "api" {
-                    scope.spawn(move || {
-                        let check = lock(&self.0.quota_checks)
-                            .entry(id.clone())
-                            .or_default()
-                            .clone();
-                        let _guard = lock(&check);
-                        if !force && !lock(&self.0.usage).is_stale(id, now_ms()) {
-                            return;
-                        }
-                        if self.with(|state| state.updating_providers.contains(kind)) {
-                            return;
-                        }
-                        let started = now_ms();
-                        let read = (|| {
-                            let driver = self.resolve_driver(kind)?;
-                            let cli = self.cli_for(driver)?;
-                            let env = profile_env(driver, profile.as_deref());
-                            let probe = Probe { cli, env };
-                            run_with_timeout(
-                                USAGE_TIMEOUT,
-                                "The agent did not answer in time.",
-                                move || (driver.usage)(&probe),
-                            )
-                        })();
-                        self.with(|state| {
-                            if state.provider(id).is_err() {
+        for batch in all.chunks(3) {
+            thread::scope(|scope| {
+                for (id, kind, profile) in batch {
+                    if kind != "api" {
+                        scope.spawn(move || {
+                            let check = lock(&self.0.quota_checks)
+                                .entry(id.clone())
+                                .or_default()
+                                .clone();
+                            let _guard = lock(&check);
+                            if !force && !lock(&self.0.usage).is_stale(id, now_ms()) {
                                 return;
                             }
-                            let mut usage = lock(&self.0.usage);
-                            if usage.updated_after(id, started) {
+                            if self.with(|state| state.updating_providers.contains(kind)) {
                                 return;
                             }
-                            match read {
-                                Ok(limits) => usage.set_limits(id, limits, now_ms()),
-                                Err(_) => usage.set_failed(
-                                    id,
-                                    "Could not read quota from this provider.".into(),
-                                    now_ms(),
-                                ),
-                            }
+                            let generation = lock(&self.0.usage).generation(id);
+                            let read = (|| {
+                                let driver = self.resolve_driver(kind)?;
+                                let cli = self.cli_for(driver)?;
+                                let env = profile_env(driver, profile.as_deref());
+                                let probe = Probe { cli, env };
+                                run_with_timeout(
+                                    USAGE_TIMEOUT,
+                                    "The agent did not answer in time.",
+                                    move || (driver.usage)(&probe),
+                                )
+                            })();
+                            self.with(|state| {
+                                if state.provider(id).is_err() {
+                                    return;
+                                }
+                                let mut usage = lock(&self.0.usage);
+                                if usage.generation(id) != generation {
+                                    return;
+                                }
+                                match read {
+                                    Ok(limits) => usage.set_limits(id, limits, now_ms()),
+                                    Err(_) => usage.set_failed(
+                                        id,
+                                        "Could not read quota from this provider.".into(),
+                                        now_ms(),
+                                    ),
+                                }
+                            });
                         });
-                    });
+                    }
                 }
-            }
-        });
+            });
+        }
         let usage = lock(&self.0.usage);
         let now = now_ms();
         Ok(all.iter().map(|(id, ..)| usage.snapshot(id, now)).collect())

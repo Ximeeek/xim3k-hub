@@ -396,6 +396,8 @@ describe("librechatBridge", () => {
     expect(Object.keys(endpoints.data)).toEqual(["Work", "Work (2)"]);
     expect(endpoints.data.Work).toMatchObject({ type: "anthropic", modelDisplayLabel: "Work", userProvide: false });
     expect(endpoints.data.Work).not.toHaveProperty("modelLabels");
+    expect(endpoints.data.Work).toMatchObject({ximAccount:"prov-claude", ximGroupStart:true, order:0});
+    expect(endpoints.data["Work (2)"]).toMatchObject({ximAccount:"prov-codex", ximGroupStart:true, order:1});
     expect(endpoints.data["Work (2)"]).toMatchObject({ type: "openAI", modelDisplayLabel: "Work", userProvide: false });
 
     const models = await f.reqJson("/api/models");

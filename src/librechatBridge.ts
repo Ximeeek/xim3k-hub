@@ -1,6 +1,6 @@
 declare const __HUB_BUILD__: Record<string,string>;
 import { quotaState } from "./agentUsageModel";
-import { providerBrand } from "./agentModel";
+import { groupProviders, providerBrand } from "./agentModel";
 import { invoke as desktopInvoke } from "@tauri-apps/api/core";
 async function localName(name?: string) {
   if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return "";
@@ -555,7 +555,9 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     const snap = store.getSnapshot();
     const { idToEndpoint } = buildProviderEndpointMap(snap.state.providers);
     const result: Record<string, unknown> = {};
-    snap.state.providers.forEach((provider, order) => {
+    const ordered = groupProviders(snap.state.providers, snap.providerKinds).flatMap(group => group.items);
+    const seen = new Set<string>();
+    ordered.forEach((provider, order) => {
       const key = idToEndpoint.get(provider.id);
       const pending = !snap.models[provider.id] || snap.models[provider.id]?.loading;
       if (!key || provider.enabled === false || snap.providerStatus[provider.id]?.installed === false ||
@@ -565,7 +567,13 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
             Object.entries(buildModelMapping(snap.models[provider.id]).effortsByDisplay).filter(([, levels]) => levels.length),
           )
         : {};
+      const group = provider.kind === "api" ? "Custom endpoints" : providerName(provider.kind, snap.providerKinds);
+      const reading = snap.usage?.[provider.id];
       result[key] = {
+        ximGroup: group,
+        ximGroupStart: !seen.has(provider.kind),
+        ximQuota: reading && { providerId: provider.id, windows: reading.windows, checkedAt: reading.checkedAt,
+          error: reading.error, unavailable: reading.unavailable },
         order, xim3kPending: pending,
         ximAccount: provider.kind === "api" ? undefined : provider.id,
         ximModels: Object.fromEntries(buildModelMapping(snap.models[provider.id]).displayModels.map(name =>
@@ -577,6 +585,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         userProvide: false,
         userProvideURL: false,
       };
+      seen.add(provider.kind);
     });
     return result;
   };
