@@ -318,7 +318,7 @@ impl Agent {
         jobs.progress(kind, "Checking package and publisher");
         let manifest = io::run_process(
             package_command(kind, "show").ok_or("WinGet unavailable.")?,
-            Duration::from_secs(30),
+            Duration::from_secs(150),
         )?;
         if !manifest.contains(&format!("[{id}]"))
             || !manifest
