@@ -261,6 +261,10 @@ export async function applyOverlay(source) {
       className={cn(`],
     ["onOpenChange={setMenuOpen}", "controlledOpen={menuOpen} onOpenChange={setMenuOpen}"],
   ]);
+  await patch("../Projects/ProjectDeleteDialog.tsx", [
+    ["{localize('com_ui_delete_project_confirm', { name: project.name })}",
+      "Delete “{project.name}” and all its chats and attachments from this workspace? The project folder on disk will be kept. This cannot be undone."],
+  ]);
   await patch("../Projects/ProjectActions.tsx", [
     ["  reveal = false,", "  controlledOpen,\n  reveal = false,"],
     ["  reveal?: boolean;", "  controlledOpen?: boolean;\n  reveal?: boolean;"],

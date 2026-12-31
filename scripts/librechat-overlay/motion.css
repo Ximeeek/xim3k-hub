@@ -87,8 +87,21 @@
 .xim-section-menu button:is(:hover,:focus-visible) {background:var(--surface-hover);}
 :root { --xim-danger:#b42331; }
 .dark { --xim-danger:#ff858e; }
-:is(.xim-delete,[role=menuitem]:has(.lucide-trash-2),[id$="-delete"],button[aria-label^="Delete"]):not([class*="bg-destructive"]),
-:is([role=menuitem],[id$="-delete"]):has(.lucide-trash-2) svg {color:var(--xim-danger)!important;}
-:is(.xim-delete,[role=menuitem]:has(.lucide-trash-2)):is(:hover,:focus-visible){background:color-mix(in srgb,var(--xim-danger) 12%,transparent)!important;}
-button[class*="bg-destructive"],[role=dialog] button[aria-label="Delete"] {background:#b42331!important;color:white!important;}
-button[class*="bg-destructive"]:is(:hover,:focus-visible),[role=dialog] button[aria-label="Delete"]:is(:hover,:focus-visible){background:#941b26!important;outline:2px solid var(--xim-danger);outline-offset:2px;}
+:is(.xim-delete,[role=menuitem]:has(.lucide-trash,.lucide-trash-2),[id$="-delete"],[aria-controls="delete-conversation-dialog"],button[aria-label^="Delete"]):not(.bg-surface-destructive) {
+  color:var(--xim-danger)!important;
+}
+:is([role=menuitem],[id$="-delete"],[aria-controls="delete-conversation-dialog"]) :is(.lucide-trash,.lucide-trash-2) {
+  color:var(--xim-danger)!important;
+}
+:is(.xim-delete,[role=menuitem]:has(.lucide-trash,.lucide-trash-2)):is(:hover,:focus-visible) {
+  background:color-mix(in srgb,var(--xim-danger) 12%,transparent)!important;
+}
+button.bg-surface-destructive, [role=dialog] button.bg-surface-destructive {
+  background:#b42331!important;
+  color:#fff!important;
+}
+button.bg-surface-destructive:is(:hover,:focus-visible), [role=dialog] button.bg-surface-destructive:is(:hover,:focus-visible) {
+  background:#941b26!important;
+  outline:2px solid var(--xim-danger);
+  outline-offset:2px;
+}
