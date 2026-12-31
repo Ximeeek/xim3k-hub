@@ -1042,7 +1042,10 @@ fn rate_limits_from_snapshot(snap: &Value) -> Limits {
         .into_iter()
         .enumerate()
     {
-        let Some(used) = w["usedPercent"].as_f64().filter(|v| v.is_finite()) else {
+        let Some(used) = w["usedPercent"]
+            .as_f64()
+            .filter(|v| (0.0..=100.0).contains(v))
+        else {
             continue;
         };
         let mins = w["windowDurationMins"].as_f64().filter(|v| v.is_finite());
@@ -1065,6 +1068,8 @@ fn rate_limits_from_snapshot(snap: &Value) -> Limits {
         };
         let resets_at = parse_resets_at(&w["resetsAt"]);
         windows.push(UsageWindow {
+            scope: crate::usage::LimitScope::Account,
+            duration_minutes: w["windowDurationMins"].as_u64(),
             id: format!("{kind_slug}-{idx}"),
             kind,
             label,
@@ -1075,9 +1080,11 @@ fn rate_limits_from_snapshot(snap: &Value) -> Limits {
 
     if let Some(rem) = snap["individualLimit"]["remainingPercent"]
         .as_f64()
-        .filter(|v| v.is_finite())
+        .filter(|v| (0.0..=100.0).contains(v))
     {
         windows.push(UsageWindow {
+            scope: crate::usage::LimitScope::Account,
+            duration_minutes: None,
             id: "individual".into(),
             kind: WindowKind::Other,
             label: "Monthly credit limit".into(),

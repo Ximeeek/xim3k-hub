@@ -1935,6 +1935,8 @@ fn push_usage_bucket(
         .filter(|s| !s.is_empty() && !s.starts_with("1970-01-01T00:00:00"))
         .map(str::to_owned);
     windows.push(UsageWindow {
+        scope: Default::default(),
+        duration_minutes: None,
         id: uid,
         kind,
         label: format!("{prefix} · {window_label}"),

@@ -112,6 +112,13 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       clearTimeout(fallback);
     };
   }, [readyBridge, observeReady, markShell]);
+  const usage = useSyncExternalStore(store.subscribe, () => store.getSnapshot().usage);
+  useEffect(() => {
+    if (!ready) return;
+    frame.current?.contentWindow?.postMessage({type: "xim3k-usage", visible,
+      usage: Object.values(usage).map(({providerId, windows, checkedAt, error, unavailable}) =>
+        ({providerId, windows, checkedAt, error, unavailable}))}, location.origin);
+  }, [ready, usage, visible]);
   const connect = useSyncExternalStore(store.subscribe, () => {
     const { state, models, providerStatus, loading } = store.getSnapshot();
     return !loading && !state.providers.some(p => p.enabled !== false && providerStatus[p.id]?.installed !== false &&

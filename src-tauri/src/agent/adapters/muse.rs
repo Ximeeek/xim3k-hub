@@ -1085,6 +1085,8 @@ fn parse_usage_changed(params: &Value) -> Option<Limits> {
             .filter(|ms| ms.is_finite() && *ms > 0.0 && *ms <= 8.64e15)
             .map(|ms| iso_utc(ms.round() as u64));
         Some(UsageWindow {
+            scope: Default::default(),
+            duration_minutes: None,
             id: id.into(),
             kind,
             label: label.into(),

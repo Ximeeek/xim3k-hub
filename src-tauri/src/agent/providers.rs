@@ -517,6 +517,7 @@ impl Agent {
                         if self.with(|state| state.updating_providers.contains(kind)) {
                             return;
                         }
+                        let started = now_ms();
                         let read = (|| {
                             let driver = self.resolve_driver(kind)?;
                             let cli = self.cli_for(driver)?;
@@ -533,6 +534,9 @@ impl Agent {
                                 return;
                             }
                             let mut usage = lock(&self.0.usage);
+                            if usage.updated_after(id, started) {
+                                return;
+                            }
                             match read {
                                 Ok(limits) => usage.set_limits(id, limits, now_ms()),
                                 Err(_) => usage.set_failed(

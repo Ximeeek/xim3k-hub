@@ -73,11 +73,15 @@ export async function applyOverlay(source) {
   ], client);
   // Keep the real encrypted draft field mounted even before a provider exists.
   await patch("components/Chat/Input/ChatForm.tsx", [
+    ["  const submitComposerText = useCallback(", "  const quota = useQuota(endpoint,conversation?.model,true);\n  const submitComposerText = useCallback("],
+    ["      hints={\n        <DraftHints", "      hints={<>\n        <QuotaStrip quota={quota} />\n        <DraftHints"],
+    ["          idleActions={idleActions}\n        />", "          idleActions={idleActions}\n        /></>"],
+    ["ChatForm.displayName = 'ChatForm';", "ChatForm.displayName = 'ChatForm';\nimport {useQuota,QuotaStrip} from '../../Nav/SettingsTabs/Xim3k/Quota';"],
     ["  ComposerFieldPlaceholder,\n", ""],
     ["      {endpoint ? (\n        <DraftField", "      <DraftField"],
     ["      ) : (\n        <ComposerFieldPlaceholder />\n      )}", ""],
-    ["      playground || !target.ready || routePending", "      !endpoint || playground || !target.ready || routePending"],
-    ["    [answerMode, steering, submitMessage, methods, index, target.ready,", "    [endpoint, answerMode, steering, submitMessage, methods, index, target.ready,"],
+    ["      playground || !target.ready || routePending", "      !!quota.reason || !endpoint || playground || !target.ready || routePending"],
+    ["    [answerMode, steering, submitMessage, methods, index, target.ready,", "    [quota.reason, endpoint, answerMode, steering, submitMessage, methods, index, target.ready,"],
   ], client);
   await patch("hooks/Files/useFileHandling.ts", [
     ["    callbacks.body = formData;", "    if (pastedText != null) formData.set('provenance', 'paste');\n    callbacks.body = formData;"],
@@ -382,6 +386,24 @@ export async function applyOverlay(source) {
     ["(navigationType === 'reload' || navigationType === 'back_forward')",
       "(window.parent !== window || navigationType === 'reload' || navigationType === 'back_forward')"],
   ], client);
+  for (const model of [false,true]) {
+    const anchor = model ? "  return (\n    <OverflowTooltip" : "  if (endpoint.hasModels) {\n    const placeholder";
+    const hook = model ? "  const avatarUrl =" : "  const isEndpointSelected =";
+    await patch("../Chat/Menus/Endpoints/components/" + (model ? "EndpointModelItem" : "EndpointItem") + ".tsx", [
+      ["import type { Endpoint }", "import {useQuota} from '../../../../Nav/SettingsTabs/Xim3k/Quota';\nimport type { Endpoint }"],
+      [hook, "  const quota = useQuota(endpoint.value" + (model ? ",modelId" : "") + ");\n" + hook],
+      [anchor, `  if (quota.reason) return <button type="button" aria-disabled="true" aria-description={quota.reason}
+      title={quota.reason} className="xim-exhausted w-full rounded-lg px-2 py-1 text-start text-sm"
+      onClick={e=>{e.preventDefault();e.stopPropagation()}}>
+      {${model ? 'modelName' : 'renderIconLabel()'}} <small className="text-red-500">● Exhausted</small>
+    </button>;
+` + anchor],
+    ]);
+  }
+  await patch("Settings/registry.tsx", [
+    ["import DuringRunAction from", "import {LiveSetting} from '../SettingsTabs/Xim3k/Quota';\nimport DuringRunAction from"],
+    ["  {\n    id: 'duringRunDefaultAction',", "  {id:'live-quota',tab:CHAT,section:'sending',labelKey:'com_nav_during_run_action',keywords:['quota','limits'],Component:LiveSetting},\n  {\n    id: 'duringRunDefaultAction',"],
+  ]);
   await patch("SettingsTabs/About/About.tsx", [
     ["const version: string = Constants.VERSION;", "const version = document.documentElement.dataset.hubVersion ?? Constants.VERSION;"],
   ]);

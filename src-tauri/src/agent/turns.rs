@@ -168,7 +168,7 @@ impl Agent {
                 return Err("Wait for the provider update to finish before sending.".into());
             }
             let switching = provider != session.provider_instance_id;
-            if !images.is_empty() {
+            {
                 let chosen = if session.orchestrator {
                     session.model.as_ref()
                 } else {
@@ -180,22 +180,33 @@ impl Agent {
                         }
                     })
                 };
-                let models = lock(&self.0.models_cache);
-                if let Some((_, available)) = models.get(provider) {
-                    let unsupported = match chosen {
-                        Some(id) => available
-                            .iter()
-                            .any(|m| &m.id == id && m.supports_images == Some(false)),
-                        None => {
-                            !available.is_empty()
-                                && available.iter().all(|m| m.supports_images == Some(false))
+                if account.kind != "api" {
+                    if let Some(reason) = lock(&self.0.usage).exhausted(
+                        provider,
+                        chosen.map(String::as_str),
+                        now_ms(),
+                    ) {
+                        return Err(reason);
+                    }
+                }
+                if !images.is_empty() {
+                    let models = lock(&self.0.models_cache);
+                    if let Some((_, available)) = models.get(provider) {
+                        let unsupported = match chosen {
+                            Some(id) => available
+                                .iter()
+                                .any(|m| &m.id == id && m.supports_images == Some(false)),
+                            None => {
+                                !available.is_empty()
+                                    && available.iter().all(|m| m.supports_images == Some(false))
+                            }
+                        };
+                        if unsupported {
+                            return Err(
+                                "This model does not accept images. Select a vision-capable model."
+                                    .into(),
+                            );
                         }
-                    };
-                    if unsupported {
-                        return Err(
-                            "This model does not accept images. Select a vision-capable model."
-                                .into(),
-                        );
                     }
                 }
             }
@@ -637,7 +648,15 @@ impl Agent {
                             }
                         }
                     });
-                    if let Err(err) = adapter.send(&req) {
+                    let denied = agent.with(|s| {
+                        let session = s.session(sid).ok()?;
+                        let provider = s.provider(&session.provider_instance_id).ok()?;
+                        if provider.kind == "api" {
+                            return None;
+                        }
+                        lock(&agent.0.usage).exhausted(&provider.id, req.model, now_ms())
+                    });
+                    if let Err(err) = denied.map_or_else(|| adapter.send(&req), Err) {
                         lock(&agent.0.usage).discard(sid);
                         agent.with(|s| s.adapter_ids.remove(sid));
                         live = None;

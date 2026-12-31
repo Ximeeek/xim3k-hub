@@ -188,6 +188,13 @@ impl mcp::Delegator for Agent {
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| request.task.trim());
             let title = cap(title, 60);
+            if target.kind != "api" {
+                if let Some(reason) =
+                    lock(&self.0.usage).exhausted(&target.id, model.as_deref(), super::now_ms())
+                {
+                    return Err(reason);
+                }
+            }
             Ok(Job {
                 task_id: Uuid::new_v4().to_string(),
                 parent: caller.into(),

@@ -1,3 +1,4 @@
+import { quotaState } from "./agentUsageModel";
 import { providerBrand } from "./agentModel";
 import { invoke as desktopInvoke } from "@tauri-apps/api/core";
 async function localName(name?: string) {
@@ -565,6 +566,9 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
         : {};
       result[key] = {
         order, xim3kPending: pending,
+        ximAccount: provider.kind === "api" ? undefined : provider.id,
+        ximModels: Object.fromEntries(buildModelMapping(snap.models[provider.id]).displayModels.map(name =>
+          [name, buildModelMapping(snap.models[provider.id]).fromDisplay(name)])),
         ...(Object.keys(modelReasoningEfforts).length ? { modelReasoningEfforts } : {}),
         type: endpointTypeOf(provider.kind),
         providerId: providerBrand(provider.kind),
@@ -1290,6 +1294,11 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       (session?.providerInstanceId === provider.id && session.model !== "default" ? session.model : undefined);
     if (!catalog?.models.length || (selected && !buildModelMapping(catalog).displayModels.includes(selected)
         && !catalog.models.some(m => m.id === selected))) return apiError("Choose an available model.", 400);
+    if (provider.kind !== "api") {
+      const model = selected && (buildModelMapping(catalog).fromDisplay(selected) ?? selected);
+      const quota = quotaState(provider.id, store.getSnapshot().usage?.[provider.id], model);
+      if (quota.reason) return apiError(quota.reason, 400);
+    }
     const existedBefore = Boolean(session);
     if (!session) {
       const requestedProject = typeof body.chatProjectId === "string" ? body.chatProjectId : "";

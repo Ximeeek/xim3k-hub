@@ -244,6 +244,8 @@ pub(crate) fn cursor_usage_response_to_limits(body: &Value) -> Limits {
                 continue;
             }
             windows.push(UsageWindow {
+                scope: Default::default(),
+                duration_minutes: None,
                 id: id.into(),
                 kind: WindowKind::Other,
                 label: label.into(),

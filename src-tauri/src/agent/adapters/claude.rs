@@ -996,7 +996,10 @@ fn parse_limits(r: &Value) -> Limits {
             let scope = l["scope"]["model"]["display_name"]
                 .as_str()
                 .or_else(|| l["scope"]["surface"]["display_name"].as_str());
-            if !l["percent"].is_number() {
+            if !l["percent"]
+                .as_f64()
+                .is_some_and(|v| (0.0..=100.0).contains(&v))
+            {
                 continue;
             }
             let (id, kind, label) = match l["group"].as_str() {
@@ -1012,13 +1015,18 @@ fn parse_limits(r: &Value) -> Limits {
                 ),
                 None => (id.to_owned(), label.to_owned()),
             };
-            windows.push(make_window(
-                &id,
-                kind,
-                &label,
-                &l["percent"],
-                &l["resets_at"],
-            ));
+            let mut window = make_window(&id, kind, &label, &l["percent"], &l["resets_at"]);
+            use crate::usage::LimitScope;
+            window.scope = if l["scope"].is_null() {
+                LimitScope::Account
+            } else if let Some(id) = l["scope"]["model"]["id"].as_str() {
+                LimitScope::Model(id.to_owned())
+            } else if let Some(id) = l["scope"]["surface"]["id"].as_str() {
+                LimitScope::Surface(id.to_owned())
+            } else {
+                LimitScope::Unknown
+            };
+            windows.push(window);
         }
     } else {
         const FIXED: [(&str, WindowKind, &str); 5] = [
@@ -1030,7 +1038,10 @@ fn parse_limits(r: &Value) -> Limits {
         ];
         for (key, kind, label) in FIXED {
             let entry = &rl[key];
-            if entry["utilization"].is_number() {
+            if entry["utilization"]
+                .as_f64()
+                .is_some_and(|v| (0.0..=100.0).contains(&v))
+            {
                 windows.push(make_window(
                     key,
                     kind,
@@ -1062,6 +1073,14 @@ fn make_window(
         .unwrap_or(0.0)
         .clamp(0.0, 100.0);
     UsageWindow {
+        scope: match id {
+            "five_hour" | "monthly" | "seven_day" => crate::usage::LimitScope::Account,
+            "seven_day_opus" | "seven_day_sonnet" => {
+                crate::usage::LimitScope::ModelFamily(id[10..].to_owned())
+            }
+            _ => Default::default(),
+        },
+        duration_minutes: matches!(id, "five_hour" | "session").then_some(300),
         id: id.to_owned(),
         kind,
         label: label.to_owned(),

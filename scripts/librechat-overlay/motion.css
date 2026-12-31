@@ -144,3 +144,7 @@ dialog.xim-viewer::backdrop {background:rgb(0 0 0 / .56)}
 .xim-viewer .xim-dismiss {width:32px;height:32px;border-radius:8px;font-size:22px}
 .xim-viewer .xim-dismiss:is(:hover,:focus-visible) {background:#dc262626;color:#ef4444}
 :root[data-motion=full] .xim-viewer[open] {animation:xim-rise 190ms var(--xim-ease) backwards}
+
+:root[data-motion=full] .xim-remaining {transition:transform 245ms var(--xim-ease)}
+.xim-exhausted {opacity:.68}
+.xim-exhausted:is(:focus,:hover)::after {content:attr(aria-description);display:block;font-size:12px;white-space:normal}

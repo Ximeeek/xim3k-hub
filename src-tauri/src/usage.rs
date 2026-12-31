@@ -28,8 +28,39 @@ pub struct UsageWindow {
     pub kind: WindowKind,
     pub label: String,
     pub used_percent: f64,
+    #[serde(default)]
+    pub scope: LimitScope,
+    #[serde(default)]
+    pub duration_minutes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<String>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(tag = "type", content = "id", rename_all = "camelCase")]
+pub enum LimitScope {
+    #[default]
+    Unknown,
+    Account,
+    Model(String),
+    ModelFamily(String),
+    Surface(String),
+}
+
+impl UsageWindow {
+    fn blocks(&self, model: Option<&str>, now: u64) -> bool {
+        let applies = match &self.scope {
+            LimitScope::Account => true,
+            LimitScope::Model(id) => !id.is_empty() && Some(id.as_str()) == model,
+            _ => false,
+        };
+        applies
+            && self.used_percent == 100.0
+            && self.resets_at.as_ref().is_none_or(|reset| {
+                chrono::DateTime::parse_from_rfc3339(reset)
+                    .is_ok_and(|at| at.timestamp_millis() > now as i64)
+            })
+    }
 }
 
 /// Cumulative over every finished run of one provider instance.
@@ -377,6 +408,41 @@ impl Usage {
         cached.tried_ms = now;
         cached.error = Some(error);
     }
+    pub fn exhausted(&self, id: &str, model: Option<&str>, now: u64) -> Option<String> {
+        let cached = self.cached.get(id)?;
+        if cached.error.is_some()
+            || cached.limits.unavailable.is_some()
+            || now.checked_sub(cached.checked_ms)? >= STALE_MS
+        {
+            return None;
+        }
+        let labels: Vec<_> = cached
+            .limits
+            .windows
+            .iter()
+            .filter(|window| window.blocks(model, now))
+            .map(|w| {
+                format!(
+                    "{} · {}",
+                    w.label,
+                    w.resets_at.as_deref().unwrap_or("Reset time unavailable")
+                )
+            })
+            .collect();
+        (!labels.is_empty()).then(|| {
+            format!(
+                "Quota exhausted: {}. Switch account or refresh limits.",
+                labels.join(", ")
+            )
+        })
+    }
+
+    pub fn updated_after(&self, id: &str, started: u64) -> bool {
+        self.cached
+            .get(id)
+            .is_some_and(|entry| entry.checked_ms > started)
+    }
+
     pub fn is_stale(&self, id: &str, now: u64) -> bool {
         self.cached
             .get(id)
@@ -553,6 +619,26 @@ mod tests {
         assert!(
             totals.get("cacheWriteTokens").is_some() && totals.get("cacheReadTokens").is_some()
         );
+    }
+
+    #[test]
+    fn only_fresh_scoped_measurements_deny_admission() {
+        let mut usage = Usage::load(tempfile::tempdir().unwrap().path());
+        let observation = |used: f64| {
+            limits(json!({"windows":[{
+                "scope":{"type":"model","id":"one"}, "id":"w", "kind":"weekly",
+                "label":"Weekly", "usedPercent":used, "resetsAt":iso(4000)
+            }]}))
+        };
+        usage.set_limits("a", observation(99.6), 1000);
+        assert!(usage.exhausted("a", Some("one"), 1100).is_none());
+        usage.set_limits("a", observation(100.0), 1200);
+        assert!(usage.exhausted("a", Some("one"), 1300).is_some());
+        assert!(usage.exhausted("a", Some("two"), 1300).is_none());
+        assert!(usage.exhausted("b", Some("one"), 1300).is_none());
+        assert!(usage.exhausted("a", Some("one"), 4000).is_none());
+        usage.set_failed("a", "offline".into(), 1400);
+        assert!(usage.exhausted("a", Some("one"), 1500).is_none());
     }
 
     #[test]

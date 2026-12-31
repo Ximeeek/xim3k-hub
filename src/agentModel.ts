@@ -542,7 +542,10 @@ export function parseDiff(diff: string, max = 4000): { lines: DiffLine[]; clippe
 }
 
 /** Subscription limit window with a reset time. */
-export interface UsageWindow { id: string; kind: "session" | "weekly" | "other"; label: string; usedPercent: number; resetsAt?: string }
+export interface UsageWindow {
+  scope?: {type: "account" | "unknown" | "model" | "modelFamily" | "surface"; id?: string};
+  durationMinutes?: number | null;
+  id: string; kind: "session" | "weekly" | "other"; label: string; usedPercent: number; resetsAt?: string }
 export interface UsageTotals { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number | null; runs: number; estimatedTokens?: boolean; estimatedCost?: boolean; unpriced?: boolean; cacheSavingsUsd?: number }
 /** Per provider instance. `windows` is empty when the provider exposes no limits (see `unavailable`). */
 export interface ProviderUsage {

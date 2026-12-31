@@ -1482,6 +1482,8 @@ fn parse_go_usage_limits(body: &Value) -> Result<Limits, String> {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         windows.push(UsageWindow {
+            scope: Default::default(),
+            duration_minutes: None,
             id: id.into(),
             kind,
             label: label.into(),

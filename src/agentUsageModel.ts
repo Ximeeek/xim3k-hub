@@ -139,3 +139,23 @@ export function quotaDeduction(previous: UsageWindow, next: UsageWindow, checked
       !(Date.parse(checkedAt) < Date.parse(next.resetsAt))) return 0;
   return Math.max(0, clampPercent(next.usedPercent) - clampPercent(previous.usedPercent));
 }
+
+export function quotaState(id: string, usage?: ProviderUsage, model?: string | null, now = Date.now()) {
+  const unknown = { status: "unknown", reason: "", five: undefined as UsageWindow | undefined };
+  if (!usage || usage.providerId !== id || usage.unavailable) return unknown;
+  const age = now - Date.parse(usage.checkedAt);
+  const applicable = usage.windows.filter(w => (w.scope?.type === "account" ||
+    (model && w.scope?.type === "model" && model === w.scope.id)) &&
+    Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent <= 100);
+  const five = applicable.find(w => w.durationMinutes === 300);
+  if (usage.error || !(age >= 0 && age < 60000)) return { ...unknown, status: "stale", five };
+  if (!applicable.length) return unknown;
+  const active = applicable.filter(w => !w.resetsAt || Date.parse(w.resetsAt) > now);
+  const reasons = active.filter(w => w.usedPercent === 100).map(w =>
+    w.label + " · " + (w.resetsAt ? "Resets " + new Date(w.resetsAt).toLocaleString() : "Reset time unavailable"));
+  return {
+    status: reasons.length ? "exhausted" : active.length < applicable.length ? "reset pending" : "available",
+    reason: reasons.length ? "Quota exhausted · " + reasons.join(", ") : "",
+    five,
+  };
+}

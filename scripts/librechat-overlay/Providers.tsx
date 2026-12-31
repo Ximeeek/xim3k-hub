@@ -1,3 +1,4 @@
+import { useReading, refresh as readQuota } from './Quota';
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { QueryKeys } from 'librechat-data-provider';
@@ -7,7 +8,7 @@ import type { AgentProvider, ProviderKindInfo, ProviderSignIn, ProviderStatus } 
 import { Limits } from './Usage';
 import ProviderUpdates from './ProviderUpdates';
 import './motion.css';
-import type { ProviderUsage } from './agentModel';
+
 import { Action, Mark, api, card, field, note, tile, useData, useOperation } from './shared';
 
 export type ProviderData = {
@@ -27,7 +28,7 @@ const cliNames: Record<string, string> = { codex: 'Codex', claude: 'Claude Code'
 type SignInData = ProviderData & { signIn: ProviderSignIn | null };
 
 function AccountQuota({ id, refresh }: { id: string; refresh: number }) {
-  const [usage, setUsage] = useState<ProviderUsage>();
+  const usage = useReading(id);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -39,9 +40,9 @@ function AccountQuota({ id, refresh }: { id: string; refresh: number }) {
     previous.current = { refresh, retry };
     setLoading(true);
     setError('');
-    void api<ProviderUsage | null>('providers/quota', { id, force }).then(result => {
+    void readQuota(id,force).then(result => {
       if (!current) return;
-      setUsage(current => result?.windows.length || !current?.windows.length ? result ?? undefined : current);
+
       setError(result?.error ?? (!result?.windows.length ? result?.unavailable ?? '' : ''));
     }, () => {
       if (current) setError('Could not read quota from this provider.');
