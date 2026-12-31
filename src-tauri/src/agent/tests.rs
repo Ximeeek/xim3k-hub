@@ -246,17 +246,20 @@ fn explicit_draft_access_is_bound_to_one_new_session_until_restart() {
     let account = default_provider(&agent);
     let project = agent.get_session(&other).unwrap().session.project_id;
     let session = agent
-        .create_with_access(&project, &account, None, true)
+        .create_with_access(&project, &account, None, Some(requests::Policy::Full))
         .unwrap();
     agent.with(|s| {
-        assert_eq!(s.full_access.get(&session.id), Some(&account));
-        assert!(!s.full_access.contains_key(&other));
+        assert_eq!(
+            s.effective_policy(&session.id, &account),
+            requests::Policy::Full
+        );
+        assert!(!s.access.contains_key(&other));
     });
     let api = agent.add_provider("api", "Text").unwrap();
     assert!(agent
-        .create_with_access(&project, &api.id, None, true)
+        .create_with_access(&project, &api.id, None, Some(requests::Policy::Full))
         .is_err());
-    Agent::new(dir.path()).with(|s| assert!(s.full_access.is_empty()));
+    Agent::new(dir.path()).with(|s| assert!(s.access.is_empty()));
 }
 
 #[test]
@@ -1517,7 +1520,7 @@ fn input_requests_and_completion_emit_only_generic_single_use_notices() {
         .send(&sid, "private task", SendOpts::default())
         .unwrap();
     let launch = opened(&worker);
-    assert!(!launch.full_access);
+    assert_eq!(launch.policy, requests::Policy::Ask);
     sent(&worker);
     let (reply, result) = mpsc::channel();
     (launch.emit)(Event::Request(Request {
@@ -1605,4 +1608,29 @@ fn discovery_blocks_concurrent_and_restarted_unauthenticated_probes() {
             .authentication_required
     );
     assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn explicit_read_only_is_not_relaxed_on_restart() {
+    let (dir, hub) = agent();
+    let sid = session_in(&dir, &hub);
+    let account = hub.add_provider("codex", "Restricted").unwrap();
+    let project = hub.get_session(&sid).unwrap().session.project_id;
+    let chat = hub
+        .create_with_access(
+            &project,
+            &account.id,
+            None,
+            Some(requests::Policy::ReadOnly),
+        )
+        .unwrap();
+    drop(hub);
+    let restored = Agent::new(dir.path());
+    restored.with(|s| {
+        assert_eq!(
+            s.effective_policy(&chat.id, &account.id),
+            requests::Policy::ReadOnly
+        );
+        assert_eq!(s.effective_policy(&chat.id, "other"), requests::Policy::Ask);
+    });
 }

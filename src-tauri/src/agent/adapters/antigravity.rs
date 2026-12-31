@@ -349,6 +349,7 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
         tools: HashMap::new(),
     }));
     let suppress_replay = Arc::new(AtomicBool::new(false));
+    let supervised = launch.policy != crate::agent::requests::Policy::Full;
     let handler_state = Arc::clone(&state);
     let handler_suppress = Arc::clone(&suppress_replay);
 
@@ -364,7 +365,12 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
                 }
             }
             Incoming::Request { id, method, params } => {
-                handle_incoming_request(&handler_state, peer, id, &method, &params);
+                if method == "session/request_permission" && supervised {
+                    let emit = lock(&handler_state).emit.clone();
+                    super::acp::review_permission(&emit, peer, id, &params);
+                } else {
+                    handle_incoming_request(&handler_state, peer, id, &method, &params);
+                }
             }
             Incoming::Closed { stderr } => {
                 handle_process_closed(&handler_state, &stderr);
@@ -1080,20 +1086,9 @@ fn permission_response(params: &Value, mode: Mode) -> Value {
         })
     };
     let picked = if deny_in_plan {
-        find_kind(&["reject_once", "reject_always"])
+        find_kind(&["reject_once"])
     } else {
-        find_kind(&["allow_once", "allow_always"])
-            .or_else(|| {
-                opts?.iter().find_map(|o| {
-                    let ok = o["kind"].as_str()?;
-                    if ok.starts_with("allow") {
-                        o["optionId"].as_str()
-                    } else {
-                        None
-                    }
-                })
-            })
-            .or_else(|| opts?.first().and_then(|o| o["optionId"].as_str()))
+        find_kind(&["allow_once"])
     };
     match picked {
         Some(option_id) => json!({ "outcome": { "outcome": "selected", "optionId": option_id } }),

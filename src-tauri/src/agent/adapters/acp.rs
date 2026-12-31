@@ -35,6 +35,7 @@ pub(crate) struct AcpConfig {
     pub client_name: &'static str,
     pub allow_fs_read: bool,
     pub allow_fs_write: bool,
+    supervised: bool,
     pub accepts_unadvertised_http_mcp: bool,
     pub allow_always_on_permission: bool,
     pub ignore_subtask_updates: bool,
@@ -49,8 +50,9 @@ impl AcpConfig {
             client_name: "xim3k-hub",
             allow_fs_read: true,
             allow_fs_write: true,
+            supervised: true,
             accepts_unadvertised_http_mcp: false,
-            allow_always_on_permission: true,
+            allow_always_on_permission: false,
             ignore_subtask_updates: false,
             resolve_model: None,
             map_mode: None,
@@ -247,7 +249,11 @@ fn call_rpc(
     }
 }
 
-pub(crate) fn open(launch: Launch, config: AcpConfig) -> Result<Box<dyn Adapter>, String> {
+pub(crate) fn open(launch: Launch, mut config: AcpConfig) -> Result<Box<dyn Adapter>, String> {
+    config.supervised = launch.policy != crate::agent::requests::Policy::Full;
+    if config.supervised {
+        config.allow_fs_write = false;
+    }
     let cwd = fs::canonicalize(&launch.cwd).unwrap_or_else(|_| launch.cwd.clone());
     let shared = Arc::new(Mutex::new(SharedState::new()));
     let suppress_updates = Arc::new(AtomicBool::new(false));
@@ -363,8 +369,12 @@ fn spawn_acp_rpc(
         env,
         move |incoming, peer| match incoming {
             Incoming::Request { id, method, params } => {
-                if emit.is_none() {
+                let Some(emit) = emit.as_ref() else {
                     let _ = peer.fail(id, -32601, "Client requests unavailable during discovery");
+                    return;
+                };
+                if method == "session/request_permission" && config.supervised {
+                    review_permission(emit, peer, id, &params);
                 } else {
                     handle_incoming_request(peer, id, &method, &params, &cwd_owned, &config);
                 }
@@ -1153,6 +1163,33 @@ pub(crate) fn build_prompt_blocks(
         }
     }
     Ok(blocks)
+}
+
+pub(super) fn review_permission(emit: &Emit, peer: &Peer, id: Value, params: &Value) {
+    use crate::agent::requests::{Decision, Detail, Request};
+    let peer = peer.clone();
+    let allow = choose_permission_response(params, false);
+    let tool = &params["toolCall"];
+    let name = tool["title"]
+        .as_str()
+        .unwrap_or("Tool request")
+        .chars()
+        .take(200)
+        .collect();
+    let input = tool["rawInput"].to_string().chars().take(4000).collect();
+    emit(Event::Request(Request {
+        rpc_id: id.clone(),
+        turn: params["sessionId"].as_str().unwrap_or_default().into(),
+        detail: Detail::Tool { name, input },
+        reply: Box::new(move |decision| {
+            let result = if matches!(decision, Decision::Approve) {
+                allow
+            } else {
+                json!({"outcome":{"outcome":"cancelled"}})
+            };
+            let _ = peer.respond(id, result);
+        }),
+    }));
 }
 
 fn handle_incoming_request(

@@ -1,4 +1,5 @@
 //! ChatGPT (Codex) driver over `codex app-server` JSON-RPC 2.0.
+use crate::agent::requests::Policy;
 use crate::{
     agent::{
         adapter::{
@@ -40,7 +41,7 @@ pub const DRIVER: Driver = Driver {
 };
 
 struct CodexAdapter {
-    full_access: bool,
+    policy: Policy,
     rpc: Rpc,
     state: Arc<Mutex<SessionState>>,
     emit: Emit,
@@ -57,7 +58,7 @@ impl Adapter for CodexAdapter {
                 &state.cwd,
                 state.default_model.as_deref(),
                 turn,
-                self.full_access,
+                self.policy,
             )
         };
         let chosen_model = turn.model.map(str::trim).filter(|m| !m.is_empty());
@@ -232,7 +233,7 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
     });
 
     Ok(Box::new(CodexAdapter {
-        full_access: launch.full_access,
+        policy: launch.policy,
         rpc,
         state,
         emit: launch.emit,
@@ -328,16 +329,28 @@ fn initialize_params() -> Value {
 fn thread_open_request(launch: &Launch) -> (&'static str, Value) {
     let mut obj = Map::new();
     obj.insert(
-        "approvalPolicy".into(),
-        json!(if launch.full_access {
-            "never"
+        "approvalsReviewer".into(),
+        json!(if launch.policy == Policy::AutoReview {
+            "auto_review"
         } else {
-            "on-request"
+            "user"
         }),
     );
     obj.insert(
+        "approvalPolicy".into(),
+        json!(
+            if matches!(launch.policy, Policy::ReadOnly | Policy::Full) {
+                "never"
+            } else {
+                "on-request"
+            }
+        ),
+    );
+    obj.insert(
         "sandbox".into(),
-        json!(if launch.full_access {
+        json!(if launch.policy == Policy::ReadOnly {
+            "read-only"
+        } else if launch.policy == Policy::Full {
             "danger-full-access"
         } else {
             "workspace-write"
@@ -388,7 +401,7 @@ fn turn_start_params(
     cwd: &str,
     default_model: Option<&str>,
     turn: &Turn,
-    full_access: bool,
+    policy: Policy,
 ) -> Value {
     let mut input = Vec::with_capacity(1 + turn.images.len());
     if !turn.prompt.is_empty() || turn.images.is_empty() {
@@ -406,15 +419,33 @@ fn turn_start_params(
     obj.insert("input".into(), Value::Array(input));
     obj.insert("cwd".into(), json!(cwd));
     obj.insert(
+        "approvalsReviewer".into(),
+        json!(if policy == Policy::AutoReview {
+            "auto_review"
+        } else {
+            "user"
+        }),
+    );
+    obj.insert(
         "approvalPolicy".into(),
-        json!(if full_access { "never" } else { "on-request" }),
+        json!(if matches!(policy, Policy::ReadOnly | Policy::Full) {
+            "never"
+        } else {
+            "on-request"
+        }),
     );
     obj.insert(
         "sandboxPolicy".into(),
-        json!({ "type": "workspaceWrite", "networkAccess":false, "excludeTmpdirEnvVar":true,"excludeSlashTmp":true,"writableRoots":[cwd] }),
+        json!({ "type": "workspaceWrite", "networkAccess":policy==Policy::WorkspaceNetwork, "excludeTmpdirEnvVar":true,"excludeSlashTmp":true,"writableRoots":[cwd] }),
     );
 
-    if full_access {
+    if policy == Policy::ReadOnly {
+        obj.insert(
+            "sandboxPolicy".into(),
+            json!({"type":"readOnly","networkAccess":false}),
+        );
+    }
+    if policy == Policy::Full {
         obj.insert("sandboxPolicy".into(), json!({"type":"dangerFullAccess"}));
     }
     let chosen_model = turn.model.map(str::trim).filter(|m| !m.is_empty());
@@ -1367,7 +1398,7 @@ mod tests {
 
     fn test_launch(resume: Option<&str>, with_mcp: bool, instructions: Option<&str>) -> Launch {
         Launch {
-            full_access: false,
+            policy: Policy::Ask,
             ephemeral: false,
             cwd: PathBuf::from("/workspace/project"),
             env: vec![],
@@ -1396,6 +1427,7 @@ mod tests {
         let start = test_launch(None, true, Some("Use sub-agents carefully."));
         let (method, params) = thread_open_request(&start);
         assert_eq!(method, "thread/start");
+        assert_eq!(params["approvalsReviewer"], "user");
         assert_eq!(params["approvalPolicy"], "on-request");
         assert_eq!(params["sandbox"], "workspace-write");
         assert_eq!(params["developerInstructions"], "Use sub-agents carefully.");
@@ -1410,7 +1442,9 @@ mod tests {
         assert!(params.get("threadId").is_none());
 
         let mut unrestricted = test_launch(None, false, None);
-        unrestricted.full_access = true;
+        unrestricted.policy = Policy::ReadOnly;
+        assert_eq!(thread_open_request(&unrestricted).1["sandbox"], "read-only");
+        unrestricted.policy = Policy::Full;
         let (_, full) = thread_open_request(&unrestricted);
         assert_eq!(full["approvalPolicy"], "never");
         assert_eq!(full["sandbox"], "danger-full-access");
@@ -1418,6 +1452,7 @@ mod tests {
         let (method, params) = thread_open_request(&resume);
         assert_eq!(method, "thread/resume");
         assert_eq!(params["threadId"], "thr_123");
+        assert_eq!(params["approvalsReviewer"], "user");
         assert_eq!(params["approvalPolicy"], "on-request");
         assert_eq!(params["sandbox"], "workspace-write");
         assert!(params.get("config").is_none());
@@ -1437,20 +1472,35 @@ mod tests {
             effort: Some(Effort::Xhigh),
             mode: Mode::Plan,
         };
-        let params = turn_start_params("thr_1", "/work", None, &turn, false);
+        let params = |policy| turn_start_params("thr_1", "/work", None, &turn, policy);
         assert_eq!(
-            turn_start_params("thr_1", "/work", None, &turn, true)["approvalPolicy"],
+            params(Policy::AutoReview)["approvalsReviewer"],
+            "auto_review"
+        );
+        assert_eq!(
+            params(Policy::WorkspaceNetwork)["sandboxPolicy"]["networkAccess"],
+            true
+        );
+        assert_eq!(
+            params(Policy::ReadOnly)["sandboxPolicy"]["type"],
+            "readOnly"
+        );
+        assert_eq!(params(Policy::ReadOnly)["approvalPolicy"], "never");
+        let params = turn_start_params("thr_1", "/work", None, &turn, Policy::Ask);
+        assert_eq!(
+            turn_start_params("thr_1", "/work", None, &turn, Policy::Full)["approvalPolicy"],
             "never"
         );
         assert_eq!(params["threadId"], "thr_1");
         assert_eq!(params["model"], "gpt-5.4");
         assert_eq!(params["effort"], "xhigh");
+        assert_eq!(params["approvalsReviewer"], "user");
         assert_eq!(params["approvalPolicy"], "on-request");
         assert_eq!(params["sandboxPolicy"]["type"], "workspaceWrite");
         assert_eq!(params["sandboxPolicy"]["networkAccess"], false);
         assert_eq!(params["sandboxPolicy"]["writableRoots"], json!(["/work"]));
         assert_eq!(
-            turn_start_params("thr_1", "/work", None, &turn, true)["sandboxPolicy"]["type"],
+            turn_start_params("thr_1", "/work", None, &turn, Policy::Full)["sandboxPolicy"]["type"],
             "dangerFullAccess"
         );
         assert_eq!(params["collaborationMode"]["mode"], "plan");
@@ -1474,7 +1524,7 @@ mod tests {
             effort: None,
             mode: Mode::Chat,
         };
-        let params = turn_start_params("thr_1", "/work", Some("gpt-5.4"), &chat_turn, false);
+        let params = turn_start_params("thr_1", "/work", Some("gpt-5.4"), &chat_turn, Policy::Ask);
         assert!(params.get("model").is_none());
         assert_eq!(params["collaborationMode"]["mode"], "default");
         assert_eq!(params["collaborationMode"]["settings"]["model"], "gpt-5.4");
@@ -1970,7 +2020,7 @@ mod tests {
             effort: None,
             mode: Mode::Chat,
         };
-        let params = turn_start_params("thr_1", "/work", None, &empty_model_turn, false);
+        let params = turn_start_params("thr_1", "/work", None, &empty_model_turn, Policy::Ask);
         assert!(params.get("model").is_none());
         assert!(params.get("collaborationMode").is_none());
 

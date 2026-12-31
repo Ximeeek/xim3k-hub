@@ -474,6 +474,7 @@ pub fn run() {
             agent::agent_usage,
             notifications::agent_notify,
             agent::requests::agent_access,
+            agent::requests::agent_access_options,
             agent::requests::agent_requests,
             agent::requests::agent_decide,
             agent::agent_meter,

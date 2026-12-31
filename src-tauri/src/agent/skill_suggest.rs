@@ -220,7 +220,7 @@ impl ProviderTurn {
         let (tx, rx) = mpsc::channel();
         let launch = Launch {
             cwd: cwd.path().to_owned(),
-            full_access: false,
+            policy: crate::agent::requests::Policy::Ask,
             ephemeral: true,
             env: self.env.clone(),
             cli: self.cli.clone(),

@@ -1,5 +1,6 @@
 //! Claude Code CLI driver over its `--output-format stream-json` / `--input-format stream-json`
 //! bidirectional control protocol, ported from T3 Code (MIT) and `agent-host`.
+use crate::agent::requests::Policy;
 use crate::{
     agent::{
         adapter::{Adapter, Driver, Emit, Event, Launch, Probe, TokenUsage, ToolState, Turn},
@@ -210,7 +211,7 @@ impl ClaudeAdapter {
             send_control(
                 writer,
                 &self.shared,
-                json!({"subtype": "set_permission_mode", "mode": mode_str(turn.mode, self.launch.full_access)}),
+                json!({"subtype": "set_permission_mode", "mode": mode_str(turn.mode, self.launch.policy)}),
                 CONTROL_TIMEOUT,
             )?;
             self.mode = turn.mode;
@@ -859,7 +860,7 @@ fn build_session_args(launch: &Launch, turn: &Turn) -> Vec<String> {
         "--verbose".into(),
         "--include-partial-messages".into(),
         "--permission-mode".into(),
-        mode_str(turn.mode, launch.full_access).into(),
+        mode_str(turn.mode, launch.policy).into(),
         "--permission-prompt-tool=stdio".into(),
         "--setting-sources".into(),
         if launch.ephemeral {
@@ -868,7 +869,7 @@ fn build_session_args(launch: &Launch, turn: &Turn) -> Vec<String> {
             "user,project,local".into()
         },
     ];
-    if launch.full_access && !launch.ephemeral {
+    if launch.policy == Policy::Full && !launch.ephemeral {
         args.push("--allow-dangerously-skip-permissions".into());
     }
     if launch.ephemeral {
@@ -925,9 +926,11 @@ fn push_arg(args: &mut Vec<String>, flag: &str, value: &str) {
     }
 }
 
-fn mode_str(mode: Mode, full: bool) -> &'static str {
+fn mode_str(mode: Mode, policy: Policy) -> &'static str {
     match mode {
-        Mode::Chat if full => "bypassPermissions",
+        Mode::Chat if policy == Policy::Edits => "acceptEdits",
+        Mode::Chat if policy == Policy::AutoReview => "auto",
+        Mode::Chat if policy == Policy::Full => "bypassPermissions",
         Mode::Chat => "default",
         Mode::Plan => "plan",
     }
@@ -1444,7 +1447,7 @@ mod tests {
     #[test]
     fn builds_cli_args_with_mcp_instructions_resume_model_effort_and_mode() {
         let launch = Launch {
-            full_access: false,
+            policy: Policy::Ask,
             ephemeral: false,
             cwd: PathBuf::from("/proj"),
             env: vec![],
@@ -1476,8 +1479,11 @@ mod tests {
         assert!(args.contains(&"--include-partial-messages".to_owned()));
         assert!(args.windows(2).any(|w| w == ["--permission-mode", "plan"]));
         assert!(!args.contains(&"--allow-dangerously-skip-permissions".to_owned()));
-        assert_eq!(mode_str(Mode::Chat, false), "default");
-        assert_eq!(mode_str(Mode::Chat, true), "bypassPermissions");
+        assert_eq!(mode_str(Mode::Chat, Policy::Edits), "acceptEdits");
+        assert_eq!(mode_str(Mode::Chat, Policy::AutoReview), "auto");
+        assert_eq!(mode_str(Mode::Plan, Policy::Edits), "plan");
+        assert_eq!(mode_str(Mode::Chat, Policy::Ask), "default");
+        assert_eq!(mode_str(Mode::Chat, Policy::Full), "bypassPermissions");
         assert!(args.contains(&"--permission-prompt-tool=stdio".to_owned()));
         assert!(args
             .windows(2)

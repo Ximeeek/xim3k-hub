@@ -226,13 +226,64 @@ pub async fn agent_decide(
     super::run(move || agent.decide(&session_id, &ticket, decision)).await
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Policy {
+    ReadOnly,
+    #[default]
+    Ask,
+    Edits,
+    AutoReview,
+    WorkspaceNetwork,
+    Full,
+}
+impl Policy {
+    pub fn supported(self, kind: &str) -> bool {
+        match self {
+            Self::Ask => matches!(
+                kind,
+                "codex" | "claude" | "gemini" | "grok" | "cursor" | "kiro" | "fx"
+            ),
+            Self::ReadOnly | Self::WorkspaceNetwork => kind == "codex",
+            Self::Edits => kind == "claude",
+            Self::AutoReview => matches!(kind, "codex" | "claude"),
+            Self::Full => super::adapters::driver(kind).is_some(),
+        }
+    }
+    pub fn validate(self, kind: &str) -> Result<(), String> {
+        if self.supported(kind) {
+            Ok(())
+        } else {
+            Err("The provider cannot enforce this access policy.".into())
+        }
+    }
+}
+impl super::State {
+    fn policy(&self, sid: &str, provider: &str) -> Policy {
+        self.access
+            .get(sid)
+            .filter(|(id, _)| id == provider)
+            .map(|(_, policy)| *policy)
+            .unwrap_or_default()
+    }
+    pub(super) fn effective_policy(&self, sid: &str, provider: &str) -> Policy {
+        if self
+            .session(sid)
+            .is_ok_and(|session| session.parent_session_id.is_some())
+        {
+            Policy::Ask
+        } else {
+            self.policy(sid, provider)
+        }
+    }
+}
 #[tauri::command]
 pub fn agent_access(
     session_id: String,
     provider_id: String,
-    full: Option<bool>,
+    policy: Option<Policy>,
     agent: tauri::State<'_, Agent>,
-) -> Result<bool, String> {
+) -> Result<Policy, String> {
     let enabled = agent.with(|s| {
         let session = s.session(&session_id)?;
         if session.provider_instance_id != provider_id
@@ -241,7 +292,8 @@ pub fn agent_access(
         {
             return Err("Access setting unavailable for this chat.".to_string());
         }
-        if let Some(full) = full {
+        if let Some(policy) = policy {
+            policy.validate(&s.provider(&provider_id)?.kind)?;
             if session.status == Status::Running
                 || !session.pending.is_empty()
                 || s.stopping.contains(&session_id)
@@ -251,23 +303,119 @@ pub fn agent_access(
             {
                 return Err("Wait for this chat to stop before changing access.".into());
             }
-            if full {
-                s.full_access
+            if policy == Policy::ReadOnly {
+                s.data
+                    .read_only_sessions
                     .insert(session_id.clone(), provider_id.clone());
             } else {
-                s.full_access.remove(&session_id);
+                s.data.read_only_sessions.remove(&session_id);
             }
+            s.dirty_data = true;
+            s.access
+                .insert(session_id.clone(), (provider_id.clone(), policy));
             if let Some(id) = s.adapter_ids.remove(&session_id) {
                 if let Some(worker) = s.workers.get(&session_id) {
                     let _ = worker.send(super::Work::DropAdapter(id));
                 }
             }
         }
-        Ok(s.full_access.get(&session_id) == Some(&provider_id))
+        Ok(s.effective_policy(&session_id, &provider_id))
     })?;
-    if full.is_some() {
+    if policy.is_some() {
         agent.clear_requests(&session_id);
         agent.revoke_mcp(&session_id);
+        agent.flush()?;
     }
     Ok(enabled)
+}
+
+fn runtime_modes(kind: &str, cli: &std::path::Path) -> Vec<Policy> {
+    let mut modes = vec![
+        Policy::ReadOnly,
+        Policy::Ask,
+        Policy::WorkspaceNetwork,
+        Policy::Full,
+    ];
+    if kind == "claude" {
+        let mut cmd = crate::io::command(cli);
+        cmd.arg("--help");
+        if let Ok(help) = crate::io::run_process(cmd, Duration::from_secs(5)) {
+            if help.contains("acceptEdits") {
+                modes.push(Policy::Edits);
+            }
+            if help
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|s| s == "auto")
+                && help.contains("--permission-mode")
+            {
+                modes.push(Policy::AutoReview);
+            }
+        }
+    }
+    if kind == "codex"
+        && super::providers::probe_version(cli, &[], Duration::from_secs(4))
+            .ok()
+            .and_then(|v| super::providers::parse_version(&v))
+            .is_some_and(|v| v.as_slice() >= [0u64, 180, 0].as_slice())
+    {
+        modes.push(Policy::AutoReview);
+    }
+    modes.retain(|p| p.supported(kind));
+    modes
+}
+pub(super) fn verify_runtime(
+    kind: &str,
+    cli: &std::path::Path,
+    policy: Policy,
+) -> Result<(), String> {
+    if matches!(policy, Policy::Edits | Policy::AutoReview)
+        && !runtime_modes(kind, cli).contains(&policy)
+    {
+        return Err("The installed CLI does not advertise this permission mode.".into());
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn agent_access_options(
+    provider_id: String,
+    project_id: String,
+    save: Option<Policy>,
+    agent: tauri::State<'_, Agent>,
+) -> Result<Value, String> {
+    let agent = agent.inner().clone();
+    super::run(move || {
+        let (kind, _) = agent.provider_profile(&provider_id)?;
+        let modes = agent
+            .cli_for(agent.resolve_driver(&kind)?)
+            .map(|cli| runtime_modes(&kind, &cli))
+            .unwrap_or_default();
+        agent.with(|s| {
+            let key = format!("{project_id}/{provider_id}");
+            if let Some(policy) = save {
+                if !modes.contains(&policy) || policy == Policy::Full {
+                    return Err("This policy cannot be saved as a default.".into());
+                }
+                s.data.policy_defaults.insert(key.clone(), policy);
+                s.dirty_data = true;
+                s.flush()?;
+            }
+            let selected = s
+                .data
+                .policy_defaults
+                .get(&key)
+                .copied()
+                .unwrap_or_default();
+            Ok(json!({"modes":modes,"selected":selected}))
+        })
+    })
+    .await
+}
+
+#[test]
+fn permissions_fail_closed() {
+    assert!(!Policy::Full.supported("api"));
+    assert!(!Policy::Edits.supported("codex"));
+    assert!(!Policy::ReadOnly.supported("claude"));
+    assert!(!Policy::Ask.supported("pi"));
+    assert!(Policy::Ask.supported("grok"));
 }

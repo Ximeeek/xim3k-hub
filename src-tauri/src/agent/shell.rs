@@ -89,7 +89,7 @@ pub async fn run_shell(
         // Check the grant and register the job under the same locks as agent_access.
         agent.with(|s| {
             let session = s.session(&key.0)?;
-            if s.full_access.get(&key.0) != Some(&session.provider_instance_id) {
+            if s.effective_policy(&key.0,&session.provider_instance_id) != super::requests::Policy::Full {
                 return Err("Running local scripts requires Full access in this chat.".to_string());
             }
             let mut jobs = lock(&agent.0.commands);

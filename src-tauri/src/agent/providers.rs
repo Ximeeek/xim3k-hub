@@ -160,6 +160,7 @@ pub(super) fn auth_error(error: &str) -> bool {
         "unauthorized",
         "not signed in",
         "login required",
+        "connect claude code in providers",
         "-32000",
     ]
     .iter()
@@ -167,7 +168,7 @@ pub(super) fn auth_error(error: &str) -> bool {
 }
 
 thread_local! { static DEADLINE:std::cell::Cell<Option<Instant>>=const {std::cell::Cell::new(None)}; }
-fn with_deadline<T>(timeout: Duration, f: impl FnOnce() -> T) -> T {
+pub(super) fn with_deadline<T>(timeout: Duration, f: impl FnOnce() -> T) -> T {
     struct Reset(Option<Instant>);
     impl Drop for Reset {
         fn drop(&mut self) {

@@ -265,7 +265,7 @@ impl Agent {
             }
             if switching {
                 let provider = account.id.clone();
-                s.full_access.remove(sid);
+                s.access.remove(sid);                s.data.read_only_sessions.remove(sid);
                 s.adapter_ids.remove(sid);
                 let session = s.data.sessions.iter_mut().find(|x| x.id == sid).unwrap();
                 session.provider_instance_id = provider;
@@ -540,7 +540,8 @@ impl Agent {
         );
         let tx = self.with(|s| {
             s.notice_turns.remove(&session.id);
-            s.full_access.remove(&session.id);
+            s.access.remove(&session.id);
+            s.data.read_only_sessions.remove(&session.id);
             s.stopping.insert(session.id.clone());
             lock(&self.0.usage).discard(&session.id);
             s.adapter_ids.remove(&session.id);
@@ -836,7 +837,7 @@ impl Agent {
         adapter_id: u64,
         settings: Option<&super::orchestrator::ProjectSettings>,
     ) -> Result<Box<dyn Adapter>, String> {
-        let (cwd, kind, profile, resume, is_child, full_access) = self.with(|s| {
+        let (cwd, kind, profile, resume, is_child, policy) = self.with(|s| {
             if s.stopping.contains(sid) {
                 return Err("This chat is closing.".to_string());
             }
@@ -855,11 +856,11 @@ impl Agent {
                     .clone()
                     .filter(|_| !session.needs_handoff),
                 session.parent_session_id.is_some(),
-                s.full_access.get(sid) == Some(&provider.id),
+                s.effective_policy(sid, &provider.id),
             ))
         })?;
         // Text endpoints cannot call the local MCP server. Keep account names and IDs local.
-        let (mcp, agents) = if kind == "api" {
+        let (mcp, agents) = if kind == "api" || policy == super::requests::Policy::ReadOnly {
             (None, None)
         } else {
             self.launch_mcp(sid, is_child, settings.is_some())
@@ -883,7 +884,7 @@ impl Agent {
         let env = providers::profile_env(driver, profile.as_deref());
         let launch = Launch {
             ephemeral: false,
-            full_access,
+            policy,
             cwd,
             env,
             cli,
@@ -896,10 +897,14 @@ impl Agent {
         if let Some(open) = self.0.test_open.get() {
             return open(launch);
         }
-        if !full_access && !matches!(kind.as_str(), "codex" | "claude") {
+        if !policy.supported(&kind) {
             self.revoke_mcp(sid);
-            return Err("This provider cannot enforce Ask for approval. Select Full access for this chat to run it.".into());
+            return Err(
+                "This provider cannot enforce the selected access policy. Execution blocked."
+                    .into(),
+            );
         }
+        super::requests::verify_runtime(&kind, &launch.cli, policy)?;
         (driver.open)(launch)
     }
 

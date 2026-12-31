@@ -304,6 +304,8 @@ pub struct Message {
 struct Data {
     dismissed_defaults: HashSet<String>,
     auth_required: HashSet<String>,
+    policy_defaults: HashMap<String, requests::Policy>,
+    read_only_sessions: HashMap<String, String>,
     schema_version: u32,
     providers: Vec<Provider>,
     projects: Vec<Project>,
@@ -559,7 +561,7 @@ struct State {
     dirty: HashSet<String>,
     adapter_ids: HashMap<String, u64>,
     requests: HashMap<String, Vec<requests::Pending>>,
-    full_access: HashMap<String, String>,
+    access: HashMap<String, (String, requests::Policy)>,
     notice_turns: HashMap<String, String>,
     updating_providers: HashSet<String>,
     removing_providers: HashSet<String>,
@@ -598,7 +600,7 @@ impl State {
             dirty: HashSet::new(),
             adapter_ids: HashMap::new(),
             requests: HashMap::new(),
-            full_access: HashMap::new(),
+            access: HashMap::new(),
             notice_turns: HashMap::new(),
             updating_providers: HashSet::new(),
             removing_providers: HashSet::new(),
@@ -611,6 +613,11 @@ impl State {
         };
         state.data = read_json(&state.dir().join("state.json")).unwrap_or_default();
         state.data.schema_version = 1;
+        for (sid, provider) in &state.data.read_only_sessions {
+            state
+                .access
+                .insert(sid.clone(), (provider.clone(), requests::Policy::ReadOnly));
+        }
         if !state.has_default("claude") && !state.data.dismissed_defaults.contains("claude") {
             state
                 .data
@@ -995,7 +1002,8 @@ impl State {
             if session.provider_instance_id != id {
                 continue;
             }
-            self.full_access.remove(&session.id);
+            self.access.remove(&session.id);
+            self.data.read_only_sessions.remove(&session.id);
             if let Some(adapter) = self.adapter_ids.remove(&session.id) {
                 if let Some(worker) = self.workers.get(&session.id) {
                     let _ = worker.send(Work::DropAdapter(adapter));
@@ -1253,18 +1261,24 @@ impl Agent {
         provider_id: &str,
         title: Option<&str>,
     ) -> Result<Session, String> {
-        self.create_with_access(project_id, provider_id, title, false)
+        self.create_with_access(project_id, provider_id, title, None)
     }
     fn create_with_access(
         &self,
         project_id: &str,
         provider_id: &str,
         title: Option<&str>,
-        full: bool,
+        policy: Option<requests::Policy>,
     ) -> Result<Session, String> {
         let session = self.with(|s| {
-            if full && s.provider(provider_id)?.kind == "api" {
-                return Err("Text-only endpoints cannot use local tools.".to_string());
+            let policy = policy.or_else(|| {
+                s.data
+                    .policy_defaults
+                    .get(&format!("{project_id}/{provider_id}"))
+                    .copied()
+            });
+            if let Some(value) = policy {
+                value.validate(&s.provider(provider_id)?.kind)?;
             }
             if project_id == STANDALONE_PROJECT_ID
                 && !s.data.projects.iter().any(|p| p.id == project_id)
@@ -1281,8 +1295,14 @@ impl Agent {
                 s.dirty_data = true;
             }
             let session = s.create_session(project_id, provider_id, title, None)?;
-            if full {
-                s.full_access.insert(session.id.clone(), provider_id.into());
+            if let Some(value) = policy {
+                if value == requests::Policy::ReadOnly {
+                    s.data
+                        .read_only_sessions
+                        .insert(session.id.clone(), provider_id.into());
+                }
+                s.access
+                    .insert(session.id.clone(), (provider_id.into(), value));
             }
             Ok::<_, String>(session)
         })?;
@@ -1505,17 +1525,12 @@ pub async fn agent_create_session(
     project_id: String,
     provider_instance_id: String,
     title: Option<String>,
-    full_access: Option<bool>,
+    policy: Option<requests::Policy>,
     agent: tauri::State<'_, Agent>,
 ) -> Result<Session, String> {
     let agent = agent.inner().clone();
     run(move || {
-        agent.create_with_access(
-            &project_id,
-            &provider_instance_id,
-            title.as_deref(),
-            full_access.unwrap_or(false),
-        )
+        agent.create_with_access(&project_id, &provider_instance_id, title.as_deref(), policy)
     })
     .await
 }

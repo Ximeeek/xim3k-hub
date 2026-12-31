@@ -513,10 +513,13 @@ impl Agent {
                     cli: cli.clone(),
                     env: env.clone(),
                 };
-                (driver.models)(&probe)
+                super::providers::with_deadline(super::MODELS_TIMEOUT, || (driver.models)(&probe))
                     .map_err(|_| "Could not verify the Grok session. Retry sign-in.")?;
             }
             let email = account_email(driver.kind, &cli, &env);
+            if matches!(driver.kind, "codex" | "claude") && email.is_none() {
+                return Err("The CLI did not confirm the signed-in account. Retry sign-in.".into());
+            }
             // Older profiles have no stored email. Probe only the same provider, using
             // the CLI's account response. Keep its credentials in the original profile.
             let legacy = if email.is_some() {
@@ -651,6 +654,7 @@ mod tests {
     #[test]
     fn captures_official_authorization_links_but_not_callback_codes() {
         for (kind, origin) in [
+            ("grok", "https://auth.x.ai/oauth2/authorize"),
             ("codex", "https://auth.openai.com/oauth/authorize"),
             ("gemini", "https://accounts.google.com/o/oauth2/v2/auth"),
             ("claude", "https://claude.ai/oauth/authorize"),

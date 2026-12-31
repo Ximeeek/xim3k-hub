@@ -126,7 +126,8 @@ impl State {
             .map(str::to_owned);
         let session = &mut self.data.sessions[session_index];
         if let Some(provider) = provider {
-            self.full_access.remove(&session.id);
+            self.access.remove(&session.id);
+            self.data.read_only_sessions.remove(&session.id);
             self.adapter_ids.remove(&session.id);
             session.provider_instance_id = provider;
             session.provider_session_id = None;
@@ -347,10 +348,13 @@ mod tests {
                 .provider_instance_id
                 .clone();
             assert_ne!(previous, provider.id);
-            s.full_access.insert(orchestrator.clone(), previous);
+            s.access.insert(
+                orchestrator.clone(),
+                (previous, super::super::requests::Policy::Full),
+            );
         });
         let saved = agent.set_project_settings(&project.id, settings).unwrap();
-        assert!(!agent.with(|s| s.full_access.contains_key(&orchestrator)));
+        assert!(!agent.with(|s| s.access.contains_key(&orchestrator)));
         let reloaded = Agent::new(root.path());
         assert!(saved == reloaded.project_settings(&project.id).unwrap());
         assert_eq!(

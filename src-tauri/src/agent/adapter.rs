@@ -126,7 +126,7 @@ pub struct McpEndpoint {
 pub struct Launch {
     pub cwd: PathBuf,
     pub ephemeral: bool,
-    pub full_access: bool,
+    pub policy: super::requests::Policy,
     /// Extra environment (provider profile directory).
     pub env: Vec<(String, String)>,
     /// Resolved provider executable.
