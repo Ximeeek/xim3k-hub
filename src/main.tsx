@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import "@fontsource-variable/inter";
 import App from "./App";
 import "./style.css";
+import "./checkbox.css";
 import "./motion.css";
 import "./theme.css";
 import "./librechat-theme.css";

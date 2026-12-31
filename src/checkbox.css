@@ -1,0 +1,39 @@
+/* Shared by the Hub and the embedded chat. Keep native input semantics. */
+input[type="checkbox"]:not([role="switch"]) {
+  appearance: none;
+  display: inline-grid;
+  place-content: center;
+  box-sizing: border-box;
+  vertical-align: middle;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border: 1px solid color-mix(in srgb, currentColor 50%, transparent);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 150ms, border-color 150ms;
+  &:hover:enabled { border-color: currentColor; }
+  &:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+  &:disabled { opacity: .48; cursor: default; }
+  &:is(:checked,:indeterminate) { background: #2563eb; border-color: #2563eb; }
+  &[aria-invalid="true"], &:user-invalid { border-color: #ef4444; box-shadow: 0 0 0 1px #ef4444; }
+  &::after {
+    content: "";
+    background: white;
+    width: 11px;
+    height: 9px;
+    clip-path: polygon(0 48%, 14% 33%, 39% 61%, 86% 0, 100% 14%, 39% 100%);
+    transform: scale(0);
+    transition: transform 150ms ease-out;
+  }
+  &:is(:checked,:indeterminate)::after { transform: scale(1); }
+  &:indeterminate::after { clip-path: inset(38% 6%); }
+  @media (prefers-reduced-motion: reduce) {
+    &, &::after { transition: none; }
+  }
+  @media (forced-colors: active) {
+    appearance: auto;
+    &::after { content: none; }
+  }
+}
