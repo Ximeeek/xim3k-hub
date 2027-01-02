@@ -460,6 +460,7 @@ impl TurnState {
 
     fn token_usage(&self) -> Option<TokenUsage> {
         self.has_usage.then_some(TokenUsage {
+            reasoning_tokens: None,
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             cache_read_tokens: self.cache_read_tokens,
@@ -1508,6 +1509,7 @@ fn parse_go_usage_limits(body: &Value) -> Result<Limits, String> {
         plan: None,
         windows,
         unavailable: None,
+        ..Default::default()
     })
 }
 
@@ -1516,6 +1518,7 @@ fn unavailable_limits(reason: &str) -> Limits {
         plan: None,
         windows: Vec::new(),
         unavailable: Some(reason.into()),
+        ..Default::default()
     }
 }
 

@@ -20,6 +20,8 @@ Automatic configuration targets [supported local clients](docs/AI-CLIENTS.md). R
 2. Choose an installed provider CLI and follow its prompts. During browser sign-in you can return to settings to finish connecting. Quotas and in-app CLI updates vary by provider.
 3. Choose **New chat** for a standalone conversation or select a project to work in its folder. Project skills are available separately from the upcoming standalone Skills library.
 
+Use the shield to inspect permissions and the gauge beside it to set a task budget. **Agents → Usage & Budgets** shows managed turns, account reserves, token breakdowns and private receipt previews. [Read the guide and provider compatibility table](docs/AGENT-BUDGETS.md) before relying on a stop. A provider can report usage after a call has finished.
+
 OpenAI-compatible custom endpoints support text only, without streaming, images or tools. Use HTTPS except on loopback.
 
 ## Updates and data

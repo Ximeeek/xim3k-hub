@@ -3,6 +3,7 @@ const STANDALONE_PROJECT_ID: &str = "00000000-0000-4000-8000-000000000001";
 pub mod adapter;
 pub mod adapters;
 pub mod api;
+pub(crate) mod budgets;
 pub(crate) mod checkpoints;
 mod delegations;
 pub mod jsonrpc;
@@ -16,7 +17,7 @@ pub mod shell;
 pub mod sign_in;
 pub(crate) mod skill_suggest;
 pub(crate) mod storage;
-mod turns;
+pub(crate) mod turns;
 pub mod updates;
 mod vaults;
 
@@ -263,7 +264,7 @@ pub struct SendOpts {
     pub mode: Option<Mode>,
     pub attachments: Vec<AttachmentIn>,
     pub local_paths: Vec<String>,
-    pub steer: bool,
+
     pub message_id: Option<String>,
     pub retry_message_id: Option<String>,
 }
@@ -292,6 +293,8 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     local_references: Vec<LocalReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     child_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn_settings: Option<TurnConfiguration>,
@@ -304,6 +307,7 @@ pub struct Message {
 #[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct Data {
+    budgets: budgets::Ledger,
     dismissed_defaults: HashSet<String>,
     auth_required: HashSet<String>,
     policy_defaults: HashMap<String, requests::Policy>,
@@ -436,6 +440,7 @@ fn new_message(id: &str, role: Role, text: &str, tool: Option<ToolCall>) -> Mess
         attachments: None,
         local_paths: vec![],
         local_references: vec![],
+        delivery: None,
         child_session_id: None,
         turn_settings: None,
         error: false,
@@ -573,7 +578,6 @@ struct State {
     workers: HashMap<String, mpsc::Sender<Work>>,
     stopping: HashSet<String>,
     suppress_terminal_status: HashSet<String>,
-    steering: HashSet<String>,
 }
 impl State {
     fn dir(&self) -> PathBuf {
@@ -612,7 +616,6 @@ impl State {
             workers: HashMap::new(),
             stopping: HashSet::new(),
             suppress_terminal_status: HashSet::new(),
-            steering: HashSet::new(),
         };
         state.data = read_json(&state.dir().join("state.json")).unwrap_or_default();
         state.data.schema_version = 1;
@@ -633,6 +636,7 @@ impl State {
         state
     }
     fn recover(&mut self) {
+        self.dirty_data |= self.data.budgets.recover();
         let mut interrupted = Vec::new();
         let mut children = Vec::new();
         let now = now_ms();
@@ -1228,6 +1232,7 @@ impl Agent {
         }
     }
     fn emit_usage(&self, provider: &str) {
+        self.observe_limits(provider);
         let usage = lock(&self.0.usage).snapshot(provider, now_ms());
         if let (Some(emit), Ok(payload)) = (self.0.emitter.get(), serde_json::to_value(usage)) {
             emit("agent-usage", payload);
@@ -1496,35 +1501,61 @@ pub struct LocalReference {
 
 fn local_references(paths: &[String]) -> Result<Vec<LocalReference>, String> {
     turns::validate_local_paths(paths)?;
-    paths.iter().map(|path| {
-        let p = std::path::Path::new(path);
-        let info = std::fs::symlink_metadata(p).map_err(|_| "A reference is missing or inaccessible.")?;
-        Ok(LocalReference {
-            id: uuid::Uuid::new_v4().to_string(),
-            path: path.clone(),
-            name: p.file_name().and_then(|n| n.to_str()).unwrap_or(path).into(),
-            kind: if info.is_dir() { "folder" } else { "file" }.into(),
+    paths
+        .iter()
+        .map(|path| {
+            let p = std::path::Path::new(path);
+            let info = std::fs::symlink_metadata(p)
+                .map_err(|_| "A reference is missing or inaccessible.")?;
+            // The same reference is revalidated at submission. Keep its identity
+            // across the optimistic projection and the saved transcript.
+            use sha2::{Digest, Sha256};
+            Ok(LocalReference {
+                id: format!("{:x}", Sha256::digest(path.as_bytes())),
+                path: path.clone(),
+                name: p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(path)
+                    .into(),
+                kind: if info.is_dir() { "folder" } else { "file" }.into(),
+            })
         })
-    }).collect()
+        .collect()
 }
 
 #[tauri::command]
-pub async fn agent_references(app: tauri::AppHandle, paths: Option<Vec<String>>, folder: bool) -> Result<Vec<LocalReference>, String> {
+pub async fn agent_references(
+    app: tauri::AppHandle,
+    paths: Option<Vec<String>>,
+    folder: bool,
+) -> Result<Vec<LocalReference>, String> {
     run(move || {
         use tauri_plugin_dialog::DialogExt;
         let paths = match paths {
             Some(paths) => paths,
             None => {
                 let dialog = app.dialog().file();
-                let picked = if folder { dialog.blocking_pick_folder().map(|p|vec![p]) }
-                    else { dialog.blocking_pick_files() };
-                picked.unwrap_or_default().into_iter().map(|p|
-                    p.into_path().ok().and_then(|p|plain(p).to_str().map(str::to_owned))
-                    .ok_or("Select a local drive path.")).collect::<Result<Vec<_>,_>>()?
+                let picked = if folder {
+                    dialog.blocking_pick_folder().map(|p| vec![p])
+                } else {
+                    dialog.blocking_pick_files()
+                };
+                picked
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|p| {
+                        p.into_path()
+                            .ok()
+                            .and_then(|p| plain(p).to_str().map(str::to_owned))
+                            .ok_or("Select a local drive path.")
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
             }
         };
         local_references(&paths)
-    }).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1625,7 +1656,7 @@ pub async fn agent_send(
     mode: Option<Mode>,
     attachments: Option<Vec<AttachmentIn>>,
     local_paths: Option<Vec<String>>,
-    steer: Option<bool>,
+
     provider_id: Option<String>,
     message_id: Option<String>,
     retry_message_id: Option<String>,
@@ -1641,7 +1672,7 @@ pub async fn agent_send(
         mode,
         attachments: attachments.unwrap_or_default(),
         local_paths: local_paths.unwrap_or_default(),
-        steer: steer.unwrap_or_default(),
+
         message_id,
         retry_message_id,
     };

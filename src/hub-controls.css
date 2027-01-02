@@ -7,7 +7,7 @@
 .hub-dialog footer {margin-top:22px;justify-content:flex-end}
 .hub-choice,.hub-shield,.hub-dialog button,.hub-choices button {cursor:pointer;border:none;background:transparent;color:inherit;padding:8px 11px;border-radius:10px;font:inherit;}
 .hub-choice {justify-content:space-between;border:1px solid color-mix(in srgb,currentColor 20%,transparent)}
-.hub-shield {padding:6px;flex-shrink:0}
+.hub-shield {padding:6px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center}
 .hub-choices button {width:100%;text-align:left;line-height:1.35}
 .hub-choices span {flex:1}
 .hub-choices small {display:block;opacity:.73;font-size:12px;margin-top:3px}

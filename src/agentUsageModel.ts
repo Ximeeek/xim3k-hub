@@ -149,9 +149,11 @@ export function quotaState(id: string, usage?: ProviderUsage, model?: string | n
     Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent <= 100);
   const five = applicable.find(w => w.durationMinutes === 300);
   const stale = !!usage.error || !(age >= 0 && age < 60000);
+  if(!stale && usage.ordinary===false)return {status:"exhausted",reason:"Included usage unavailable on this account",five};
+  if(!stale && usage.ordinary===true)return {status:"available",reason:"",five};
   if (!applicable.length) return unknown;
   const active = applicable.filter(w => !w.resetsAt || Date.parse(w.resetsAt) > now);
-  const reasons = active.filter(w => w.usedPercent === 100 && (!stale || (w.resetsAt && age >= 0 && age < 7 * 86400000))).map(w =>
+  const reasons = active.filter(w => w.usedPercent === 100 && !stale).map(w =>
     w.label + " · " + (w.resetsAt ? "Resets " + new Date(w.resetsAt).toLocaleString() : "Reset time unavailable"));
   if (stale && !reasons.length) return { ...unknown, status: "stale", five };
   return {

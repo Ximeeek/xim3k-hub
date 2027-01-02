@@ -495,6 +495,23 @@ impl Adapter for PiAdapter {
         }
     }
 
+    fn steer(&mut self, prompt: &str) -> Result<(), String> {
+        if !lock(&self.state)
+            .active
+            .as_ref()
+            .is_some_and(|t| !t.interrupted && t.prompt_id.is_some())
+        {
+            return Err("Wait for a live Pi prompt.".into());
+        }
+        let mut cmd = Map::new();
+        cmd.insert("type".into(), json!("steer"));
+        cmd.insert("message".into(), json!(prompt));
+        self.rpc
+            .call(cmd, CONTROL_TIMEOUT)
+            .map(|_| ())
+            .map_err(|_| "Delivery unconfirmed. Check the Pi thread before sending again.".into())
+    }
+
     fn interrupt(&mut self) -> Result<(), String> {
         {
             let mut state = lock(&self.state);
@@ -634,6 +651,12 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
             &env,
             move |incoming, writer| match incoming {
                 PiIncoming::Event(event) => {
+                    if event["type"] == "extension_ui_request" {
+                        if let Some(request) = extension_question(&state, &event, writer) {
+                            emit(Event::Request(request));
+                            return;
+                        }
+                    }
                     let events = handle_event(&state, &event, writer);
                     for ev in events {
                         emit(ev);
@@ -795,6 +818,7 @@ fn usage(_probe: &Probe) -> Result<Limits, String> {
         plan: None,
         windows: Vec::new(),
         unavailable: Some("Pi usage limits are unavailable.".into()),
+        ..Default::default()
     })
 }
 
@@ -1208,6 +1232,71 @@ fn pi_context(stats: &Value) -> Option<Event> {
     })
 }
 
+fn extension_question(
+    state: &Arc<Mutex<SessionState>>,
+    event: &Value,
+    writer: &Writer,
+) -> Option<crate::agent::requests::Request> {
+    use crate::agent::requests::{questions, Decision, Detail, Request};
+    let id = event["id"].as_str()?.to_owned();
+    let turn = lock(state)
+        .active
+        .as_ref()
+        .filter(|t| !t.interrupted)?
+        .turn_seq;
+    let title = event["title"].as_str()?;
+    let options: Vec<Value> = match event["method"].as_str()? {
+        "select" => event["options"]
+            .as_array()?
+            .iter()
+            .map(|v| json!({"label":v}))
+            .collect(),
+        "confirm" => vec![json!({"label":"Yes"}), json!({"label":"No"})],
+        _ => return None,
+    };
+    if options.is_empty() {
+        return None;
+    }
+    let questions = questions(
+        &json!([{"id":"pi","question":title,"header":event["message"],"options":options}]),
+        false,
+    )?;
+    let writer = writer.clone();
+    let confirm = event["method"] == "confirm";
+    let weak = Arc::downgrade(state);
+    Some(Request {
+        rpc_id: json!(id),
+        turn: turn.to_string(),
+        detail: Detail::Input { questions },
+        timeout_ms: event["timeout"].as_u64(),
+        reply: Box::new(move |decision| {
+            let state = weak.upgrade().ok_or("Connection closed")?;
+            if !lock(&state)
+                .active
+                .as_ref()
+                .is_some_and(|t| t.turn_seq == turn && !t.interrupted)
+            {
+                return Err("Turn ended".into());
+            }
+            let mut response = json!({"type":"extension_ui_response","id":id});
+            if let Decision::Answer { answers } = decision {
+                let value = answers
+                    .first()
+                    .and_then(|a| a.first())
+                    .ok_or("Missing answer")?;
+                if confirm {
+                    response["confirmed"] = json!(value == "Yes")
+                } else {
+                    response["value"] = json!(value)
+                }
+            } else {
+                response["cancelled"] = json!(true)
+            }
+            writer.json(&response)
+        }),
+    })
+}
+
 fn respond_extension_ui(event: &Value, writer: &Writer) {
     let Some(id) = event["id"].as_str().filter(|s| !s.is_empty()) else {
         return;
@@ -1226,6 +1315,7 @@ fn respond_extension_ui(event: &Value, writer: &Writer) {
 
 fn accumulate_usage(turn: &mut ActiveTurn, u: &Value) -> Option<TokenUsage> {
     let usage = TokenUsage {
+        reasoning_tokens: None,
         input_tokens: u["input"].as_u64().unwrap_or_default(),
         output_tokens: u["output"].as_u64().unwrap_or_default(),
         cache_read_tokens: u["cacheRead"].as_u64().unwrap_or_default(),

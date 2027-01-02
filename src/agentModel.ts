@@ -151,6 +151,7 @@ export function configurationChanges(before?: TurnConfiguration, after?: TurnCon
 
 export interface LocalReference { id:string; path:string; name:string; kind:"file"|"folder" }
 export interface AgentMessage {
+  delivery?:"accepted"|"unknown";
   localPaths?:string[];
   localReferences?:LocalReference[];
   id: string;
@@ -572,6 +573,7 @@ export interface UsageWindow {
 export interface UsageTotals { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number; costUsd: number | null; runs: number; estimatedTokens?: boolean; estimatedCost?: boolean; unpriced?: boolean; cacheSavingsUsd?: number }
 /** Per provider instance. `windows` is empty when the provider exposes no limits (see `unavailable`). */
 export interface ProviderUsage {
+  ordinary?:boolean;
   history?: { sessionId: string; model: string; totals: UsageTotals; days: Record<string, UsageTotals> }[];
   rate?: { mid: number; effectiveDate: string };
   providerId: string;

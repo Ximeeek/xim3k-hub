@@ -536,10 +536,17 @@ fn handle_line(
                     let name = req["tool_name"]
                         .as_str()
                         .and_then(super::codex::review_text);
-                    let ask=name.as_deref()==Some("AskUserQuestion");
-                    let questions=if ask {crate::agent::requests::questions(&req["input"]["questions"],true)} else {None};
-                    let input=if ask {questions.as_ref().map(|_|String::new())}
-                        else {super::codex::review_text(&req["input"].to_string())};
+                    let ask = name.as_deref() == Some("AskUserQuestion");
+                    let questions = if ask {
+                        crate::agent::requests::questions(&req["input"]["questions"], true)
+                    } else {
+                        None
+                    };
+                    let input = if ask {
+                        questions.as_ref().map(|_| String::new())
+                    } else {
+                        super::codex::review_text(&req["input"].to_string())
+                    };
                     let writer = lock(&shared.writer).clone();
                     if let (true, Some(writer), Some(name), Some(input)) =
                         (active && req["input"].is_object(), writer, name, input)
@@ -552,10 +559,14 @@ fn handle_line(
                         (shared.emit)(Event::Request(Request {
                             rpc_id: json!(req_id),
                             turn: turn.to_string(),
-                            timeout_ms:None,
-                            detail:if let Some(questions)=questions {Detail::Input{questions}} else {Detail::Tool{name,input}},
+                            timeout_ms: None,
+                            detail: if let Some(questions) = questions {
+                                Detail::Input { questions }
+                            } else {
+                                Detail::Tool { name, input }
+                            },
                             reply: Box::new(move |decision| {
-                                let shared=weak.upgrade().ok_or("Connection closed")?;
+                                let shared = weak.upgrade().ok_or("Connection closed")?;
                                 let stream = lock(&shared.stream);
                                 if !stream.turn_active
                                     || stream.turn_id != turn
@@ -566,14 +577,29 @@ fn handle_line(
                                 drop(stream);
                                 let mut response = denied;
                                 match decision {
-                                    Decision::Answer{answers} if ask=>{
-                                        let questions=allow["updatedInput"]["questions"].as_array().ok_or("Missing questions")?;
-                                        let mapped:serde_json::Map<String,Value>=questions.iter().zip(answers)
-                                            .map(|(q,values)|(q["question"].as_str().unwrap_or_default().into(),json!(values.join(", ")))).collect();
-                                        allow["updatedInput"]["answers"]=Value::Object(mapped);
-                                        response["response"]["response"]=allow;
+                                    Decision::Answer { answers } if ask => {
+                                        let questions = allow["updatedInput"]["questions"]
+                                            .as_array()
+                                            .ok_or("Missing questions")?;
+                                        let mapped: serde_json::Map<String, Value> = questions
+                                            .iter()
+                                            .zip(answers)
+                                            .map(|(q, values)| {
+                                                (
+                                                    q["question"]
+                                                        .as_str()
+                                                        .unwrap_or_default()
+                                                        .into(),
+                                                    json!(values.join(", ")),
+                                                )
+                                            })
+                                            .collect();
+                                        allow["updatedInput"]["answers"] = Value::Object(mapped);
+                                        response["response"]["response"] = allow;
                                     }
-                                    Decision::Approve if !ask => response["response"]["response"] = allow,
+                                    Decision::Approve if !ask => {
+                                        response["response"]["response"] = allow
+                                    }
                                     Decision::Cancel => {
                                         response["response"]["response"]["interrupt"] = json!(true)
                                     }
@@ -1046,6 +1072,7 @@ fn parse_limits(r: &Value) -> Limits {
             unavailable: Some(
                 "No plan limits for this login (API key or third-party provider)".into(),
             ),
+            ..Default::default()
         };
     }
 
@@ -1116,6 +1143,7 @@ fn parse_limits(r: &Value) -> Limits {
         plan,
         windows,
         unavailable: None,
+        ..Default::default()
     }
 }
 
@@ -1139,7 +1167,11 @@ fn make_window(
             }
             _ => Default::default(),
         },
-        duration_minutes: matches!(id, "five_hour" | "session").then_some(300),
+        duration_minutes: match id {
+            "five_hour" | "session" => Some(300),
+            "seven_day" | "weekly" => Some(10080),
+            _ => None,
+        },
         id: id.to_owned(),
         kind,
         label: label.to_owned(),
@@ -1188,6 +1220,7 @@ fn parse_token_usage(u: Option<&Value>, cost_usd: Option<f64>) -> Option<TokenUs
             .unwrap_or(0)
     };
     Some(TokenUsage {
+        reasoning_tokens: None,
         input_tokens: count("input_tokens"),
         output_tokens: count("output_tokens"),
         cache_read_tokens: count("cache_read_input_tokens"),

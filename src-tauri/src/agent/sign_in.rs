@@ -638,6 +638,7 @@ impl Agent {
         if let Some(id) = connected {
             self.with(|s| {
                 s.data.auth_required.remove(&id);
+                s.data.budgets.invalidate(&id);
                 s.dirty_data = true;
             });
             lock(&self.0.models_cache).remove(&id);

@@ -308,14 +308,11 @@ fn handle_process_closed(state: &Mutex<SharedState>, stderr: &str) {
     if st.active_turn {
         st.active_turn = false;
         if st.interrupted {
-            let cost_usd = st.last_cost_usd;
-            st.emit(Event::Done {
-                duration_ms: 0,
-                cost_usd,
-                usage: None,
+            st.emit(Event::Error {
+                message: "Antigravity disconnected before confirming cancellation.".into(),
             });
             st.emit(Event::Status {
-                status: Status::Idle,
+                status: Status::Error,
             });
         } else {
             let tail = stderr.trim();
@@ -365,7 +362,25 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
                 }
             }
             Incoming::Request { id, method, params } => {
-                if method == "session/request_permission" && supervised {
+                if matches!(
+                    method.as_str(),
+                    "session/request_permission" | "elicitation/create"
+                ) {
+                    let st = lock(&handler_state);
+                    if !st.active_turn
+                        || st.interrupted
+                        || st.session_id.is_empty()
+                        || params["sessionId"] != st.session_id
+                    {
+                        drop(st);
+                        let _ = peer.fail(id, -32602, "No matching active session");
+                        return;
+                    }
+                }
+                if method == "elicitation/create" {
+                    let emit = lock(&handler_state).emit.clone();
+                    super::acp::review_form(&emit, peer, id, params);
+                } else if method == "session/request_permission" && supervised {
                     let emit = lock(&handler_state).emit.clone();
                     super::acp::review_permission(&emit, peer, id, &params);
                 } else {
@@ -384,6 +399,7 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
             json!({
                 "protocolVersion": 1,
                 "clientCapabilities": {
+                    "elicitation":{"form":{}},
                     "fs": { "readTextFile": false, "writeTextFile": false },
                     "terminal": false
                 },
@@ -684,7 +700,15 @@ fn run_worker(
         }
         match outcome {
             Ok((stop_reason, usage)) => {
-                if interrupted || stop_reason == "end_turn" || stop_reason == "cancelled" {
+                if stop_reason == "cancelled" {
+                    st.emit(Event::Interrupted {
+                        duration_ms: started.elapsed().as_millis() as u64,
+                        usage,
+                    });
+                    st.emit(Event::Status {
+                        status: Status::Idle,
+                    });
+                } else if stop_reason == "end_turn" {
                     st.emit(Event::Done {
                         duration_ms: started.elapsed().as_millis() as u64,
                         cost_usd: usage.as_ref().and_then(|u| u.cost_usd).or(cost_usd),
@@ -704,13 +728,11 @@ fn run_worker(
             }
             Err(err) => {
                 if interrupted {
-                    st.emit(Event::Done {
-                        duration_ms: started.elapsed().as_millis() as u64,
-                        cost_usd,
-                        usage: None,
+                    st.emit(Event::Error {
+                        message: "Antigravity cancellation could not be confirmed.".into(),
                     });
                     st.emit(Event::Status {
-                        status: Status::Idle,
+                        status: Status::Error,
                     });
                 } else {
                     st.emit(Event::Error {
@@ -1412,6 +1434,7 @@ fn parse_turn_token_usage(u: &Value) -> Option<TokenUsage> {
         return None;
     }
     Some(TokenUsage {
+        reasoning_tokens: None,
         input_tokens: input,
         output_tokens: output,
         cache_read_tokens: cache_read,
@@ -1965,6 +1988,7 @@ fn parse_usage_output(stdout: &str) -> Limits {
                 plan: None,
                 windows: Vec::new(),
                 unavailable: Some("Could not read Antigravity limits.".into()),
+                ..Default::default()
             };
         }
     } else {
@@ -2008,6 +2032,7 @@ fn parse_usage_output(stdout: &str) -> Limits {
             plan: None,
             windows,
             unavailable: Some("Antigravity did not return usable quota information.".into()),
+            ..Default::default()
         }
     } else {
         windows.sort_by_key(|w| match w.kind {
@@ -2019,6 +2044,7 @@ fn parse_usage_output(stdout: &str) -> Limits {
             plan: None,
             windows,
             unavailable: None,
+            ..Default::default()
         }
     }
 }
@@ -2503,22 +2529,18 @@ mod tests {
         ));
         assert!(matches!(ev1[2], Event::Exited));
 
-        // Interrupted turn exit emits Done, Status::Idle, Exited.
+        // Process exit alone cannot confirm a cancellation.
         let (st2, log2) = make_state(true, true, false);
         handle_process_closed(&st2, "");
         let ev2 = log2.lock().unwrap();
         assert_eq!(ev2.len(), 3);
-        assert!(matches!(
-            ev2[0],
-            Event::Done {
-                cost_usd: Some(_),
-                ..
-            }
-        ));
+        assert!(
+            matches!(&ev2[0], Event::Error { message } if message.contains("before confirming"))
+        );
         assert!(matches!(
             ev2[1],
             Event::Status {
-                status: Status::Idle
+                status: Status::Error
             }
         ));
         assert!(matches!(ev2[2], Event::Exited));

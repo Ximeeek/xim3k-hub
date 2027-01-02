@@ -373,7 +373,23 @@ fn spawn_acp_rpc(
                     let _ = peer.fail(id, -32601, "Client requests unavailable during discovery");
                     return;
                 };
-                if method == "session/request_permission" && config.supervised {
+                let session = shared
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .session
+                    .session_id
+                    .clone();
+                if matches!(
+                    method.as_str(),
+                    "session/request_permission" | "elicitation/create"
+                ) && (session.is_empty() || params["sessionId"] != session)
+                {
+                    let _ = peer.fail(id, -32602, "Unknown session");
+                    return;
+                }
+                if method == "elicitation/create" {
+                    review_form(emit, peer, id, params);
+                } else if method == "session/request_permission" && config.supervised {
                     review_permission(emit, peer, id, &params);
                 } else {
                     handle_incoming_request(peer, id, &method, &params, &cwd_owned, &config);
@@ -439,7 +455,15 @@ fn spawn_turn_worker(ctx: TurnWorkerCtx) {
             match result {
                 Ok(outcome) => {
                     let duration_ms = started.elapsed().as_millis() as u64;
-                    if let Some(error_msg) = outcome.error {
+                    if outcome.cancelled {
+                        (ctx.emit)(Event::Interrupted {
+                            duration_ms,
+                            usage: outcome.usage,
+                        });
+                        (ctx.emit)(Event::Status {
+                            status: Status::Idle,
+                        });
+                    } else if let Some(error_msg) = outcome.error {
                         (ctx.emit)(Event::Error { message: error_msg });
                         (ctx.emit)(Event::Status {
                             status: Status::Error,
@@ -469,6 +493,7 @@ fn spawn_turn_worker(ctx: TurnWorkerCtx) {
 }
 
 struct TurnOutcome {
+    cancelled: bool,
     usage: Option<TokenUsage>,
     error: Option<String>,
 }
@@ -567,6 +592,7 @@ fn initialize_connection(rpc: &Rpc, config: &AcpConfig) -> Result<InitInfo, Stri
     let params = json!({
         "protocolVersion": 2,
         "clientCapabilities": {
+            "elicitation":{"form":{}},
             "fs": {
                 "readTextFile": config.allow_fs_read,
                 "writeTextFile": config.allow_fs_write,
@@ -1181,7 +1207,7 @@ pub(super) fn review_permission(emit: &Emit, peer: &Peer, id: Value, params: &Va
         rpc_id: id.clone(),
         turn: params["sessionId"].as_str().unwrap_or_default().into(),
         detail: Detail::Tool { name, input },
-        timeout_ms:None,
+        timeout_ms: None,
         reply: Box::new(move |decision| {
             let result = if matches!(decision, Decision::Approve) {
                 allow
@@ -1191,6 +1217,22 @@ pub(super) fn review_permission(emit: &Emit, peer: &Peer, id: Value, params: &Va
             peer.respond(id, result)
         }),
     }));
+}
+
+pub(super) fn review_form(emit: &Emit, peer: &Peer, id: Value, params: Value) {
+    use crate::agent::requests::{form, form_result, Detail, Request};
+    let Some(questions) = form(&params) else {
+        let _ = peer.respond(id, json!({"action":"decline"}));
+        return;
+    };
+    let peer = peer.clone();
+    emit(Event::Request(Request {
+        rpc_id: id.clone(),
+        turn: params["sessionId"].as_str().unwrap_or_default().into(),
+        detail: Detail::Form { questions },
+        timeout_ms: None,
+        reply: Box::new(move |d| peer.respond(id, form_result(&params, d))),
+    }))
 }
 
 fn handle_incoming_request(
@@ -1641,7 +1683,11 @@ fn parse_prompt_response(resp: &Value, fallback_usage: Option<TokenUsage>) -> Tu
         ),
         _ => None,
     };
-    TurnOutcome { usage, error }
+    TurnOutcome {
+        usage,
+        error,
+        cancelled: stop == "cancelled",
+    }
 }
 
 fn parse_token_usage(val: &Value) -> Option<TokenUsage> {
@@ -1675,6 +1721,7 @@ fn parse_token_usage(val: &Value) -> Option<TokenUsage> {
         return None;
     }
     Some(TokenUsage {
+        reasoning_tokens: None,
         input_tokens: input.unwrap_or(0),
         output_tokens: output.unwrap_or(0),
         cache_read_tokens: cache_read.unwrap_or(0),

@@ -20,6 +20,10 @@ Right-click a web link for actions or press Escape to dismiss. Right-click a
 Projects or Chats heading or the section background for creation commands.
 Left-clicking the heading toggles the section.
 
+## Composer controls
+
+Use **+ → Attach from PC** or **+ → More upload options → Reference folder** for local path references. The composer also accepts Windows file drops in the marked chat area. The existing paste and upload flow is separate. Read the [access, interaction and budget guide](AGENT-BUDGETS.md) for what the provider receives and how to interrupt a task.
+
 ## Project files
 
 Click a supported assistant Markdown file link to inspect the file or save a

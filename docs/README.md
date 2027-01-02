@@ -7,6 +7,7 @@
 - [AI client destinations, backups and recovery](AI-CLIENTS.md)
 - [Apply changes to running clients](CLIENT-RESTARTS.md)
 - [Edit workspace connections](WORKSPACE-CONNECTIONS.md)
+- [Agent controls, task budgets and provider compatibility](AGENT-BUDGETS.md)
 - [Agents, endpoint setup and local data](AGENTS-AND-DATA.md)
 - [Desktop updates and signature checks](APP-UPDATES.md)
 

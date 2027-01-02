@@ -402,6 +402,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
   }
   function forgetDraft(sid: string) {
     for (const [id, file] of stagedFiles) if (file.owner === sid) forgetUpload(id);
+    for(const key of drafts()?.keys()??[])if(key.startsWith("localPaths:"+sid+":"))drafts()?.update(key,null);
     for (const key of ["textDraft_", "filesDraft_", "localPaths:"]) drafts()?.update(key + sid, null);
   }
   function fileInfo(file: StagedFile) {
@@ -676,6 +677,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           endpoint: turnEndpoint,
           model: turnModel,
           ...(changes.length > 0 && { xim3kChanges: changes }),
+          ...(m.delivery && {xim3kDelivery:m.delivery}),
           ...(m.localPaths?.length && {xim3kLocal:m.localReferences ?? m.localPaths.map(path=>({path,name:path.split("\\").at(-1),kind:"path"}))}),
           text: m.text,
           content: [{ type: "text", text: m.text }],
@@ -1336,6 +1338,10 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       }
       session = findSession(store.getSnapshot().state, createdId);
       if (!session) return apiError("Created session was not found in store.", 500);
+      if(actions?.draftBudget && actions.referenceAccount===provider.id){
+        try{await store.budget(provider.id,createdId,actions.draftBudget)}
+        catch{return apiError("Could not save your task budget. Nothing sent.",400)}
+      }
     } else if (!store.getSnapshot().transcripts[session.id]) {
       await store.open(session.id);
     }
@@ -1506,6 +1512,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       ...(attachments.length > 0 && { attachments }),
     });
     if (accepted) {
+      if (!existedBefore) actions?.promoted?.(session.id);
       if (localPaths.length) actions?.pathsAccepted?.(localPaths);
       for (const id of consumedIds) {
         const file = stagedFiles.get(id);

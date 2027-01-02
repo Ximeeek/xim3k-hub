@@ -9,11 +9,11 @@ const models = ["HubControls.tsx", "hub-controls.css", "checkbox.css", "agentMet
 const tabs = [
   ["Privacy", "Shield", "web previews privacy local name profile"],
   ["Providers", "KeyRound", "accounts login install sub-agent"],
-  ["Usage", "ChartNoAxesColumn", "limits tokens cost quota"],
+  ["Usage", "ChartNoAxesColumn", "limits tokens cost quota budgets task manager"],
 ];
 const key = (tab) => "com_xim3k_" + tab.toLowerCase();
 const labels = Object.fromEntries([
-  ...tabs.map(([tab]) => [key(tab), tab]),
+  ...tabs.map(([tab]) => [key(tab), tab==='Usage'?'Usage & Budgets':tab]),
   ["com_xim3k_agent", "Agent"],
   ["com_xim3k_project_settings", "Project settings"],
   ["com_xim3k_checkpoints", "Checkpoints"],
@@ -75,6 +75,11 @@ export async function applyOverlay(source) {
   ], client);
   // Keep the real encrypted draft field mounted even before a provider exists.
   await patch("hooks/Input/useAttachItems.tsx", [
+    ["      const items: AttachEntry[] = [];", `      const items: AttachEntry[] = [];
+      if (prefix === 'local') return [
+        {id:'local:reference',label:'Attach from PC',primary:true,icon:<FileImageIcon className="icon-md"/>,onSelect:()=>window.dispatchEvent(new Event('hub-pick-files'))},
+        {id:'local:folder',label:'Reference folder',icon:<FileImageIcon className="icon-md"/>,onSelect:()=>window.dispatchEvent(new Event('hub-pick-folder'))},
+      ];`],
     ["      inputRef.current.click();", "      window.dispatchEvent(new Event('hub-pick-files'));"],
     ["localize('com_files_upload_local_machine')", "'Attach from PC · local path'"],
   ], client);
@@ -85,7 +90,11 @@ export async function applyOverlay(source) {
     if (index !== 0) return;
     const sync = () => setHasLocal(!!document.querySelector('[data-hub-reference]'));
     const consume = (e:Event) => {
-      if (methods.getValues('text') === (e as CustomEvent).detail) methods.reset();
+      if (methods.getValues('text') === (e as CustomEvent).detail && !files.size) {
+        methods.setValue('text','',{shouldDirty:true,shouldValidate:true});
+        methods.reset({text:''});
+        clearAllDrafts(getPendingDraftId(index));
+      }
     };
     sync();
     window.addEventListener('hub-references',sync);
@@ -94,7 +103,7 @@ export async function applyOverlay(source) {
       window.removeEventListener('hub-references',sync);
       window.removeEventListener('hub-consumed',consume);
     };
-  },[methods,index,conversationId]);
+  },[methods,index,conversationId,files.size]);
   const consumeComposer = useCallback`],
     ["composerReserved ? 0 : files.size;", "composerReserved ? 0 : files.size + Number(hasLocal);"],
     ["      queue={\n        <Queue", "      queue={<>{index === 0 && <div data-hub-tray='' data-upload-count={files.size} />}<Queue"],
@@ -141,6 +150,10 @@ export async function applyOverlay(source) {
   }, []);
   useEffect(() => {
     const refreshModels = (event) => {
+      if(event.source===window.parent && event.origin===location.origin && event.data?.type==='hub-transcript'){
+        void queryClient.invalidateQueries([QueryKeys.messages,event.data.id]);
+        return;
+      }
       if (event.source !== window.parent || event.origin !== location.origin || event.data?.type !== 'xim3k-models-ready') return;
       const { history } = event.data;
       if (history) {
@@ -597,7 +610,9 @@ export async function applyOverlay(source) {
   const settingsChanges = isUserSide
     ? (message as (typeof message & { xim3kChanges?: string[] }))?.xim3kChanges
     : undefined;`],
-    ["      <div\n        ref={rowRef}", `      {isUserSide && (message as any)?.xim3kLocal?.map((ref:{path:string;name:string;kind:string}) =>
+    ["      <div\n        ref={rowRef}", `      {isUserSide && (message as any)?.xim3kDelivery && <div className="hub-sent-reference">
+        {(message as any).xim3kDelivery==="accepted"?"Steer accepted":"Steer delivery unconfirmed"}</div>}
+      {isUserSide && (message as any)?.xim3kLocal?.map((ref:{path:string;name:string;kind:string}) =>
         <div key={ref.path} title={ref.path} className="hub-sent-reference"><bdi>{ref.name}</bdi> · Local {ref.kind}</div>)}
       {settingsChanges?.length ? (
         <div role="group" aria-label={'Turn settings changed. ' + settingsChanges.join('. ')}

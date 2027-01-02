@@ -19,13 +19,16 @@ pub enum Detail {
     Input {
         questions: Vec<Question>,
     },
+    Form {
+        questions: Vec<Question>,
+    },
 }
 #[derive(Serialize, Clone, Default)]
 pub struct Question {
-    pub id:String,
-    pub header:String,
+    pub id: String,
+    pub header: String,
     pub descriptions: Vec<String>,
-    pub multiple:bool,
+    pub multiple: bool,
     pub prompt: String,
     pub options: Vec<String>,
     pub free: bool,
@@ -44,7 +47,7 @@ pub struct Request {
     pub turn: String,
     pub detail: Detail,
     pub timeout_ms: Option<u64>,
-    pub reply: Box<dyn FnOnce(Decision) -> Result<(),String> + Send>,
+    pub reply: Box<dyn FnOnce(Decision) -> Result<(), String> + Send>,
 }
 pub(super) struct Pending {
     generation: u64,
@@ -54,40 +57,170 @@ pub(super) struct Pending {
 }
 
 // Display question text as inert text only. Approvals keep stricter command validation.
-fn label(value:&str)->Option<String>{
-    static CREDENTIAL:std::sync::LazyLock<regex::Regex>=std::sync::LazyLock::new(||
-        regex::Regex::new(r"(?i)(?:bearer\s+\S+|(?:password|token|secret|api[_-]?key)\s*[:=]\s*\S+|(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{10,}|://[^/ ]+@|[a-z0-9+/=_-]{48,})").unwrap());
-    if value.len()>8192 || value.chars().any(|c|(c.is_control() && !matches!(c,'\n'|'\r'|'\t')) || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')) {return None}
-    Some(CREDENTIAL.replace_all(value,"[redacted]").into_owned())
+fn label(value: &str) -> Option<String> {
+    static CREDENTIAL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:bearer\s+\S+|(?:password|token|secret|api[_-]?key)\s*[:=]\s*\S+|(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{10,}|://[^/ ]+@|[a-z0-9+/=_-]{48,})").unwrap()
+    });
+    if value.len() > 8192
+        || value.chars().any(|c| {
+            (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        })
+    {
+        return None;
+    }
+    Some(CREDENTIAL.replace_all(value, "[redacted]").into_owned())
 }
 
-pub(super) fn questions(items:&Value,claude:bool)->Option<Vec<Question>>{
-    let items=items.as_array()?;
-    if !(1..=8).contains(&items.len()){return None}
-    let mut result=Vec::new();
+pub(super) fn questions(items: &Value, claude: bool) -> Option<Vec<Question>> {
+    let items = items.as_array()?;
+    if !(1..=8).contains(&items.len()) {
+        return None;
+    }
+    let mut result = Vec::new();
     for item in items {
-        if item["isSecret"]==true {return None}
-        let raw=item["question"].as_str()?;
-        let id=if claude {raw} else {item["id"].as_str()?};
-        if raw.trim().is_empty() || id.trim().is_empty() || id.len()>if claude {8192} else {128}
-            || label(id)?!=id || result.iter().any(|q:&Question|q.id==id){return None}
-        let mut question=Question{id:id.into(),header:label(item["header"].as_str().unwrap_or(""))?,
-            prompt:label(raw)?, multiple:claude && item["multiSelect"]==true,
-            free:claude || item["isOther"]==true,..Default::default()};
-        if !item["options"].is_null(){
-            let options=item["options"].as_array()?;
-            if options.len()>16{return None}
+        if item["isSecret"] == true {
+            return None;
+        }
+        let raw = item["question"].as_str()?;
+        let id = if claude { raw } else { item["id"].as_str()? };
+        if raw.trim().is_empty()
+            || id.trim().is_empty()
+            || id.len() > if claude { 8192 } else { 128 }
+            || label(id)? != id
+            || result.iter().any(|q: &Question| q.id == id)
+        {
+            return None;
+        }
+        let mut question = Question {
+            id: id.into(),
+            header: label(item["header"].as_str().unwrap_or(""))?,
+            prompt: label(raw)?,
+            multiple: claude && item["multiSelect"] == true,
+            free: claude || item["isOther"] == true,
+            ..Default::default()
+        };
+        if !item["options"].is_null() {
+            let options = item["options"].as_array()?;
+            if options.len() > 16 {
+                return None;
+            }
             for option in options {
-                let text=option["label"].as_str()?;
-                if text.trim().is_empty() || text.len()>4096 || label(text)?!=text || question.options.iter().any(|v|v==text){return None}
+                let text = option["label"].as_str()?;
+                if text.trim().is_empty()
+                    || text.len() > 4096
+                    || label(text)? != text
+                    || question.options.iter().any(|v| v == text)
+                {
+                    return None;
+                }
                 question.options.push(text.into());
-                question.descriptions.push(label(option["description"].as_str().unwrap_or(""))?);
+                question
+                    .descriptions
+                    .push(label(option["description"].as_str().unwrap_or(""))?);
             }
         }
         question.free |= question.options.is_empty();
         result.push(question);
     }
     Some(result)
+}
+
+/// A deliberately narrow form subset. A schema we cannot validate is declined in full.
+pub(super) fn form(params: &Value) -> Option<Vec<Question>> {
+    if params["mode"] != "form" {
+        return None;
+    }
+    let schema = &params["requestedSchema"];
+    if schema["type"] != "object"
+        || schema.as_object()?.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "type" | "properties" | "required" | "$schema" | "title" | "description"
+            )
+        })
+    {
+        return None;
+    }
+    let fields = schema["properties"].as_object()?;
+    let required = schema["required"].as_array()?;
+    if fields.len() != required.len() || !(1..=8).contains(&fields.len()) {
+        return None;
+    }
+    let mut result = Vec::new();
+    for (name, field) in fields {
+        if !required.iter().any(|id| id == name)
+            || field
+                .as_object()?
+                .keys()
+                .any(|k| !matches!(k.as_str(), "type" | "title" | "description" | "enum"))
+        {
+            return None;
+        }
+        let title = field["title"].as_str().unwrap_or(name);
+        let description = field["description"].as_str().unwrap_or_default();
+        let prompt = format!("{title}\n{description}");
+        if super::adapters::codex::review_text(name).is_none()
+            || super::adapters::codex::review_text(title).is_none()
+        {
+            return None;
+        }
+        let options = match field["type"].as_str()? {
+            "boolean" if field["enum"].is_null() => vec!["Yes".into(), "No".into()],
+            "string" => {
+                let list = field["enum"].as_array()?;
+                if !(1..=16).contains(&list.len()) {
+                    return None;
+                }
+                list.iter()
+                    .map(|v| {
+                        let v = v.as_str()?;
+                        (label(v)? == v && !v.trim().is_empty()).then(|| v.to_string())
+                    })
+                    .collect::<Option<Vec<_>>>()?
+            }
+            _ => return None,
+        };
+        result.push(Question {
+            id: name.clone(),
+            header: label(params["message"].as_str()?)?,
+            prompt: label(&prompt)?,
+            options,
+            ..Default::default()
+        });
+    }
+    Some(result)
+}
+
+pub(super) fn form_result(params: &Value, decision: Decision) -> Value {
+    let Decision::Answer { answers } = decision else {
+        return json!({"action":"cancel"});
+    };
+    let Some(fields) = params["requestedSchema"]["properties"].as_object() else {
+        return json!({"action":"cancel"});
+    };
+    if answers.len() != fields.len() {
+        return json!({"action":"cancel"});
+    }
+    let mut values = serde_json::Map::new();
+    for ((name, field), answer) in fields.iter().zip(answers) {
+        let [v] = answer.as_slice() else {
+            return json!({"action":"cancel"});
+        };
+        let value = match field["type"].as_str() {
+            Some("boolean") if matches!(v.as_str(), "Yes" | "No") => json!(v == "Yes"),
+            Some("string")
+                if field["enum"]
+                    .as_array()
+                    .is_some_and(|options| options.iter().any(|option| option == v)) =>
+            {
+                json!(v)
+            }
+            _ => return json!({"action":"cancel"}),
+        };
+        values.insert(name.clone(), value);
+    }
+    json!({"action":"accept","content":values})
 }
 
 impl Pending {
@@ -100,13 +233,21 @@ impl Pending {
             | (Detail::Command { .. } | Detail::Tool { .. }, Decision::Approve | Decision::Deny) => {
                 true
             }
-            (Detail::Input { questions }, Decision::Answer { answers }) => {
+            (
+                Detail::Input { questions } | Detail::Form { questions },
+                Decision::Answer { answers },
+            ) => {
                 questions.len() == answers.len()
                     && questions.iter().zip(answers).all(|(q, a)| {
-                        !a.is_empty() && a.len() <= if q.multiple {q.options.len()+1} else {1}
-                        && a.iter().enumerate().all(|(i,v)|!v.trim().is_empty() && v.len()<=4096 &&
-                            !a[..i].contains(v) && (q.free || q.options.contains(v)))
-                        && a.iter().filter(|v|!q.options.contains(v)).count()<=1
+                        !a.is_empty()
+                            && a.len() <= if q.multiple { q.options.len() + 1 } else { 1 }
+                            && a.iter().enumerate().all(|(i, v)| {
+                                !v.trim().is_empty()
+                                    && v.len() <= 4096
+                                    && !a[..i].contains(v)
+                                    && (q.free || q.options.contains(v))
+                            })
+                            && a.iter().filter(|v| !q.options.contains(v)).count() <= 1
                     })
             }
             _ => false,
@@ -115,7 +256,7 @@ impl Pending {
 }
 
 impl Agent {
-    fn notice(&self, sid: &str, kind: &str, id: &str) {
+    pub(super) fn notice(&self, sid: &str, kind: &str, id: &str) {
         if let Some(emit) = self.0.emitter.get() {
             emit("agent-notice", json!({"sessionId":sid,"kind":kind,"id":id}));
         }
@@ -136,15 +277,20 @@ impl Agent {
     }
     pub(super) fn request(&self, sid: &str, generation: u64, req: Request) {
         let ticket = uuid::Uuid::new_v4().to_string();
-        let kind = if matches!(&req.detail, Detail::Input { .. }) {
+        let kind = if matches!(&req.detail, Detail::Input { .. } | Detail::Form { .. }) {
             "input"
         } else {
             "approval"
         };
-        let ttl=req.timeout_ms.map(Duration::from_millis).unwrap_or(TTL).min(TTL);
+        let ttl = req
+            .timeout_ms
+            .map(Duration::from_millis)
+            .unwrap_or(TTL)
+            .min(TTL);
         let mut incoming = Some(req);
         let inserted = self.with(|s| {
-            if s.adapter_ids.get(sid) != Some(&generation)
+            if s.data.budgets.stopping(sid)
+                || s.adapter_ids.get(sid) != Some(&generation)
                 || s.stopping.contains(sid)
                 || !s.session(sid).is_ok_and(|x| x.status == Status::Running)
             {
@@ -172,7 +318,7 @@ impl Agent {
             true
         });
         if let Some(req) = incoming {
-            let _=(req.reply)(Decision::Cancel);
+            let _ = (req.reply)(Decision::Cancel);
         }
         if !inserted {
             return;
@@ -210,7 +356,7 @@ impl Agent {
         self.changed(sid);
         if cancel {
             for p in removed {
-                let _=(p.request.reply)(Decision::Cancel);
+                let _ = (p.request.reply)(Decision::Cancel);
             }
         }
     }
@@ -227,7 +373,8 @@ impl Agent {
     pub(super) fn decide(&self, sid: &str, ticket: &str, decision: Decision) -> Result<(), String> {
         let p = self
             .with(|s| {
-                if s.stopping.contains(sid)
+                if s.data.budgets.stopping(sid)
+                    || s.stopping.contains(sid)
                     || !s.session(sid).is_ok_and(|x| x.status == Status::Running)
                 {
                     return None;
@@ -240,9 +387,9 @@ impl Agent {
                 Some(list.remove(idx))
             })
             .ok_or("Request expired or unavailable")?;
-        let result=(p.request.reply)(decision);
+        let result = (p.request.reply)(decision);
         self.changed(sid);
-        result.map_err(|_|"Provider reply could not be confirmed.".into())
+        result.map_err(|_| "Provider reply could not be confirmed.".into())
     }
 }
 
@@ -467,17 +614,42 @@ fn permissions_fail_closed() {
 }
 
 #[test]
-fn question_shapes_and_privacy(){
-    let items=json!([
+fn question_shapes_and_privacy() {
+    let items = json!([
         {"id":"a","header":"Quota","question":"Which token budget?\nApplies to this task.","options":[{"label":"Off"},{"label":"5k","description":"Small"},{"label":"10k"}]},
         {"id":"b","question":"Format","options":[{"label":"PNG"},{"label":"JSON"}],"multiSelect":true}
     ]);
-    let parsed=questions(&items,false).unwrap();
-    assert_eq!(parsed[0].descriptions[1],"Small");
-    assert_eq!(parsed[1].options.len(),2);
+    let parsed = questions(&items, false).unwrap();
+    assert_eq!(parsed[0].descriptions[1], "Small");
+    assert_eq!(parsed[1].options.len(), 2);
     assert!(!parsed[1].multiple);
-    assert!(questions(&items,true).unwrap()[1].multiple);
-    assert!(questions(&json!([{"id":"a","question":"Secret","isSecret":true}]),false).is_none());
-    assert!(questions(&json!([items[0],items[0]]),false).is_none());
-    assert_eq!(label("token=private").unwrap(),"[redacted]");
+    assert!(questions(&items, true).unwrap()[1].multiple);
+    assert!(questions(
+        &json!([{"id":"a","question":"Secret","isSecret":true}]),
+        false
+    )
+    .is_none());
+    assert!(questions(&json!([items[0], items[0]]), false).is_none());
+    assert_eq!(label("token=private").unwrap(), "[redacted]");
+}
+
+#[test]
+fn required_form_preserves_boolean_and_declines_unknown_constraints() {
+    let mut params = json!({"mode":"form","message":"Choose the test mode","requestedSchema":{
+        "type":"object","properties":{"lint":{"type":"boolean"},"report":{"type":"string","enum":["short","long"]}},
+        "required":["lint","report"]}});
+    assert_eq!(form(&params).unwrap().len(), 2);
+    let submit = |v: &str| Decision::Answer {
+        answers: vec![vec![v.into()], vec!["short".into()]],
+    };
+    assert_eq!(
+        form_result(&params, submit("No")),
+        json!({"action":"accept","content":{"lint":false,"report":"short"}})
+    );
+    assert_eq!(form_result(&params, submit("invalid"))["action"], "cancel");
+    assert_eq!(form_result(&params, Decision::Cancel)["action"], "cancel");
+    params["requestedSchema"]["properties"]["report"]["pattern"] = json!("long");
+    assert!(form(&params).is_none());
+    params["mode"] = json!("url");
+    assert!(form(&params).is_none());
 }

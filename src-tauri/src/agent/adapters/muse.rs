@@ -572,6 +572,7 @@ fn usage(_probe: &Probe) -> Result<Limits, String> {
         plan: None,
         windows: Vec::new(),
         unavailable: Some("Muse Code usage limits are reported during active sessions.".into()),
+        ..Default::default()
     })
 }
 
@@ -1076,6 +1077,7 @@ fn parse_token_usage(u: Option<&Value>) -> Option<TokenUsage> {
         return None;
     }
     Some(TokenUsage {
+        reasoning_tokens: None,
         input_tokens,
         output_tokens,
         cache_read_tokens,
@@ -1119,6 +1121,7 @@ fn parse_usage_changed(params: &Value) -> Option<Limits> {
         plan: tier,
         windows,
         unavailable: None,
+        ..Default::default()
     })
 }
 

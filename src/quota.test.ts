@@ -16,7 +16,7 @@ test("only current applicable raw measurements block a connection", () => {
   usage.error = "offline";
   expect(check().reason).toBe("");
   usage.windows[0].resetsAt = new Date(now + 8 * 86400000).toISOString();
-  expect(check("a","two",now+90000).reason).toContain("Last known");
+  expect(check("a","two",now+90000).reason).toBe("");
   expect(check("a","two",now+7*86400000).reason).toBe("");
   delete usage.error;
   usage.windows[0].resetsAt = usage.checkedAt;
@@ -26,4 +26,24 @@ test("only current applicable raw measurements block a connection", () => {
     usage.windows[0].usedPercent = raw;
     expect(check().reason).toBe("");
   }
+});
+
+test("weekly exhaustion, explicit included usage and failed reads are distinct",()=>{
+  const now=Date.now();
+  const usage={providerId:"codex",checkedAt:new Date(now).toISOString(),windows:[
+    {label:"5h",scope:{type:"account"},durationMinutes:300,usedPercent:6},
+    {label:"Weekly",scope:{type:"account"},durationMinutes:10080,usedPercent:100}
+  ]} as ProviderUsage;
+  const check=()=>quotaState("codex",usage,null,now);
+  expect(check().reason).toContain("Weekly");
+  expect(check().five?.usedPercent).toBe(6);
+  usage.ordinary=true;
+  expect(check().status).toBe("available");
+  usage.windows[1].usedPercent=40;
+  usage.ordinary=false;
+  expect(check().status).toBe("exhausted");
+  usage.error="Disconnected";
+  expect(check().status).toBe("stale");
+  expect(check().reason).toBe("");
+  expect(quotaState("api",usage,null,now).status).toBe("unknown");
 });

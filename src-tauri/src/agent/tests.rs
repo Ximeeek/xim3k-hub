@@ -1469,7 +1469,7 @@ fn command_review_is_bound_to_session_generation_and_single_use_ticket() {
                     cwd: "fixture".into(),
                     reason: String::new(),
                 },
-                timeout_ms:None,
+                timeout_ms: None,
                 reply: Box::new(move |d| {
                     if matches!(d, Decision::Approve) {
                         fs::OpenOptions::new()
@@ -1536,8 +1536,8 @@ fn input_requests_and_completion_emit_only_generic_single_use_notices() {
                 ..Default::default()
             }],
         },
-        timeout_ms:None,
-        reply: Box::new(move |decision| reply.send(decision).map_err(|_|"Closed".into())),
+        timeout_ms: None,
+        reply: Box::new(move |decision| reply.send(decision).map_err(|_| "Closed".into())),
     }));
     let ticket = agent.with(|s| s.requests[&sid][0].ticket.clone());
     assert_eq!(
@@ -1637,4 +1637,195 @@ fn explicit_read_only_is_not_relaxed_on_restart() {
         );
         assert_eq!(s.effective_policy(&chat.id, "other"), requests::Policy::Ask);
     });
+}
+
+#[test]
+fn task_budget_is_scoped_and_an_error_is_not_a_confirmed_stop() {
+    let (dir, agent) = agent();
+    let sid = session_in(&dir, &agent);
+    let account = default_provider(&agent);
+    let project = agent.get_session(&sid).unwrap().session.project_id;
+    let other = agent.create_session(&project, &account, None).unwrap().id;
+    let rx = fake(&agent);
+    agent.with(|s| {
+        s.data.budgets = serde_json::from_value(json!({"chats":{
+            (format!("{account}/{sid}")):{"tokens":100}
+        }}))
+        .unwrap();
+    });
+    agent.send(&sid, "budgeted", SendOpts::default()).unwrap();
+    let a = opened(&rx);
+    sent(&rx);
+    agent
+        .send(&other, "independent", SendOpts::default())
+        .unwrap();
+    let b = opened(&rx);
+    sent(&rx);
+    let report = |launch: &Launch, n| {
+        (launch.emit)(Event::Tokens {
+            usage: adapter::TokenUsage {
+                input_tokens: n,
+                ..Default::default()
+            },
+        })
+    };
+    report(&b, 200);
+    report(&a, 80);
+    let snapshot = || {
+        agent.with(|s| {
+            serde_json::to_value(&s.data.budgets).unwrap()["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["session"] == sid)
+                .unwrap()
+                .clone()
+        })
+    };
+    assert_eq!(snapshot()["warning"], true);
+    report(&a, 100);
+    report(&a, 100);
+    assert!(matches!(next(&rx), Call::Interrupt));
+    for _ in 0..100 {
+        if snapshot()["ended"].is_number() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(snapshot()["status"], "Stop unconfirmed");
+    assert_eq!(
+        agent.get_session(&other).unwrap().session.status,
+        Status::Running
+    );
+    done(&b);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn deferred_queue_is_bound_reorderable_and_waits_for_terminal() {
+    let (dir, agent) = agent();
+    let sid = session_in(&dir, &agent);
+    let rx = fake(&agent);
+    agent.send(&sid, "first", SendOpts::default()).unwrap();
+    let launch = opened(&rx);
+    sent(&rx);
+    let (task, generation, account) = agent.with(|s| {
+        (
+            s.notice_turns[&sid].clone(),
+            s.adapter_ids[&sid],
+            s.session(&sid).unwrap().provider_instance_id.clone(),
+        )
+    });
+    let control = |action: &str, id: &str, text: &str| {
+        let (tx, ack) = mpsc::channel();
+        let cmd=serde_json::from_value(json!({"action":action,"id":id,"text":text,"task":task,"generation":generation,"account":account})).unwrap();
+        agent
+            .dispatch_work(&sid, Work::Control(Box::new(cmd), tx))
+            .unwrap();
+        ack.recv_timeout(Duration::from_secs(3)).unwrap()
+    };
+    let a = Uuid::new_v4().to_string();
+    let b = Uuid::new_v4().to_string();
+    let c = Uuid::new_v4().to_string();
+    control("queue", &a, "second").unwrap();
+    assert!(control("queue", &a, "duplicate").is_err());
+    control("queue", &b, "promote").unwrap();
+    control("queue", &c, "cancel me").unwrap();
+    control("first", &b, "").unwrap();
+    control("cancel", &c, "").unwrap();
+    assert!(rx.try_recv().is_err());
+    done(&launch);
+    assert_eq!(sent(&rx)["prompt"], "promote");
+    assert!(control("queue", &c, "stale").is_err());
+    done(&launch);
+    assert_eq!(sent(&rx)["prompt"], "second");
+    done(&launch);
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn failure_detector_deduplicates_and_resets_on_write() {
+    let (dir, agent) = agent();
+    let sid = session_in(&dir, &agent);
+    let rx = fake(&agent);
+    agent.send(&sid, "review", SendOpts::default()).unwrap();
+    let launch = opened(&rx);
+    sent(&rx);
+    let tool = |id: i32, name: &str, state: &str| {
+        agent.task_event(&sid,None,&json!({"kind":"tool","toolUseId":id.to_string(),"state":state,"name":name,"input":{"test":"check"}}));
+    };
+    let warning = || {
+        agent.with(|s| {
+            serde_json::to_value(&s.data.budgets).unwrap()["tasks"][0]["loopWarning"].clone()
+        })
+    };
+    for i in 0..10 {
+        tool(i, "test", "done")
+    }
+    for i in 10..15 {
+        tool(i, "test", "error");
+        tool(i, "test", "error");
+    }
+    assert_eq!(warning(), false);
+    tool(15, "Edit", "done");
+    for i in 16..21 {
+        tool(i, "test", "error")
+    }
+    assert_eq!(warning(), false);
+    tool(21, "test", "error");
+    assert_eq!(warning(), true);
+    assert!(rx.try_recv().is_err());
+    done(&launch);
+}
+
+#[test]
+fn local_reference_identity_and_revalidation() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notes # 1.txt");
+    fs::write(&file, b"unchanged").unwrap();
+    let paths = vec![
+        file.to_string_lossy().to_string(),
+        dir.path().to_string_lossy().to_string(),
+    ];
+    let refs = local_references(&paths).unwrap();
+    assert_eq!(refs[0].kind, "file");
+    assert_eq!(refs[1].kind, "folder");
+    assert_eq!(refs[0].id, local_references(&paths).unwrap()[0].id);
+    assert_eq!(fs::read(&file).unwrap(), b"unchanged");
+    fs::remove_file(file).unwrap();
+    assert!(local_references(&paths).is_err());
+}
+
+#[test]
+fn task_recovery_preserves_observations_without_replaying() {
+    let (dir, agent) = agent();
+    let sid = session_in(&dir, &agent);
+    let account = default_provider(&agent);
+    let rx = fake(&agent);
+    agent
+        .send(&sid, "keep context", SendOpts::default())
+        .unwrap();
+    let _launch = opened(&rx);
+    sent(&rx);
+    let start = std::time::Instant::now();
+    for i in 1..=1000 {
+        agent.task_event(
+            &sid,
+            None,
+            &json!({"kind":"tokens","usage":{"inputTokens":i,"outputTokens":25}}),
+        );
+    }
+    println!("1000 ledger updates in {:?}", start.elapsed());
+    agent.with(|s| {
+        let mut ledger: budgets::Ledger =
+            serde_json::from_value(serde_json::to_value(&s.data.budgets).unwrap()).unwrap();
+        assert!(ledger.recover());
+        assert!(!ledger.recover());
+        let task = &serde_json::to_value(&ledger).unwrap()["tasks"][0];
+        assert_eq!(task["usage"]["inputTokens"], 1000);
+        assert_eq!(task["usage"]["outputTokens"], 25);
+        assert_eq!(task["account"], account);
+        assert_eq!(task["status"], "Disconnected · stop unconfirmed");
+    });
+    assert!(rx.try_recv().is_err());
 }

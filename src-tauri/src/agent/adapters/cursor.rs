@@ -265,6 +265,7 @@ pub(crate) fn cursor_usage_response_to_limits(body: &Value) -> Limits {
             plan: None,
             windows,
             unavailable: None,
+            ..Default::default()
         }
     }
 }

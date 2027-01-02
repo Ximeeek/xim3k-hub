@@ -11,7 +11,7 @@ function isVisibleChat(sessionId: string) {
   );
   return (
     !!frame?.getClientRects().length &&
-    chatSessionId(frame.contentWindow?.location) === sessionId
+    (chatSessionId(frame.contentWindow?.location)||frame.dataset.hubSession||"") === sessionId
   );
 }
 
@@ -21,7 +21,7 @@ type Card = {
   detail:
     | { kind: "command"; command: string; cwd: string; reason: string }
     | { kind: "tool"; name: string; input: string }
-    | { kind: "input"; questions: Question[] };
+    | { kind: "input"|"form"; questions: Question[] };
 };
 
 function RequestCard({
@@ -37,7 +37,7 @@ function RequestCard({
   const sending=useRef(false);
   const [selected,select]=useState<Record<number,string[]>>({});
   const [text,edit]=useState<Record<number,string>>({});
-  const answers=detail.kind==="input"?detail.questions.map((_,i)=>[...(selected[i]??[]),...(text[i]?.trim()?[text[i].trim()]:[])]):[];
+  const answers=detail.kind==="input" || detail.kind==="form"?detail.questions.map((_,i)=>[...(selected[i]??[]),...(text[i]?.trim()?[text[i].trim()]:[])]):[];
   const decide = async (kind: "approve" | "deny" | "cancel" | "answer") => {
     if (sending.current || !isVisibleChat(sessionId)) return;
     sending.current=true;
@@ -48,7 +48,7 @@ function RequestCard({
         ticket,
         decision: kind === "answer" ? { kind, answers } : { kind },
       });
-      report(kind==="answer"?"Answers sent to provider · awaiting continuation":kind==="cancel"?"Cancellation sent":"Decision sent");
+      report(kind==="answer"?"Answers sent":kind==="cancel"?"Cancellation sent":"Decision sent");
     } catch {
       report("Reply unconfirmed or expired. Check the conversation before continuing.");
       sending.current=false;
@@ -115,7 +115,7 @@ function RequestCard({
                   edit({...text,[i]:e.target.value});
                 }} onKeyDown={e=>{e.stopPropagation();if(e.key==="Enter")e.preventDefault();}}/>}
             </fieldset>)}
-          <button type="button"
+          <button className="hub-submit" type="button"
             disabled={
               busy || answers.some(a=>!a.length)
             }
@@ -139,6 +139,11 @@ function RequestCard({
 
 export function AgentRequests({ sessionId, target }: { sessionId: string; target?: {ticket?:string} }) {
   const [notice,report]=useState("");
+  useEffect(()=>{
+    if(!notice || notice.includes("unconfirmed"))return;
+    const timeout=setTimeout(()=>report(""),4000);
+    return ()=>clearTimeout(timeout);
+  },[notice]);
   const [cards, setCards] = useState<Card[]>([]);
   useEffect(() => {
     if (!sessionId) return;

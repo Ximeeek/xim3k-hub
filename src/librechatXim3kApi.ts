@@ -11,7 +11,9 @@ import { errorText } from "./model";
 
 export type Xim3kActions = {
   localPaths?: string[];
+  promoted?:(id:string)=>void;
   referenceAccount?: string;
+  draftBudget?:import("./agentBudget").Budget;
   localReferences?: import("./agentModel").LocalReference[];
   pathsAccepted?: (paths: string[]) => void;
   consumeDraftAccess?: (providerId: string) => string | undefined;

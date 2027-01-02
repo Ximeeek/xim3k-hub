@@ -251,6 +251,12 @@ export class AgentStore {
     await Promise.all([this.open(sessionId), this.load()]);
   };
   compact = (sessionId: string) => this.transport.call<void>("agent_compact", {sessionId});
+  control = async (sessionId:string,cmd:Record<string,unknown>)=>{
+    await this.transport.call("agent_control",{sessionId,cmd});
+    if(cmd.action==="steer")await this.open(sessionId);
+  };
+  budget = async (account:string,sessionId:string|null,budget:import("./agentBudget").Budget,task?:string,stop=false)=>
+    this.transport.call<void>("agent_budget",{account,sessionId,budget,task,stop});
   interrupt = async (sessionId: string) => {
     try { await this.transport.call("agent_interrupt", { sessionId }); }
     catch (failure) { this.fail(failure); }

@@ -104,6 +104,10 @@ impl UsageTotals {
 /// What the host reports about plan limits (session event and `usage` reply share it).
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Limits {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinary: Option<bool>,
     #[serde(default)]
     pub plan: Option<String>,
     #[serde(default)]
@@ -115,6 +119,8 @@ pub struct Limits {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderUsage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ordinary: Option<bool>,
     provider_id: String,
     checked_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -405,6 +411,18 @@ impl Usage {
         self.save_limits();
     }
 
+    pub(crate) fn subject(&self, id: &str) -> Option<&str> {
+        self.cached.get(id)?.limits.subject.as_deref()
+    }
+    pub(crate) fn rolling(&mut self, id: &str, mut limits: Limits, now: u64) {
+        if let Some(old) = self.cached.get(id) {
+            limits.subject.clone_from(&old.limits.subject);
+            if now.saturating_sub(old.checked_ms) < STALE_MS && limits.plan.is_none() {
+                limits.plan.clone_from(&old.limits.plan)
+            }
+        }
+        self.set_limits(id, limits, now)
+    }
     pub fn set_limits(&mut self, id: &str, limits: Limits, now: u64) {
         let cached = Cached {
             limits,
@@ -427,6 +445,45 @@ impl Usage {
         cached.tried_ms = now;
         cached.error = Some(error);
     }
+    pub(crate) fn account_windows(&self, id: &str, now: u64) -> Vec<(UsageWindow, u64)> {
+        let Some(c) = self.cached.get(id) else {
+            return vec![];
+        };
+        if c.error.is_some()
+            || c.limits.unavailable.is_some()
+            || now
+                .checked_sub(c.checked_ms)
+                .is_none_or(|age| age >= STALE_MS)
+        {
+            return vec![];
+        }
+        // Only a unique account window can supply a baseline or a live update.
+        let mut windows: Vec<_> = c
+            .limits
+            .windows
+            .iter()
+            .filter(|w| {
+                matches!(w.scope, LimitScope::Account)
+                    && matches!(w.duration_minutes, Some(300 | 10080))
+                    && (0.0..=100.0).contains(&w.used_percent)
+                    && w.resets_at.as_ref().is_some_and(|at| {
+                        chrono::DateTime::parse_from_rfc3339(at)
+                            .is_ok_and(|at| at.timestamp_millis() > now as i64)
+                    })
+            })
+            .map(|w| (w.clone(), c.checked_ms))
+            .collect();
+        for minutes in [300, 10080] {
+            let matches = |(w, _): &(UsageWindow, u64)| w.duration_minutes == Some(minutes);
+            if windows.iter().filter(|w| matches(w)).nth(1).is_some() {
+                windows.retain(|w| !matches(w));
+            }
+        }
+        windows
+    }
+    pub(crate) fn estimate(&self, model: &str, usage: TokenUsage) -> Option<f64> {
+        self.prices.cost(model, usage)
+    }
     pub fn exhausted(&self, id: &str, model: Option<&str>, now: u64) -> Option<String> {
         let cached = self.cached.get(id)?;
         let age = now.checked_sub(cached.checked_ms)?;
@@ -434,11 +491,17 @@ impl Usage {
         if cached.limits.unavailable.is_some() || age >= 7 * 86_400_000 {
             return None;
         }
+        if fresh && cached.limits.ordinary == Some(false) {
+            return Some("Included usage is unavailable on this account.".into());
+        }
+        if cached.limits.ordinary == Some(true) {
+            return None;
+        }
         let labels: Vec<_> = cached
             .limits
             .windows
             .iter()
-            .filter(|window| (fresh || window.resets_at.is_some()) && window.blocks(model, now))
+            .filter(|window| fresh && window.blocks(model, now))
             .map(|w| {
                 format!(
                     "{} · {}",
@@ -478,6 +541,7 @@ impl Usage {
         let cached = self.cached.get(id);
         let limits = cached.map(|c| c.limits.clone()).unwrap_or_default();
         ProviderUsage {
+            ordinary: limits.ordinary,
             provider_id: id.into(),
             checked_at: iso(cached.map_or(now, |c| c.checked_ms)),
             plan: limits.plan,
@@ -642,6 +706,33 @@ mod tests {
     }
 
     #[test]
+    fn budget_windows_require_a_single_fresh_reading_per_duration() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut usage = Usage::load(dir.path());
+        let window = |id: &str, duration: u64| {
+            json!({
+                "scope":{"type":"account"}, "id":id, "kind":"weekly",
+                "durationMinutes": duration, "label":id, "usedPercent":25,
+                "resetsAt":iso(50_000)
+            })
+        };
+        usage.set_limits(
+            "a",
+            limits(json!({"windows":[
+                window("five",300), window("one",10080), window("two",10080)
+            ]})),
+            1000,
+        );
+        let windows = usage.account_windows("a", 1001);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].0.id, "five");
+        assert!(usage.account_windows("a", 999).is_empty());
+        assert!(usage.account_windows("a", 50_000).is_empty());
+        usage.set_failed("a", "offline".into(), 1100);
+        assert!(usage.account_windows("a", 1101).is_empty());
+    }
+
+    #[test]
     fn only_valid_scoped_measurements_deny_admission() {
         let mut usage = Usage::load(tempfile::tempdir().unwrap().path());
         let observation = |used: f64| {
@@ -658,7 +749,7 @@ mod tests {
         assert!(usage.exhausted("b", Some("one"), 1300).is_none());
         assert!(usage.exhausted("a", Some("one"), 4000).is_none());
         usage.set_failed("a", "offline".into(), 1400);
-        assert!(usage.exhausted("a", Some("one"), 1500).is_some());
+        assert!(usage.exhausted("a", Some("one"), 1500).is_none());
     }
 
     #[test]
@@ -675,7 +766,7 @@ mod tests {
         );
         let mut usage = Usage::load(dir.path());
         usage.set_failed("a", "offline".into(), 90000);
-        assert!(usage.exhausted("a", None, 100000).is_some());
+        assert!(usage.exhausted("a", None, 100000).is_none());
         assert!(usage.exhausted("a", None, 500000).is_none());
         let old = usage.generation("a");
         usage.invalidate_limits("a");

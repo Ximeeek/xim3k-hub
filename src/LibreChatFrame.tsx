@@ -1,4 +1,6 @@
 import { confirmHub } from "./HubControls";
+import { BudgetButton, LiveActions, TaskManager, useRadar } from "./AgentRadar";
+import { off, type Budget } from "./agentBudget";
 import { HubCommands } from "./HubCommands";
 import { AccessSelector, AgentRequests } from "./AgentRequests";
 import { useAppUpdates } from "./AppUpdates";
@@ -7,7 +9,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { findSession, titleFromPrompt, usableProvider, type SkillSuggestProgress } from "./agentModel";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { File, Folder, FolderPlus, LoaderCircle, Shield, X } from "lucide-react";
+import { File, Folder, LoaderCircle, Shield, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentStore } from "./agentStore";
 import { createPortal } from "react-dom";
@@ -25,7 +27,7 @@ declare global {
 }
 
 import type { LocalReference } from "./agentModel";
-import composerCss from "./agent-composer.css?inline";
+import composerCss from "./agent-composer.css?url&no-inline";
 
 function references(key:string):LocalReference[] {
   try {
@@ -148,8 +150,8 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
   useEffect(() => {
     if (!ready) return;
     frame.current?.contentWindow?.postMessage({type: "xim3k-usage", visible,
-      usage: Object.values(usage).map(({providerId, windows, checkedAt, error, unavailable}) =>
-        ({providerId, windows, checkedAt, error, unavailable}))}, location.origin);
+      usage: Object.values(usage).map(({providerId, windows, checkedAt, error, unavailable,ordinary}) =>
+        ({providerId, windows, checkedAt, error, unavailable,ordinary}))}, location.origin);
   }, [ready, usage, visible]);
   const connect = useSyncExternalStore(store.subscribe, () => {
     const { state, models, providerStatus, loading } = store.getSnapshot();
@@ -167,8 +169,17 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
   useEffect(() => {
     const view = frame.current?.contentWindow;
     if (!ready || !view || !visible) return;
-    const sync = () => {
+    const sync = (event?:Event) => {
       const id = chatSessionId(view.location);
+      // The pinned composer replaces /c/new in place while the first stream is live.
+      // Only a new history entry or an actual route change retires the binding.
+      const promoted=frame.current?.dataset.hubSession;
+      if(promoted && !id && view.location.pathname==="/librechat/c/new" &&
+        (!event || (event as Event & {navigationType?:string}).navigationType==="replace")){
+        setActiveId(promoted);
+        return;
+      }
+      if(frame.current)delete frame.current.dataset.hubSession;
       if (id) bridge?.leaveDraft?.();
       setActiveId(id);
       const project = new URLSearchParams(view.location.search).get("projectId") ?? "";
@@ -218,19 +229,37 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
   const account = slot && buildProviderEndpointMap(activeState.providers).endpointToProvider.get(slot.endpoint);
   const referenceKey="localPaths:"+(activeId || "new:"+routeKey)+":"+account?.id;
   const paths=references(referenceKey);
+  const {data,refresh}=useRadar(visible && ready);
+  const [draft,setDraft]=useState<{key:string;value:Budget}>();
+  const draftRef=useRef(draft);
+  draftRef.current=draft;
+  const last=data?.tasks.find(t=>t.session===activeId && t.account===account?.id);
+  const task=last && !last.ended?last:undefined;
+  const budget=task?.budget ?? (!activeId && draft?.key===referenceKey?draft.value:undefined) ??
+    data?.chats[account?.id+"/"+activeId] ?? data?.defaults[account?.id??""] ?? off;
+  const completed=useRef("");
+  useEffect(()=>{
+    if(!last?.ended || completed.current===last.id)return;
+    completed.current=last.id;
+    const timer=setTimeout(async()=>{
+      await store.open(last.session);
+      frame.current?.contentWindow?.postMessage({type:"hub-transcript",id:last.session},location.origin);
+    },350);
+    return ()=>{clearTimeout(timer);completed.current=""};
+  },[last?.id,last?.ended,store]);
   const current=useRef({key:referenceKey,account,activeId,visible});
   current.current={key:referenceKey,account,activeId,visible};
   const attach=useCallback(async (folder:boolean, dropped?:string[])=>{
     const {key,account,activeId,visible}=current.current;
     const doc=frame.current?.contentDocument;
-    if(!visible || !doc || activeId!==chatSessionId(doc.location))return;
+    if(!visible || !doc || activeId!==(chatSessionId(doc.location)||frame.current?.dataset.hubSession||""))return;
     if(!account || account.kind==="api"){
       void confirmHub("Choose a local CLI account before attaching PC paths.","OK",doc,true);
       return;
     }
     try{
       const picked=await invoke<LocalReference[]>("agent_references",{paths:dropped,folder});
-      if(key!==current.current.key || !current.current.visible || activeId!==chatSessionId(doc.location))return;
+      if(key!==current.current.key || !current.current.visible || activeId!==(chatSessionId(doc.location)||frame.current?.dataset.hubSession||""))return;
       const next=new Map(references(key).map(item=>[item.path,item]));
       for(const item of picked)if(!next.has(item.path))next.set(item.path,item);
       if(next.size>32)throw "Select up to 32 files and folders.";
@@ -240,8 +269,10 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
   useEffect(()=>{
     const view=tray?.ownerDocument.defaultView;
     const pick=()=>void attach(false);
+    const folder=()=>void attach(true);
+    view?.addEventListener("hub-pick-folder",folder);
     view?.addEventListener("hub-pick-files",pick);
-    return ()=>view?.removeEventListener("hub-pick-files",pick);
+    return ()=>{view?.removeEventListener("hub-pick-files",pick);view?.removeEventListener("hub-pick-folder",folder)};
   },[tray,attach]);
   useEffect(()=>{tray?.ownerDocument.defaultView?.dispatchEvent(new Event("hub-references"));},[tray,paths.length]);
   const switching = chat && chat.providerInstanceId !== account?.id;
@@ -336,12 +367,20 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       }
       const location = frame.current?.contentWindow?.location;
       const route = location && { pathname: location.pathname, search: location.search, origin: location.origin };
-      setActiveId(chatSessionId(route));
+      setActiveId(chatSessionId(route) || frame.current?.dataset.hubSession || "");
       const {key,account,activeId}=current.current;
       const refs=activeId===chatSessionId(route) ? references(key) : [];
       return bridge.request(incoming, {
         sessionId: chatSessionId(route),
+        promoted:sid=>{
+          const iframe=frame.current;
+          if(!iframe || current.current.key!==key || chatSessionId(iframe.contentWindow?.location))return;
+          iframe.dataset.hubSession=sid;
+          setDraft(undefined);
+          setActiveId(sid);
+        },
         referenceAccount:account?.id,
+        draftBudget:!activeId && draftRef.current?.key===key?draftRef.current.value:undefined,
         localReferences:refs,
         localPaths:refs.map(ref=>ref.path),
         pathsAccepted: () => {
@@ -419,8 +458,13 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
     <section className="librechat-frame" inert={!visible} style={visible ? undefined : { display: "none" }} aria-label="Agent workspace">
       {ready && visible && slot && <HubCommands key={activeId+":"+slot.endpoint} node={slot.node} store={store} account={account?.id}/>}
       {ready && visible && slot && account && createPortal(<>
-        <style>{composerCss}</style>
-        {account.kind!=="api" && <button className="hub-shield" title="Reference a local folder" aria-label="Reference a local folder" type="button" onClick={()=>void attach(true)}><FolderPlus size={17}/></button>}
+        <link rel="stylesheet" href={composerCss}/>
+        {data && !switching && !chat?.parentSessionId && <BudgetButton key={"budget:"+referenceKey} initial={budget} account={account} usage={usage[account.id]}
+          save={async value=>{
+            if(current.current.key!==referenceKey)throw "Conversation changed.";
+            if(!activeId)setDraft({key:referenceKey,value});
+            else await store.budget(account.id,activeId,value,task?.id);
+          }}/>}
         {account.kind==="api" || chat?.parentSessionId || switching ?
           <button type="button" className="hub-shield" disabled title={account.kind==="api"?"Text only · no PC access":switching?"Switching resets access to Ask":"Subagent · restricted"}><Shield size={17}/></button> :
           <AccessSelector key={referenceKey} account={account.label || account.kind} sessionId={activeId} providerId={account.id}
@@ -434,9 +478,32 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
             {ref.kind==="folder"?<Folder size={14}/>:<File size={14}/>}<bdi>{ref.name}</bdi><small>Local</small><X size={13}/></button>)}
           <small>Shares paths under current permissions · Without text, send “Use the attached local path references.”</small>
         </div>}
+        {task && <LiveActions key={task.id} task={task} store={store} tray={tray} refs={paths} refresh={refresh}
+          queue={data?.queue[activeId]??[]} accepted={()=>updatePaths(referenceKey,references(referenceKey).filter(item=>!paths.some(ref=>ref.id===item.id)))}/>}
+        {last?.ended && last.stopped && <div className="hub-actions">{last.status} · Review your budget before continuing.
+          {last.status==="Interrupted" && <button type="button" onClick={()=>{
+            const doc=tray.ownerDocument;
+            const input=doc.querySelector<HTMLTextAreaElement>("textarea[data-testid=text-input]");
+            if(!input)return;
+            input.focus();
+            if(!input.value){
+              const setter=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input),"value")?.set;
+              setter?.call(input,"Continue from the last confirmed step.");
+              input.dispatchEvent(new Event("input",{bubbles:true}));
+            }
+          }}>Resume draft</button>}
+        </div>}
         {activeId && <AgentRequests key={activeId} sessionId={activeId} target={target?.id === activeId ? target : undefined}/>}
       </>,tray)}
-      {radar && createPortal(<style>{composerCss}</style>,radar)}
+      {radar && createPortal(<><link rel="stylesheet" href={composerCss}/>
+        {data?<TaskManager data={data} store={store} state={activeState} usage={usage} open={id=>{
+          const view=frame.current?.contentWindow;
+          if(!view)return;
+          view.document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+          view.history.pushState(null,"","/librechat/c/"+encodeURIComponent(id));
+          view.dispatchEvent(new PopStateEvent("popstate"));
+        }}/>:<button type="button" onClick={refresh}>Reload task manager</button>}
+      </>,radar)}
       {ready && repair && <div className="agent-banner">
         <button type="button" onClick={async () => {
           const session = findSession(store.getSnapshot().state, activeId);

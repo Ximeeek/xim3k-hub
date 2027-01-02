@@ -24,6 +24,9 @@ pub enum ToolState {
 pub struct TokenUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    /// Included in output, never add again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
     pub cache_read_tokens: u64,
     pub cache_write_tokens: u64,
     pub cost_usd: Option<f64>,
@@ -33,6 +36,10 @@ impl TokenUsage {
     pub fn accumulate(&mut self, usage: Self) {
         self.input_tokens += usage.input_tokens;
         self.output_tokens += usage.output_tokens;
+        if let Some(n) = usage.reasoning_tokens {
+            self.reasoning_tokens =
+                Some(self.reasoning_tokens.unwrap_or_default().saturating_add(n))
+        }
         self.cache_read_tokens += usage.cache_read_tokens;
         self.cache_write_tokens += usage.cache_write_tokens;
         if let Some(cost) = usage.cost_usd {
@@ -94,6 +101,11 @@ pub enum Event {
     },
     /// Fresh plan limits.
     Usage(Limits),
+    /// Provider confirmed this exact turn was interrupted.
+    Interrupted {
+        duration_ms: u64,
+        usage: Option<TokenUsage>,
+    },
     /// Turn finished. Follow with `Status { status: Idle }`.
     Done {
         duration_ms: u64,
@@ -161,6 +173,10 @@ pub trait Adapter: Send {
     }
     /// Starts a turn and returns without waiting for it; progress arrives through `Launch::emit`.
     fn send(&mut self, turn: &Turn) -> Result<(), String>;
+    /// Only adapters with correlated in-turn input may implement this.
+    fn steer(&mut self, _prompt: &str) -> Result<(), String> {
+        Err("This provider cannot steer an active turn.".into())
+    }
     fn interrupt(&mut self) -> Result<(), String>;
 }
 

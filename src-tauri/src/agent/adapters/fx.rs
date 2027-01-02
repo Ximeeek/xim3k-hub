@@ -254,6 +254,7 @@ fn usage(_probe: &Probe) -> Result<Limits, String> {
         plan: None,
         windows: Vec::new(),
         unavailable: Some("fx usage limits are unavailable.".into()),
+        ..Default::default()
     })
 }
 

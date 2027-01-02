@@ -92,7 +92,7 @@ export function PolicyMenu({kind, options, disabled, change, account="this provi
     {value:"full",label:"Full access",icon:<ShieldAlert size={16} color="#e37657"/>,hint:"No routine approval prompts for this chat."},
   ].filter(item=>options.modes.includes(item.value) && (!defaults || item.value!=="full"));
   const active=choices.find(item=>item.value===options.selected);
-  if (!choices.length) return <small title="No supported local policy for this CLI">Access unavailable</small>;
+  if (!choices.length) return <button type="button" className="hub-shield" title="No supported local policy for this CLI" disabled><Shield size={17}/></button>;
   return <Choices options={choices} value={options.selected} disabled={disabled}
     label={disabled?(active?.label ?? "Permissions")+" · Stop the active run to change access":active ? active.label+" · "+active.hint:"Restricted execution unavailable. Chat blocked."}
     trigger={defaults?undefined:<Shield size={17} color={options.selected==="full"?"#ea795d":options.selected==="readOnly"?"#4ebea2":undefined}/>}

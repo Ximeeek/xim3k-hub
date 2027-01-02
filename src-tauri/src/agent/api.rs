@@ -456,6 +456,10 @@ impl Adapter for Chat {
                         TokenUsage {
                             input_tokens: input - cached,
                             output_tokens: output,
+                            reasoning_tokens: usage["completion_tokens_details"]
+                                ["reasoning_tokens"]
+                                .as_u64()
+                                .filter(|n| *n <= output),
                             cache_read_tokens: cached,
                             ..TokenUsage::default()
                         }

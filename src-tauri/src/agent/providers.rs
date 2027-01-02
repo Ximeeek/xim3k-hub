@@ -606,7 +606,15 @@ impl Agent {
                                     return;
                                 }
                                 match read {
-                                    Ok(limits) => usage.set_limits(id, limits, now_ms()),
+                                    Ok(limits) => {
+                                        if usage.subject(id).is_some()
+                                            && usage.subject(id) != limits.subject.as_deref()
+                                        {
+                                            state.data.budgets.invalidate(id);
+                                            state.dirty_data = true;
+                                        }
+                                        usage.set_limits(id, limits, now_ms())
+                                    }
                                     Err(_) => usage.set_failed(
                                         id,
                                         "Could not read quota from this provider.".into(),
@@ -618,6 +626,9 @@ impl Agent {
                     }
                 }
             });
+        }
+        for (id, ..) in &all {
+            self.observe_limits(id)
         }
         let usage = lock(&self.0.usage);
         let now = now_ms();

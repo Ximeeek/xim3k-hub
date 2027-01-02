@@ -10,6 +10,11 @@ const labels = {
   approval: "Approval needed",
   input: "Input needed",
   done: "Task completed",
+  budget:"Approaching a budget",
+  paused:"Budget stop confirmed",
+  unconfirmed:"Stop unconfirmed",
+  loop:"Repeated failures",
+  reset:"Quota window changed",
   error: "Task failed or provider stopped",
 };
 type Key = keyof typeof labels;

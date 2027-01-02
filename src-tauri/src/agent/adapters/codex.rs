@@ -82,6 +82,7 @@ impl Adapter for CodexAdapter {
             }
             state.take_running_event()
         };
+        drain_early(&self.state, &self.emit);
         if let Some(ev) = running {
             (self.emit)(ev);
         }
@@ -113,11 +114,42 @@ impl Adapter for CodexAdapter {
         Ok(())
     }
 
+    fn steer(&mut self, prompt: &str) -> Result<(), String> {
+        let (thread, turn) = {
+            let state = lock(&self.state);
+            if !state.active || state.interrupted || state.compaction.is_some() {
+                return Err("Turn no longer available.".into());
+            }
+            (
+                state.thread_id.clone(),
+                state.turn_id.clone().ok_or("Wait for Codex to start.")?,
+            )
+        };
+        let rx = self
+            .rpc
+            .request(
+                "turn/steer",
+                json!({
+                    "threadId":thread,"expectedTurnId":turn,
+                    "input":[{"type":"text","text":prompt,"text_elements":[]}]
+                }),
+            )
+            .map_err(|_| "Delivery unconfirmed. Check the thread before sending again.")?;
+        match rx.recv_timeout(Duration::from_secs(8)) {
+            Ok(Ok(reply)) if reply["turnId"] == turn => Ok(()),
+            Ok(Err(_)) => Err("Codex rejected the steer. The draft was kept.".into()),
+            _ => Err("Delivery unconfirmed. Check the thread before sending again.".into()),
+        }
+    }
+
     fn interrupt(&mut self) -> Result<(), String> {
         let (thread_id, turn_id) = {
             let mut state = lock(&self.state);
-            if !state.active {
+            if !state.active || state.interrupted {
                 return Ok(());
+            }
+            if state.turn_id.is_none() {
+                return Err("No active Codex turn ID.".into());
             }
             state.interrupted = true;
             (state.thread_id.clone(), state.turn_id.clone())
@@ -166,15 +198,36 @@ fn open(launch: Launch) -> Result<Box<dyn Adapter>, String> {
             &env,
             move |incoming, peer| match incoming {
                 Incoming::Notification { method, params } => {
-                    if method == "serverRequest/resolved" {
+                    if method == "serverRequest/resolved"
+                        && params["threadId"] == lock(&state).thread_id
+                    {
+                        lock(&state)
+                            .early
+                            .retain(|(id, ..)| *id != params["requestId"]);
                         emit(Event::Resolved(params["requestId"].clone()));
                     }
                     let events = lock(&state).handle_notification(&method, &params);
+                    if method == "turn/started" {
+                        drain_early(&state, &emit);
+                    }
                     for ev in events {
                         emit(ev);
                     }
                 }
                 Incoming::Request { id, method, params } => {
+                    if method == "item/tool/requestUserInput" {
+                        let mut st = lock(&state);
+                        if st.active
+                            && !st.interrupted
+                            && st.turn_id.is_none()
+                            && params["threadId"] == st.thread_id
+                            && params["turnId"].is_string()
+                            && st.early.len() < 8
+                        {
+                            st.early.push((id, method, params, peer.clone()));
+                            return;
+                        }
+                    }
                     if let Some(request) = interactive_request(&state, &id, &method, &params, peer)
                     {
                         emit(Event::Request(request));
@@ -276,6 +329,13 @@ fn models(probe: &Probe) -> Result<Vec<ModelInfo>, String> {
 
 fn usage(probe: &Probe) -> Result<Limits, String> {
     let rpc = account_rpc(probe)?;
+    let auth = rpc.call("account/read", json!({"refreshToken":false}), PROBE_TIMEOUT)?;
+    if auth["account"]["type"] != "chatgpt" {
+        return Ok(Limits {
+            unavailable: Some("No signed-in subscription quota.".into()),
+            ..Default::default()
+        });
+    }
     let resp = rpc.call("account/rateLimits/read", json!({}), PROBE_TIMEOUT)?;
     Ok(parse_rate_limits(&resp))
 }
@@ -492,6 +552,7 @@ fn handle_server_request(id: Value, method: &str, _params: &Value, peer: &Peer) 
                 "scope": "turn",
             }),
         ),
+        "mcpServer/elicitation/request" => peer.respond(id, json!({"action":"decline"})),
         "item/tool/requestUserInput" => peer.fail(id, -32800, "Input unavailable"),
         _ => peer.fail(id, -32601, "Method not found"),
     };
@@ -504,6 +565,7 @@ struct TokenCounts {
     cached_input: u64,
     cache_write: u64,
     output: u64,
+    reasoning: Option<u64>,
 }
 
 impl TokenCounts {
@@ -512,6 +574,7 @@ impl TokenCounts {
             input: v["inputTokens"].as_u64().unwrap_or(0),
             cached_input: v["cachedInputTokens"].as_u64().unwrap_or(0),
             cache_write: v["cacheWriteInputTokens"].as_u64().unwrap_or(0),
+            reasoning: v["reasoningOutputTokens"].as_u64(),
             output: v["outputTokens"].as_u64().unwrap_or(0),
         }
     }
@@ -526,6 +589,10 @@ impl TokenCounts {
             cached_input: self.cached_input.checked_sub(prev.cached_input)?,
             cache_write: self.cache_write.checked_sub(prev.cache_write)?,
             output: self.output.checked_sub(prev.output)?,
+            reasoning: self
+                .reasoning
+                .zip(prev.reasoning)
+                .and_then(|(a, b)| a.checked_sub(b)),
         })
     }
 
@@ -534,6 +601,9 @@ impl TokenCounts {
         self.cached_input += rhs.cached_input;
         self.cache_write += rhs.cache_write;
         self.output += rhs.output;
+        if let Some(n) = rhs.reasoning {
+            self.reasoning = Some(self.reasoning.unwrap_or_default().saturating_add(n))
+        }
     }
 
     fn into_token_usage(self) -> TokenUsage {
@@ -541,6 +611,7 @@ impl TokenCounts {
         let cache_read = self.cached_input.min(self.input);
         let cache_write = self.cache_write.min(self.input.saturating_sub(cache_read));
         TokenUsage {
+            reasoning_tokens: self.reasoning.map(|n| n.min(self.output)),
             input_tokens: self
                 .input
                 .saturating_sub(cache_read)
@@ -558,6 +629,7 @@ struct SessionState {
     cwd: String,
     default_model: Option<String>,
     active: bool,
+    early: Vec<(Value, String, Value, Peer)>,
     compaction: Option<(CompactReply, bool)>,
     running_emitted: bool,
     turn_id: Option<String>,
@@ -578,6 +650,7 @@ impl SessionState {
             cwd,
             default_model: None,
             active: false,
+            early: Vec::new(),
             compaction: None,
             running_emitted: false,
             turn_id: None,
@@ -606,6 +679,9 @@ impl SessionState {
 
     fn cancel_pending_turn(&mut self) {
         self.active = false;
+        for (id, _, _, peer) in self.early.drain(..) {
+            let _ = peer.fail(id, -32800, "Turn unavailable");
+        }
         self.running_emitted = false;
         self.turn_id = None;
         self.turn_started = None;
@@ -615,6 +691,9 @@ impl SessionState {
 
     fn finish_turn(&mut self) {
         self.active = false;
+        for (id, _, _, peer) in self.early.drain(..) {
+            let _ = peer.fail(id, -32800, "Turn ended");
+        }
         self.running_emitted = false;
         self.turn_id = None;
         self.turn_started = None;
@@ -753,10 +832,18 @@ impl SessionState {
                 let usage = &params["tokenUsage"];
                 let total = TokenCounts::from_breakdown(&usage["total"]);
                 let last = TokenCounts::from_breakdown(&usage["last"]);
-                let delta = self
-                    .token_baseline
-                    .and_then(|prev| total.checked_sub(prev))
-                    .unwrap_or(last);
+                if !self.active || self.turn_id.as_deref() != Some(turn_id) || total.is_zero() {
+                    return events;
+                }
+                // A backwards snapshot can be replayed after resume. Never lower
+                // the high-water mark or charge "last" twice.
+                let delta = match self.token_baseline {
+                    Some(prev) => match total.checked_sub(prev) {
+                        Some(delta) if !delta.is_zero() => delta,
+                        _ => return events,
+                    },
+                    None => last,
+                };
                 self.token_baseline = Some(total);
                 if self.active && self.turn_id.as_deref().is_none_or(|id| id == turn_id) {
                     let tokens = self.turn_tokens.entry(turn_id.to_owned()).or_default();
@@ -803,7 +890,14 @@ impl SessionState {
                         return events;
                     }
                 }
-                let status = turn["status"].as_str().unwrap_or("completed");
+                if turn_id.is_empty()
+                    || (!self.thread_id.is_empty() && params["threadId"] != self.thread_id)
+                {
+                    return events;
+                }
+                let Some(status) = turn["status"].as_str() else {
+                    return events;
+                };
                 if let Some((reply, observed)) = self.compaction.take() {
                     let verified = observed
                         && !self.interrupted
@@ -823,7 +917,7 @@ impl SessionState {
                     .map(TokenCounts::into_token_usage);
 
                 self.ensure_running(&mut events);
-                if status == "failed" && !self.interrupted {
+                if !matches!(status, "completed" | "interrupted") {
                     let message = turn["error"]["additionalDetails"]
                         .as_str()
                         .map(str::trim)
@@ -846,10 +940,14 @@ impl SessionState {
                         self.turn_started
                             .map_or(0, |t| t.elapsed().as_millis() as u64)
                     });
-                    events.push(Event::Done {
-                        duration_ms,
-                        cost_usd: None,
-                        usage,
+                    events.push(if status == "interrupted" {
+                        Event::Interrupted { duration_ms, usage }
+                    } else {
+                        Event::Done {
+                            duration_ms,
+                            cost_usd: None,
+                            usage,
+                        }
                     });
                     events.push(Event::Status {
                         status: Status::Idle,
@@ -866,19 +964,7 @@ impl SessionState {
         self.compaction = None;
         let mut events = Vec::new();
         if self.active {
-            if self.interrupted {
-                let duration_ms = self
-                    .turn_started
-                    .map_or(0, |t| t.elapsed().as_millis() as u64);
-                events.push(Event::Done {
-                    duration_ms,
-                    cost_usd: None,
-                    usage: None,
-                });
-                events.push(Event::Status {
-                    status: Status::Idle,
-                });
-            } else {
+            {
                 let tail = stderr.trim();
                 let message = self
                     .last_error
@@ -1141,7 +1227,13 @@ fn parse_rate_limits(resp: &Value) -> Limits {
         .get("codex")
         .filter(|v| !v.is_null())
         .unwrap_or(&resp["rateLimits"]);
-    rate_limits_from_snapshot(snap)
+    let mut limits = rate_limits_from_snapshot(snap);
+    if let Some(account) = resp["accountId"].as_str().filter(|s| !s.is_empty()) {
+        use sha2::{Digest, Sha256};
+        limits.subject = Some(format!("{:x}", Sha256::digest(account.as_bytes())));
+    }
+    limits.ordinary = resp["ordinaryUsageAllowed"].as_bool();
+    limits
 }
 
 fn rate_limits_from_snapshot(snap: &Value) -> Limits {
@@ -1153,6 +1245,7 @@ fn rate_limits_from_snapshot(snap: &Value) -> Limits {
                 plan,
                 windows: Vec::new(),
                 unavailable: Some(NO_LIMITS_MSG.to_owned()),
+                ..Default::default()
             };
         }
     }
@@ -1220,6 +1313,7 @@ fn rate_limits_from_snapshot(snap: &Value) -> Limits {
         plan,
         windows,
         unavailable,
+        ..Default::default()
     }
 }
 
@@ -1270,7 +1364,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub(super) fn review_text(raw: &str) -> Option<String> {
+pub(in crate::agent) fn review_text(raw: &str) -> Option<String> {
     static SENSITIVE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
         r"(?i)(bearer|password|passwd|secret|token|api[_-]?key|authorization|cookie|sk-|gh[pousr]_|github_pat_|://[^/ ]+@|[a-z0-9+/=_-]{40,})"
@@ -1285,6 +1379,22 @@ pub(super) fn review_text(raw: &str) -> Option<String> {
         None
     } else {
         Some(raw.to_owned())
+    }
+}
+
+fn drain_early(state: &Arc<Mutex<SessionState>>, emit: &Emit) {
+    let mut st = lock(state);
+    if st.turn_id.is_none() {
+        return;
+    }
+    let pending = std::mem::take(&mut st.early);
+    drop(st);
+    for (id, method, params, peer) in pending {
+        if let Some(request) = interactive_request(state, &id, &method, &params, &peer) {
+            emit(Event::Request(request))
+        } else {
+            let _ = peer.fail(id, -32800, "Input unavailable");
+        }
     }
 }
 
@@ -1307,6 +1417,7 @@ fn interactive_request(
             return None;
         }
     }
+    let mut form = None;
     let mut keys = Vec::new();
     let detail = match method {
         "item/commandExecution/requestApproval"
@@ -1319,9 +1430,14 @@ fn interactive_request(
                 reason: review_text(params["reason"].as_str().unwrap_or(""))?,
             }
         }
+        "mcpServer/elicitation/request" => {
+            let questions = crate::agent::requests::form(params)?;
+            form = Some(params.clone());
+            Detail::Form { questions }
+        }
         "item/tool/requestUserInput" => {
-            let questions=crate::agent::requests::questions(&params["questions"],false)?;
-            keys.extend(questions.iter().map(|q|q.id.clone()));
+            let questions = crate::agent::requests::questions(&params["questions"], false)?;
+            keys.extend(questions.iter().map(|q| q.id.clone()));
             Detail::Input { questions }
         }
         _ => return None,
@@ -1334,14 +1450,19 @@ fn interactive_request(
         rpc_id,
         detail,
         turn: turn.clone(),
-        timeout_ms:params["autoResolutionMs"].as_u64().filter(|_|params["isBlocking"].is_null()),
+        timeout_ms: params["autoResolutionMs"]
+            .as_u64()
+            .filter(|_| params["isBlocking"].is_null()),
         reply: Box::new(move |decision| {
-            let state=weak.upgrade().ok_or("Connection closed")?;
+            let state = weak.upgrade().ok_or("Connection closed")?;
             let st = lock(&state);
             if !st.active || st.interrupted || st.turn_id.as_ref() != Some(&turn) {
                 return Err("Turn ended".into());
             }
             drop(st);
+            if let Some(params) = form {
+                return peer.respond(id, crate::agent::requests::form_result(&params, decision));
+            }
             let result = match decision {
                 Decision::Answer { answers } => {
                     let answers: Map<String, Value> = keys
@@ -1603,6 +1724,33 @@ mod tests {
     }
 
     #[test]
+    fn resumed_thread_counts_last_once_then_monotonic_deltas() {
+        let mut st = SessionState::new("/work".into());
+        st.thread_id = "thread".into();
+        st.begin_turn();
+        st.turn_id = Some("t".into());
+        let mut update = |total: u64| {
+            st.handle_notification(
+                "thread/tokenUsage/updated",
+                &json!({"threadId":"thread","turnId":"t","tokenUsage":{
+                "total":{"inputTokens":total},"last":{"inputTokens":20}}}),
+            )
+            .into_iter()
+            .find_map(|e| {
+                if let Event::Tokens { usage } = e {
+                    Some(usage.input_tokens)
+                } else {
+                    None
+                }
+            })
+        };
+        assert_eq!(update(1020), Some(20));
+        assert_eq!(update(1020), None);
+        assert_eq!(update(1000), None);
+        assert_eq!(update(1050), Some(50));
+    }
+
+    #[test]
     fn maps_streaming_deltas_tools_usage_and_done() {
         let mut st = SessionState::new("/work".into());
         st.thread_id = "thr_1".into();
@@ -1808,7 +1956,7 @@ mod tests {
             .collect();
         assert_eq!(interrupted[0]["kind"], "status");
         assert_eq!(interrupted[0]["status"], "running");
-        assert_eq!(interrupted[1]["kind"], "done");
+        assert_eq!(interrupted[1]["kind"], "interrupted");
         assert_eq!(interrupted[2]["kind"], "status");
         assert_eq!(interrupted[2]["status"], "idle");
 
