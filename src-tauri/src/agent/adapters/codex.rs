@@ -1295,7 +1295,7 @@ fn interactive_request(
     params: &Value,
     peer: &Peer,
 ) -> Option<crate::agent::requests::Request> {
-    use crate::agent::requests::{Decision, Detail, Question, Request};
+    use crate::agent::requests::{Decision, Detail, Request};
     let turn = params["turnId"].as_str()?.to_owned();
     {
         let st = lock(state);
@@ -1320,35 +1320,8 @@ fn interactive_request(
             }
         }
         "item/tool/requestUserInput" => {
-            let items = params["questions"].as_array()?;
-            if !(1..=8).contains(&items.len()) {
-                return None;
-            }
-            let mut questions = Vec::new();
-            for item in items {
-                if item["isSecret"].as_bool() == Some(true) {
-                    return None;
-                }
-                let key = item["id"].as_str()?.to_owned();
-                if key.len() > 128 || keys.contains(&key) {
-                    return None;
-                }
-                keys.push(key);
-                let mut options = Vec::new();
-                if let Some(list) = item["options"].as_array() {
-                    if list.len() > 12 {
-                        return None;
-                    }
-                    for opt in list {
-                        options.push(review_text(opt["label"].as_str()?)?);
-                    }
-                }
-                questions.push(Question {
-                    prompt: review_text(item["question"].as_str()?)?,
-                    free: options.is_empty() || item["isOther"].as_bool() == Some(true),
-                    options,
-                });
-            }
+            let questions=crate::agent::requests::questions(&params["questions"],false)?;
+            keys.extend(questions.iter().map(|q|q.id.clone()));
             Detail::Input { questions }
         }
         _ => return None,
@@ -1361,11 +1334,12 @@ fn interactive_request(
         rpc_id,
         detail,
         turn: turn.clone(),
+        timeout_ms:params["autoResolutionMs"].as_u64().filter(|_|params["isBlocking"].is_null()),
         reply: Box::new(move |decision| {
-            let Some(state) = weak.upgrade() else { return };
+            let state=weak.upgrade().ok_or("Connection closed")?;
             let st = lock(&state);
             if !st.active || st.interrupted || st.turn_id.as_ref() != Some(&turn) {
-                return;
+                return Err("Turn ended".into());
             }
             drop(st);
             let result = match decision {
@@ -1373,19 +1347,18 @@ fn interactive_request(
                     let answers: Map<String, Value> = keys
                         .into_iter()
                         .zip(answers)
-                        .map(|(key, value)| (key, json!({"answers":[value]})))
+                        .map(|(key, value)| (key, json!({"answers":value})))
                         .collect();
                     json!({"answers":answers})
                 }
                 Decision::Cancel if !keys.is_empty() => {
-                    let _ = peer.fail(id, -32800, "Cancelled");
-                    return;
+                    return peer.fail(id, -32800, "Cancelled");
                 }
                 Decision::Approve => json!({"decision":"accept"}),
                 Decision::Deny => json!({"decision":"decline"}),
                 Decision::Cancel => json!({"decision":"cancel"}),
             };
-            let _ = peer.respond(id, result);
+            peer.respond(id, result)
         }),
     })
 }

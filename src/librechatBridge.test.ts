@@ -891,17 +891,17 @@ describe("librechatBridge", () => {
     expect(send.data.message).toMatch(/reattach/);
   });
 
-  it("passes references and scoped draft consent separately without uploading bytes", async () => {
+  it.each(["Inspect",""])("passes references and scoped draft consent without uploading bytes (%s)", async (text) => {
     const f = createTestFixture();
     await f.store.load();
     const localPaths = ["C:\\Test folder\\żółć.txt"];
     const pathsAccepted = vi.fn();
     const response = await f.bridge.request(new Request("http://localhost/api/agents/chat/Work", {
-      method:"POST",body:JSON.stringify({conversationId:"new",text:"Inspect"}),
+      method:"POST",body:JSON.stringify({conversationId:"new",text}),
     }), {sessionId:"",projectId:async()=>"",openGraph:()=>{},back:()=>{},localPaths,
       pathsAccepted, consumeDraftAccess: id => id === "prov-claude" ? "full" : undefined});
     expect(response.status).toBe(200);
-    expect(f.call).toHaveBeenCalledWith("agent_send",expect.objectContaining({localPaths,attachments:undefined,prompt:"Inspect"}));
+    expect(f.call).toHaveBeenCalledWith("agent_send",expect.objectContaining({localPaths,attachments:undefined,prompt:text || "Use the attached local path references."}));
     expect(f.call).toHaveBeenCalledWith("agent_create_session",expect.objectContaining({policy:"full"}));
     expect(pathsAccepted).toHaveBeenCalledWith(localPaths);
     f.bridge.dispose();

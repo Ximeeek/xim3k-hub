@@ -1181,13 +1181,14 @@ pub(super) fn review_permission(emit: &Emit, peer: &Peer, id: Value, params: &Va
         rpc_id: id.clone(),
         turn: params["sessionId"].as_str().unwrap_or_default().into(),
         detail: Detail::Tool { name, input },
+        timeout_ms:None,
         reply: Box::new(move |decision| {
             let result = if matches!(decision, Decision::Approve) {
                 allow
             } else {
                 json!({"outcome":{"outcome":"cancelled"}})
             };
-            let _ = peer.respond(id, result);
+            peer.respond(id, result)
         }),
     }));
 }

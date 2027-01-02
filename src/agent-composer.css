@@ -1,0 +1,20 @@
+
+[data-hub-permissions],.hub-paths,.hub-paths button,.hub-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+[data-hub-permissions]{gap:0;flex-wrap:nowrap}
+[data-hub-tray]{color:var(--text-primary);font-size:13px;min-width:0}
+[data-hub-tray][data-drag-over]::before{display:block;content:"Drop local file or folder paths here";border:1px dashed currentColor;border-radius:12px;padding:12px;background:var(--surface-hover)}
+.hub-paths{padding:8px;max-height:140px;overflow:auto}
+.hub-paths button,.hub-actions button,.agent-request button,.hub-radar button:not(.hub-switch){font:inherit;padding:5px 9px;border-radius:9px;background:var(--surface-hover);cursor:pointer}
+.hub-paths bdi{max-width:20ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hub-paths small,.agent-request small,.hub-muted{color:var(--text-secondary);font-size:12px}
+.hub-actions button:hover,.hub-paths button:hover,.agent-request button:hover,.hub-radar button:hover{background:color-mix(in srgb,currentColor 14%,transparent)}
+[data-hub-tray] button:disabled,.hub-radar button:disabled{opacity:.55;cursor:default}
+.agent-requests{max-height:min(42vh,410px);overflow:auto;padding:10px;border:1px solid color-mix(in srgb,currentColor 15%,transparent);border-radius:14px;background:var(--surface-primary)}
+.agent-request pre,.agent-request legend{white-space:pre-wrap;overflow-wrap:anywhere;max-height:150px;overflow:auto}
+.agent-request fieldset{margin-block:8px}
+.agent-request button{margin:2px}
+.agent-request .hub-answer{display:flex;gap:8px;align-items:center;width:calc(100% - 5px);text-align:left}
+.hub-answer small{display:block}
+.agent-request input,.hub-radar input{padding:5px 9px;border:1px solid color-mix(in srgb,currentColor 22%,transparent);border-radius:8px}
+.agent-request button[aria-checked=true],.agent-request button[type=submit]{background:var(--text-primary);color:var(--surface-primary)}
+@media(prefers-reduced-motion:no-preference){html:not([data-motion=none]) :is(.hub-paths button,.agent-request,.hub-radar details[open] article){animation:hub-enter .15s ease-out}}

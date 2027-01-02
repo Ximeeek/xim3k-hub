@@ -30,7 +30,7 @@ export type AgentSnapshot = {
   /** By provider instance id; filled by `refreshUsage` and the `agent-usage` event. */
   usage: Readonly<Record<string, ProviderUsage>>;
 };
-export interface SendOptions { localPaths?: string[]; topic?: string; providerId?: string; model?: string | null; effort?: Effort | null; mode?: AgentMode; attachments?: AttachmentPayload[]; messageId?: string; turnSettings?: TurnConfiguration; retryMessageId?: string }
+export interface SendOptions { localReferences?: AgentMessage["localReferences"]; localPaths?: string[]; topic?: string; providerId?: string; model?: string | null; effort?: Effort | null; mode?: AgentMode; attachments?: AttachmentPayload[]; messageId?: string; turnSettings?: TurnConfiguration; retryMessageId?: string }
 
 /** App-owned so sessions keep updating their status dots while another page is open.
  * Checkpoint commands propagate errors to their dialog.
@@ -195,7 +195,7 @@ export class AgentStore {
   };
   attachment = (sessionId: string, messageId: string, id: string) =>
     this.transport.call<string>("agent_attachment", { sessionId, messageId, id });
-  send = async (sessionId: string, prompt: string, { topic, providerId, model, effort, mode, attachments, localPaths, messageId, turnSettings, retryMessageId }: SendOptions = {}) => {
+  send = async (sessionId: string, prompt: string, { topic, providerId, model, effort, mode, attachments, localPaths, localReferences, messageId, turnSettings, retryMessageId }: SendOptions = {}) => {
     const names = attachments?.map((a) => ({ id: a.id, mime: a.mime, provenance: a.provenance, bytes: Math.floor(a.dataBase64.replace(/=+$/, "").length * 3 / 4), name: a.name, kind: attachmentKind(a.mime) }));
     const transcript = this.snapshot.transcripts[sessionId] ?? emptyTranscript();
     // Keep the configured model separate from provider-reported aliases.
@@ -209,7 +209,7 @@ export class AgentStore {
     });
     const next = retryMessageId
       ? { ...transcript, status: "running" as const, retry: undefined, messages: transcript.messages.slice(0, -1) }
-      : addUserMessage(transcript, prompt, Date.now(), names, messageId ? { id: messageId, turnSettings } : undefined);
+      : addUserMessage(transcript, prompt, Date.now(), names, messageId ? {id:messageId,turnSettings,...(localPaths?.length && {localPaths,localReferences})} : undefined);
     this.publish({
       state: setSessionStatus(settings, sessionId, "running"),
       transcripts: { ...this.snapshot.transcripts, [sessionId]: next },

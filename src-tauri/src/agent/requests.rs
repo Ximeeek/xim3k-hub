@@ -20,8 +20,12 @@ pub enum Detail {
         questions: Vec<Question>,
     },
 }
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, Default)]
 pub struct Question {
+    pub id:String,
+    pub header:String,
+    pub descriptions: Vec<String>,
+    pub multiple:bool,
     pub prompt: String,
     pub options: Vec<String>,
     pub free: bool,
@@ -32,20 +36,58 @@ pub enum Decision {
     Approve,
     Deny,
     Cancel,
-    Answer { answers: Vec<String> },
+    Answer { answers: Vec<Vec<String>> },
 }
 
 pub struct Request {
     pub rpc_id: Value,
     pub turn: String,
     pub detail: Detail,
-    pub reply: Box<dyn FnOnce(Decision) + Send>,
+    pub timeout_ms: Option<u64>,
+    pub reply: Box<dyn FnOnce(Decision) -> Result<(),String> + Send>,
 }
 pub(super) struct Pending {
     generation: u64,
     pub(super) ticket: String,
     expires: Instant,
     request: Request,
+}
+
+// Display question text as inert text only. Approvals keep stricter command validation.
+fn label(value:&str)->Option<String>{
+    static CREDENTIAL:std::sync::LazyLock<regex::Regex>=std::sync::LazyLock::new(||
+        regex::Regex::new(r"(?i)(?:bearer\s+\S+|(?:password|token|secret|api[_-]?key)\s*[:=]\s*\S+|(?:sk-|gh[pousr]_|github_pat_)[a-z0-9_-]{10,}|://[^/ ]+@|[a-z0-9+/=_-]{48,})").unwrap());
+    if value.len()>8192 || value.chars().any(|c|(c.is_control() && !matches!(c,'\n'|'\r'|'\t')) || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')) {return None}
+    Some(CREDENTIAL.replace_all(value,"[redacted]").into_owned())
+}
+
+pub(super) fn questions(items:&Value,claude:bool)->Option<Vec<Question>>{
+    let items=items.as_array()?;
+    if !(1..=8).contains(&items.len()){return None}
+    let mut result=Vec::new();
+    for item in items {
+        if item["isSecret"]==true {return None}
+        let raw=item["question"].as_str()?;
+        let id=if claude {raw} else {item["id"].as_str()?};
+        if raw.trim().is_empty() || id.trim().is_empty() || id.len()>if claude {8192} else {128}
+            || label(id)?!=id || result.iter().any(|q:&Question|q.id==id){return None}
+        let mut question=Question{id:id.into(),header:label(item["header"].as_str().unwrap_or(""))?,
+            prompt:label(raw)?, multiple:claude && item["multiSelect"]==true,
+            free:claude || item["isOther"]==true,..Default::default()};
+        if !item["options"].is_null(){
+            let options=item["options"].as_array()?;
+            if options.len()>16{return None}
+            for option in options {
+                let text=option["label"].as_str()?;
+                if text.trim().is_empty() || text.len()>4096 || label(text)?!=text || question.options.iter().any(|v|v==text){return None}
+                question.options.push(text.into());
+                question.descriptions.push(label(option["description"].as_str().unwrap_or(""))?);
+            }
+        }
+        question.free |= question.options.is_empty();
+        result.push(question);
+    }
+    Some(result)
 }
 
 impl Pending {
@@ -61,7 +103,10 @@ impl Pending {
             (Detail::Input { questions }, Decision::Answer { answers }) => {
                 questions.len() == answers.len()
                     && questions.iter().zip(answers).all(|(q, a)| {
-                        !a.trim().is_empty() && a.len() <= 4096 && (q.free || q.options.contains(a))
+                        !a.is_empty() && a.len() <= if q.multiple {q.options.len()+1} else {1}
+                        && a.iter().enumerate().all(|(i,v)|!v.trim().is_empty() && v.len()<=4096 &&
+                            !a[..i].contains(v) && (q.free || q.options.contains(v)))
+                        && a.iter().filter(|v|!q.options.contains(v)).count()<=1
                     })
             }
             _ => false,
@@ -96,6 +141,7 @@ impl Agent {
         } else {
             "approval"
         };
+        let ttl=req.timeout_ms.map(Duration::from_millis).unwrap_or(TTL).min(TTL);
         let mut incoming = Some(req);
         let inserted = self.with(|s| {
             if s.adapter_ids.get(sid) != Some(&generation)
@@ -120,13 +166,13 @@ impl Agent {
             list.push(Pending {
                 generation,
                 ticket: ticket.clone(),
-                expires: Instant::now() + TTL,
+                expires: Instant::now() + ttl,
                 request: incoming.take().unwrap(),
             });
             true
         });
         if let Some(req) = incoming {
-            (req.reply)(Decision::Cancel);
+            let _=(req.reply)(Decision::Cancel);
         }
         if !inserted {
             return;
@@ -136,7 +182,7 @@ impl Agent {
         let weak = std::sync::Arc::downgrade(&self.0);
         let sid = sid.to_string();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(TTL).await;
+            tokio::time::sleep(ttl).await;
             if let Some(agent) = weak.upgrade().map(Agent) {
                 agent.remove_requests(&sid, |p| p.ticket == ticket, true);
             }
@@ -164,7 +210,7 @@ impl Agent {
         self.changed(sid);
         if cancel {
             for p in removed {
-                (p.request.reply)(Decision::Cancel);
+                let _=(p.request.reply)(Decision::Cancel);
             }
         }
     }
@@ -194,9 +240,9 @@ impl Agent {
                 Some(list.remove(idx))
             })
             .ok_or("Request expired or unavailable")?;
+        let result=(p.request.reply)(decision);
         self.changed(sid);
-        (p.request.reply)(decision);
-        Ok(())
+        result.map_err(|_|"Provider reply could not be confirmed.".into())
     }
 }
 
@@ -210,7 +256,7 @@ pub fn agent_requests(session_id: String, agent: tauri::State<'_, Agent>) -> Vec
             .filter(|p| {
                 s.adapter_ids.get(&session_id) == Some(&p.generation) && Instant::now() < p.expires
             })
-            .map(|p| json!({"ticket":p.ticket,"detail":p.request.detail}))
+            .map(|p| json!({"ticket":p.ticket,"detail":p.request.detail,"remaining":p.expires.saturating_duration_since(Instant::now()).as_millis()}))
             .collect()
     })
 }
@@ -418,4 +464,20 @@ fn permissions_fail_closed() {
     assert!(!Policy::ReadOnly.supported("claude"));
     assert!(!Policy::Ask.supported("pi"));
     assert!(Policy::Ask.supported("grok"));
+}
+
+#[test]
+fn question_shapes_and_privacy(){
+    let items=json!([
+        {"id":"a","header":"Quota","question":"Which token budget?\nApplies to this task.","options":[{"label":"Off"},{"label":"5k","description":"Small"},{"label":"10k"}]},
+        {"id":"b","question":"Format","options":[{"label":"PNG"},{"label":"JSON"}],"multiSelect":true}
+    ]);
+    let parsed=questions(&items,false).unwrap();
+    assert_eq!(parsed[0].descriptions[1],"Small");
+    assert_eq!(parsed[1].options.len(),2);
+    assert!(!parsed[1].multiple);
+    assert!(questions(&items,true).unwrap()[1].multiple);
+    assert!(questions(&json!([{"id":"a","question":"Secret","isSecret":true}]),false).is_none());
+    assert!(questions(&json!([items[0],items[0]]),false).is_none());
+    assert_eq!(label("token=private").unwrap(),"[redacted]");
 }

@@ -98,6 +98,7 @@ export default function Usage() {
     .sort((a, b) => group === 'Model' ? totalTokens(b.value) - totalTokens(a.value) : b.label.localeCompare(a.label));
   const savings = selected.map(p => data.usage[p.id].totals.cacheSavingsUsd).filter((n): n is number => n != null);
   return <div className="xim-usage space-y-5">
+    <div data-hub-radar="" />
     <div className="flex items-center gap-2">
       <span className="sr-only" id={filterLabel}>Provider</span>
       <Dropdown aria-labelledby={filterLabel} value={selectedFilter || 'all'} onChange={value => {

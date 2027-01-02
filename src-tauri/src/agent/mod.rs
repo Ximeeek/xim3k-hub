@@ -289,6 +289,8 @@ pub struct Message {
     attachments: Option<Vec<AttachmentRef>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     local_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    local_references: Vec<LocalReference>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     child_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -433,6 +435,7 @@ fn new_message(id: &str, role: Role, text: &str, tool: Option<ToolCall>) -> Mess
         tool,
         attachments: None,
         local_paths: vec![],
+        local_references: vec![],
         child_session_id: None,
         turn_settings: None,
         error: false,
@@ -1483,6 +1486,47 @@ pub async fn agent_state(agent: tauri::State<'_, Agent>) -> Result<StateView, St
     let agent = agent.inner().clone();
     run(move || Ok(agent.view())).await
 }
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LocalReference {
+    id: String,
+    path: String,
+    name: String,
+    kind: String,
+}
+
+fn local_references(paths: &[String]) -> Result<Vec<LocalReference>, String> {
+    turns::validate_local_paths(paths)?;
+    paths.iter().map(|path| {
+        let p = std::path::Path::new(path);
+        let info = std::fs::symlink_metadata(p).map_err(|_| "A reference is missing or inaccessible.")?;
+        Ok(LocalReference {
+            id: uuid::Uuid::new_v4().to_string(),
+            path: path.clone(),
+            name: p.file_name().and_then(|n| n.to_str()).unwrap_or(path).into(),
+            kind: if info.is_dir() { "folder" } else { "file" }.into(),
+        })
+    }).collect()
+}
+
+#[tauri::command]
+pub async fn agent_references(app: tauri::AppHandle, paths: Option<Vec<String>>, folder: bool) -> Result<Vec<LocalReference>, String> {
+    run(move || {
+        use tauri_plugin_dialog::DialogExt;
+        let paths = match paths {
+            Some(paths) => paths,
+            None => {
+                let dialog = app.dialog().file();
+                let picked = if folder { dialog.blocking_pick_folder().map(|p|vec![p]) }
+                    else { dialog.blocking_pick_files() };
+                picked.unwrap_or_default().into_iter().map(|p|
+                    p.into_path().ok().and_then(|p|plain(p).to_str().map(str::to_owned))
+                    .ok_or("Select a local drive path.")).collect::<Result<Vec<_>,_>>()?
+            }
+        };
+        local_references(&paths)
+    }).await
+}
+
 #[tauri::command]
 pub async fn agent_pick_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
     run(move || {

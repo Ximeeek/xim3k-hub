@@ -536,7 +536,10 @@ fn handle_line(
                     let name = req["tool_name"]
                         .as_str()
                         .and_then(super::codex::review_text);
-                    let input = super::codex::review_text(&req["input"].to_string());
+                    let ask=name.as_deref()==Some("AskUserQuestion");
+                    let questions=if ask {crate::agent::requests::questions(&req["input"]["questions"],true)} else {None};
+                    let input=if ask {questions.as_ref().map(|_|String::new())}
+                        else {super::codex::review_text(&req["input"].to_string())};
                     let writer = lock(&shared.writer).clone();
                     if let (true, Some(writer), Some(name), Some(input)) =
                         (active && req["input"].is_object(), writer, name, input)
@@ -549,26 +552,34 @@ fn handle_line(
                         (shared.emit)(Event::Request(Request {
                             rpc_id: json!(req_id),
                             turn: turn.to_string(),
-                            detail: Detail::Tool { name, input },
+                            timeout_ms:None,
+                            detail:if let Some(questions)=questions {Detail::Input{questions}} else {Detail::Tool{name,input}},
                             reply: Box::new(move |decision| {
-                                let Some(shared) = weak.upgrade() else { return };
+                                let shared=weak.upgrade().ok_or("Connection closed")?;
                                 let stream = lock(&shared.stream);
                                 if !stream.turn_active
                                     || stream.turn_id != turn
                                     || shared.interrupted.load(Ordering::Acquire)
                                 {
-                                    return;
+                                    return Err("Turn ended".into());
                                 }
                                 drop(stream);
                                 let mut response = denied;
                                 match decision {
-                                    Decision::Approve => response["response"]["response"] = allow,
+                                    Decision::Answer{answers} if ask=>{
+                                        let questions=allow["updatedInput"]["questions"].as_array().ok_or("Missing questions")?;
+                                        let mapped:serde_json::Map<String,Value>=questions.iter().zip(answers)
+                                            .map(|(q,values)|(q["question"].as_str().unwrap_or_default().into(),json!(values.join(", ")))).collect();
+                                        allow["updatedInput"]["answers"]=Value::Object(mapped);
+                                        response["response"]["response"]=allow;
+                                    }
+                                    Decision::Approve if !ask => response["response"]["response"] = allow,
                                     Decision::Cancel => {
                                         response["response"]["response"]["interrupt"] = json!(true)
                                     }
                                     _ => {}
                                 }
-                                let _ = writer.json(&response);
+                                writer.json(&response)
                             }),
                         }));
                         return;

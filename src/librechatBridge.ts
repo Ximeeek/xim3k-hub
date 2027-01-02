@@ -676,6 +676,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
           endpoint: turnEndpoint,
           model: turnModel,
           ...(changes.length > 0 && { xim3kChanges: changes }),
+          ...(m.localPaths?.length && {xim3kLocal:m.localReferences ?? m.localPaths.map(path=>({path,name:path.split("\\").at(-1),kind:"path"}))}),
           text: m.text,
           content: [{ type: "text", text: m.text }],
           ...(m.attachments?.length && {
@@ -1243,7 +1244,9 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     const body = await readJsonBody(request);
     if (!body) return apiError("Invalid JSON request body.", 400);
 
-    const rawText = typeof body.text === "string" ? body.text : "";
+    let rawText = typeof body.text === "string" ? body.text : "";
+    const localRefs = body.isRegenerate ? [] : actions?.localReferences ?? [];
+    if (!rawText.trim() && !body.isRegenerate && actions?.localPaths?.length) rawText = "Use the attached local path references.";
     if (/^\/(goal|compact)(?:\s|$)/i.test(rawText)) return apiError("This operation is not enabled for this session. No prompt was sent.",400);
     if (/^\/(help|status|usage|model|permissions|stop|new)\s*$/i.test(rawText)) return apiError("Choose this command from the composer menu.",400);
     if (body.files != null && !Array.isArray(body.files)) return apiError("Invalid attachments. Reattach the files.", 400);
@@ -1301,7 +1304,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
     }
 
     const localPaths = body.isRegenerate ? [] : actions?.localPaths ?? [];
-    if (localPaths.length && (provider.kind === "api" || (session?.id ?? "") !== actions?.sessionId)) {
+    if (localPaths.length && ((actions?.referenceAccount && actions.referenceAccount !== provider.id) || provider.kind === "api" || (session?.id ?? "") !== actions?.sessionId)) {
       return apiError("Remove local references or use a local agent in this chat.", 400);
     }
     if (attachments.length && provider.kind === "api") return apiError(TEXT_ONLY, 400);
@@ -1450,6 +1453,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       sender: "User",
       endpoint: resolvedEndpoint,
       model: displayModel,
+      ...(localRefs.length && {xim3kLocal:localRefs}),
       text: rawText,
       content: [{ type: "text", text: rawText }],
       createdAt: new Date(generationCreatedAt).toISOString(),
@@ -1492,7 +1496,7 @@ export function createLibreChatBridge(store: AgentStore): LibreChatBridge {
       promotion = { session: session.id, message: userMessageId, ids: new Set(consumedIds) };
     }
     const accepted = await store.send(session.id, rawText, {
-      messageId: userMessageId, turnSettings, localPaths,
+      messageId: userMessageId, turnSettings, localPaths, localReferences:localRefs,
       ...(session.titleSetByUser === false && session.title === "New chat" && { topic: titleFromPrompt(rawText) }),
       ...(retryingUser && { retryMessageId: retryingUser.id }),
       ...(switchingProvider && { providerId: provider.id }),

@@ -1469,6 +1469,7 @@ fn command_review_is_bound_to_session_generation_and_single_use_ticket() {
                     cwd: "fixture".into(),
                     reason: String::new(),
                 },
+                timeout_ms:None,
                 reply: Box::new(move |d| {
                     if matches!(d, Decision::Approve) {
                         fs::OpenOptions::new()
@@ -1477,6 +1478,7 @@ fn command_review_is_bound_to_session_generation_and_single_use_ticket() {
                             .open(target)
                             .unwrap();
                     }
+                    Ok(())
                 }),
             },
         );
@@ -1531,9 +1533,11 @@ fn input_requests_and_completion_emit_only_generic_single_use_notices() {
                 prompt: "private question".into(),
                 options: vec!["private answer".into()],
                 free: false,
+                ..Default::default()
             }],
         },
-        reply: Box::new(move |decision| reply.send(decision).unwrap()),
+        timeout_ms:None,
+        reply: Box::new(move |decision| reply.send(decision).map_err(|_|"Closed".into())),
     }));
     let ticket = agent.with(|s| s.requests[&sid][0].ticket.clone());
     assert_eq!(
@@ -1541,7 +1545,7 @@ fn input_requests_and_completion_emit_only_generic_single_use_notices() {
         json!({"sessionId":sid,"id":ticket,"kind":"input"})
     );
     let answer = |value: &str| Decision::Answer {
-        answers: vec![value.into()],
+        answers: vec![vec![value.into()]],
     };
     assert!(agent.decide(&sid, &ticket, Decision::Approve).is_err());
     assert!(agent.decide(&sid, &ticket, answer("invalid")).is_err());
@@ -1550,7 +1554,7 @@ fn input_requests_and_completion_emit_only_generic_single_use_notices() {
         .decide(&sid, &ticket, answer("private answer"))
         .unwrap();
     assert!(
-        matches!(result.try_recv(), Ok(Decision::Answer { answers }) if answers == ["private answer"])
+        matches!(result.try_recv(), Ok(Decision::Answer { answers }) if answers == [["private answer"]])
     );
     assert!(agent.decide(&sid, &ticket, Decision::Cancel).is_err());
     let id = agent.with(|s| s.notice_turns[&sid].clone());

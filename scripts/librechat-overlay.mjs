@@ -74,7 +74,34 @@ export async function applyOverlay(source) {
     ["import CodeOutput from '~/components/Messages/Content/CodeOutput';", ""],
   ], client);
   // Keep the real encrypted draft field mounted even before a provider exists.
+  await patch("hooks/Input/useAttachItems.tsx", [
+    ["      inputRef.current.click();", "      window.dispatchEvent(new Event('hub-pick-files'));"],
+    ["localize('com_files_upload_local_machine')", "'Attach from PC · local path'"],
+  ], client);
   await patch("components/Chat/Input/ChatForm.tsx", [
+    ["    duringRun: routed || steers,", "    duringRun: false, // Hub owns live input, queue and interruption."],
+    ["  const consumeComposer = useCallback", `  const [hasLocal, setHasLocal] = useState(false);
+  useEffect(() => {
+    if (index !== 0) return;
+    const sync = () => setHasLocal(!!document.querySelector('[data-hub-reference]'));
+    const consume = (e:Event) => {
+      if (methods.getValues('text') === (e as CustomEvent).detail) methods.reset();
+    };
+    sync();
+    window.addEventListener('hub-references',sync);
+    window.addEventListener('hub-consumed',consume);
+    return () => {
+      window.removeEventListener('hub-references',sync);
+      window.removeEventListener('hub-consumed',consume);
+    };
+  },[methods,index,conversationId]);
+  const consumeComposer = useCallback`],
+    ["composerReserved ? 0 : files.size;", "composerReserved ? 0 : files.size + Number(hasLocal);"],
+    ["      queue={\n        <Queue", "      queue={<>{index === 0 && <div data-hub-tray='' data-upload-count={files.size} />}<Queue"],
+    ["          onStartNewChat={startQueuedInNewChat}\n        />", "          onStartNewChat={startQueuedInNewChat}\n        /></>"],
+    ["        if (!isPreparingFromUrl && submitComposerText(data)", `        if (isSubmitting || document.querySelector('[data-hub-running]')) return;
+        if (hasLocal && !data.text?.trim()) data.text='Use the attached local path references.';
+        if (!isPreparingFromUrl && submitComposerText(data)`],
     ["        <Suspense fallback={null}>\n          <CodeApprovalMenu", `        {index === 0 && <span data-hub-permissions={conversation?.endpoint ?? ''} />}
         <Suspense fallback={null}>
           <CodeApprovalMenu`],
@@ -570,7 +597,9 @@ export async function applyOverlay(source) {
   const settingsChanges = isUserSide
     ? (message as (typeof message & { xim3kChanges?: string[] }))?.xim3kChanges
     : undefined;`],
-    ["      <div\n        ref={rowRef}", `      {settingsChanges?.length ? (
+    ["      <div\n        ref={rowRef}", `      {isUserSide && (message as any)?.xim3kLocal?.map((ref:{path:string;name:string;kind:string}) =>
+        <div key={ref.path} title={ref.path} className="hub-sent-reference"><bdi>{ref.name}</bdi> · Local {ref.kind}</div>)}
+      {settingsChanges?.length ? (
         <div role="group" aria-label={'Turn settings changed. ' + settingsChanges.join('. ')}
           className="text-text-secondary mx-auto mb-2 w-fit max-w-[90%] text-center text-xs">
           {settingsChanges.join(' · ')}
@@ -689,6 +718,8 @@ export default function Files({ view }: { view: SessionFilesView }) {
     await writeFile(path, text.slice(0, from) + text.slice(to));
   }
   await patch("ChatView.tsx", [
+    ['<div className="contents" onFocusCapture={warmMessages}>', '<div data-hub-drop={index === 0 ? "" : undefined} className="contents" onFocusCapture={warmMessages}>'],
+    ['<ConversationFilesProvider messages={messages}>{column}</ConversationFilesProvider>', '<ConversationFilesProvider messages={messages}><div className="contents" data-hub-drop={index === 0 ? "" : undefined}>{column}</div></ConversationFilesProvider>'],
     ["function ChatViewScreen({", "import { useLayoutEffect as useWorkspaceTransition } from 'react';\nfunction ChatViewScreen({"],
     ["  const { messages, isLoading } = useChatSessionMessages(conversationId, index);",
       `  const { messages, isLoading } = useChatSessionMessages(conversationId, index);

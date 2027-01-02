@@ -149,7 +149,10 @@ export function configurationChanges(before?: TurnConfiguration, after?: TurnCon
   return changes;
 }
 
+export interface LocalReference { id:string; path:string; name:string; kind:"file"|"folder" }
 export interface AgentMessage {
+  localPaths?:string[];
+  localReferences?:LocalReference[];
   id: string;
   role: "user" | "assistant" | "tool";
   text: string;
@@ -240,7 +243,7 @@ export function applyAgentEvent(transcript: Transcript, event: AgentEvent, now =
       { id: `error:${messages.length}:${now}`, role: "assistant", text: event.message, createdAt: now, error: true, retryable: event.retryable }] };
   }
 }
-export function addUserMessage(transcript: Transcript, text: string, now = Date.now(), attachments?: AgentMessage["attachments"], metadata?: Pick<AgentMessage, "id" | "turnSettings">): Transcript {
+export function addUserMessage(transcript: Transcript, text: string, now = Date.now(), attachments?: AgentMessage["attachments"], metadata?: Pick<AgentMessage, "id" | "turnSettings" | "localPaths" | "localReferences">): Transcript {
   return { ...transcript, status: "running", lastRun: null,
     messages: [...transcript.messages, { id: `user:${transcript.messages.length}:${now}`, role: "user", text, createdAt: now, ...metadata,
       ...(attachments?.length && { attachments }) }] };

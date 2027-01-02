@@ -80,8 +80,8 @@ export function Choices({label, options, value, onChange, trigger, disabled}: {
 }
 
 export type AccessOptions = {modes:string[]; selected:string};
-export function PolicyMenu({kind, options, disabled, change, defaults=false}: {
-  kind:string; options:AccessOptions; disabled?:boolean; change:(policy:string)=>void; defaults?:boolean;
+export function PolicyMenu({kind, options, disabled, change, account="this provider", defaults=false}: {
+  kind:string; account?:string; options:AccessOptions; disabled?:boolean; change:(policy:string)=>void; defaults?:boolean;
 }) {
   const choices = [
     {value:"readOnly", label:"Read-only", icon:<Eye size={16}/>, hint:"Codex read-only sandbox. No escalation or Hub delegation."},
@@ -94,10 +94,10 @@ export function PolicyMenu({kind, options, disabled, change, defaults=false}: {
   const active=choices.find(item=>item.value===options.selected);
   if (!choices.length) return <small title="No supported local policy for this CLI">Access unavailable</small>;
   return <Choices options={choices} value={options.selected} disabled={disabled}
-    label={disabled?"Permissions unavailable while busy":active ? active.label+" · "+active.hint:"Restricted execution unavailable. Chat blocked."}
+    label={disabled?(active?.label ?? "Permissions")+" · Stop the active run to change access":active ? active.label+" · "+active.hint:"Restricted execution unavailable. Chat blocked."}
     trigger={defaults?undefined:<Shield size={17} color={options.selected==="full"?"#ea795d":options.selected==="readOnly"?"#4ebea2":undefined}/>}
     onChange={async(next,doc)=>{
-      if(next==="full" && !await confirmHub("Allow this provider to run commands, access the network and change files outside this workspace with your Windows permissions? Access ends on restart or provider switch.","Allow full access",doc))return;
+      if(next==="full" && !await confirmHub("Allow "+account+" in this chat to run commands, access the network and change files outside this workspace with your Windows permissions? Access ends on restart or provider switch.","Allow full access",doc))return;
       change(next);
     }}/>;
 }

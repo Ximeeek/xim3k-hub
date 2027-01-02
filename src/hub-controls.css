@@ -22,3 +22,6 @@
  .hub-choices:popover-open,.hub-dialog[open] {animation:hub-enter .15s ease-out}
 }
 @keyframes hub-enter{from{opacity:0;transform:translateY(4px) scale(.99)}}
+
+.hub-shield:focus-visible,.hub-shield[aria-expanded=true]{outline:2px solid currentColor;outline-offset:-2px}
+.hub-sent-reference{margin:3px 4px 3px auto;font-size:12px;padding:4px 9px;width:fit-content;max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:var(--surface-hover);border-radius:8px}

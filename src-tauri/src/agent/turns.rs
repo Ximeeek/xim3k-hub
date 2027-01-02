@@ -40,7 +40,7 @@ pub(super) struct PendingTurn {
 }
 
 // References never enter attachment preparation, decryption or cleanup.
-fn validate_local_paths(paths: &[String]) -> Result<(), String> {
+pub(super) fn validate_local_paths(paths: &[String]) -> Result<(), String> {
     if paths.len() > 32 || paths.iter().map(String::len).sum::<usize>() > 16384 {
         return Err("Select fewer local paths.".into());
     }
@@ -67,7 +67,7 @@ fn validate_local_paths(paths: &[String]) -> Result<(), String> {
                 let info = fs::symlink_metadata(ancestor)
                     .map_err(|_| "A referenced path is missing or inaccessible.")?;
                 if info.file_attributes() & 0x400 != 0 {
-                    return Err("Reparse points are unsupported for local references.".into());
+                    return Err("A junction, symlink or cloud placeholder is in this path. Select the original local file or folder.".into());
                 }
             }
         }
@@ -126,7 +126,10 @@ enum SendAction {
 
 impl Agent {
     pub fn send(&self, sid: &str, prompt: &str, opts: SendOpts) -> Result<(), String> {
-        validate_local_paths(&opts.local_paths)?;
+        let references = super::local_references(&opts.local_paths)?;
+        let prompt = if prompt.trim().is_empty() && !references.is_empty() {
+            "Use the attached local path references."
+        } else { prompt };
         let attachments = prepare(opts.attachments)?;
         if prompt.trim().is_empty() && attachments.is_empty() {
             return Err("The message is empty.".into());
@@ -360,6 +363,7 @@ impl Agent {
             if !retry {
                 let mut message = super::new_message(&turn.message_id, Role::User, prompt, None);
                 message.local_paths.clone_from(&turn.local_paths);
+                message.local_references = references;
                 message.turn_settings = Some(TurnConfiguration {
                     provider_id: account.id,
                     provider_kind: account.kind,

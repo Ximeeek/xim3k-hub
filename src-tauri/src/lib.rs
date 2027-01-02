@@ -445,6 +445,7 @@ pub fn run() {
             agent::agent_rename_session,
             agent::agent_delete_session,
             agent::agent_get_session,
+            agent::agent_references,
             agent::agent_send,
             agent::agent_interrupt,
             agent::agent_compact,

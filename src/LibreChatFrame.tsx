@@ -7,7 +7,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { findSession, titleFromPrompt, usableProvider, type SkillSuggestProgress } from "./agentModel";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { LoaderCircle } from "lucide-react";
+import { File, Folder, FolderPlus, LoaderCircle, Shield, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentStore } from "./agentStore";
 import { createPortal } from "react-dom";
@@ -24,11 +24,13 @@ declare global {
   }
 }
 
-function referenceKey(id: string) { return "localPaths:" + (id || "new"); }
-function references(id: string): string[] {
+import type { LocalReference } from "./agentModel";
+import composerCss from "./agent-composer.css?inline";
+
+function references(key:string):LocalReference[] {
   try {
-    const value = JSON.parse(window.xim3kDrafts?.get(referenceKey(id)) ?? "[]");
-    return Array.isArray(value) ? value.filter(path => typeof path === "string") : [];
+    const value = JSON.parse(window.xim3kDrafts?.get(key) ?? "[]");
+    return Array.isArray(value) ? value.filter(ref=>ref?.id && typeof ref.path === "string") : [];
   } catch { return []; }
 }
 
@@ -156,11 +158,11 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
   });
   const [activeId, setActiveId] = useState("");
   const [, refreshPaths] = useState(0);
-  const updatePaths = useCallback((id: string, paths: string[]) => {
-    window.xim3kDrafts?.update(referenceKey(id), paths.length ? JSON.stringify(paths) : null);
-    refreshPaths(n => n + 1);
-  }, []);
-  const paths = references(activeId);
+  const updatePaths = useCallback((key:string, paths:LocalReference[])=>{
+    window.xim3kDrafts?.update(key, paths.length ? JSON.stringify(paths) : null);
+    refreshPaths(n=>n+1);
+  },[]);
+  const [routeKey,setRouteKey] = useState("");
   // Cached conversations can change the route without making a bridge request.
   useEffect(() => {
     const view = frame.current?.contentWindow;
@@ -169,6 +171,8 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       const id = chatSessionId(view.location);
       if (id) bridge?.leaveDraft?.();
       setActiveId(id);
+      const project = new URLSearchParams(view.location.search).get("projectId") ?? "";
+      setRouteKey(view.location.pathname+":"+project);
     };
     const navigation = (view as Window & { navigation?: EventTarget }).navigation;
     sync();
@@ -181,6 +185,8 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
   }, [ready, visible, bridge]);
   const activeState = useSyncExternalStore(store.subscribe, () => store.getSnapshot().state);
   const chat = activeId ? findSession(activeState, activeId) : undefined;
+  const [tray,setTray]=useState<HTMLElement|null>(null);
+  const [radar,setRadar]=useState<HTMLElement|null>(null);
   const [slot, setSlot] = useState<{node: HTMLElement; endpoint: string}>();
   const draftAccess = useRef<{id:string;policy:string} | null>(null);
   const accessProject = useCallback(async () => (await settingsProjectId(store,bridge,frame.current?.contentWindow?.location)) || STANDALONE_PROJECT_ID,[store,bridge]);
@@ -190,6 +196,8 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
     let last: HTMLElement | null = null;
     let previous = "";
     const sync = () => {
+      setTray(doc.querySelector<HTMLElement>("[data-hub-tray]"));
+      setRadar(doc.querySelector<HTMLElement>("[data-hub-radar]"));
       const node = doc.querySelector<HTMLElement>("[data-hub-permissions]");
       const endpoint = node?.dataset.hubPermissions ?? "";
       if (node === last && endpoint === previous) return;
@@ -199,13 +207,43 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       setSlot(node ? {node, endpoint} : undefined);
     };
     const observer = new MutationObserver(records => {
-      if (!last?.isConnected || records.some(record => record.type === "attributes")) sync();
+      if (!last?.isConnected || records.some(record => record.type === "attributes" ||
+          [...record.addedNodes,...record.removedNodes].some(n=>n.nodeType===1 &&
+            ((n as Element).matches("[data-hub-tray],[data-hub-radar]") || (n as Element).querySelector("[data-hub-tray],[data-hub-radar]"))))) sync();
     });
     observer.observe(doc.body, {subtree:true, childList:true, attributeFilter:["data-hub-permissions"]});
     sync();
     return () => observer.disconnect();
-  }, [ready, activeId]);
+  }, [ready, activeId, routeKey]);
   const account = slot && buildProviderEndpointMap(activeState.providers).endpointToProvider.get(slot.endpoint);
+  const referenceKey="localPaths:"+(activeId || "new:"+routeKey)+":"+account?.id;
+  const paths=references(referenceKey);
+  const current=useRef({key:referenceKey,account,activeId,visible});
+  current.current={key:referenceKey,account,activeId,visible};
+  const attach=useCallback(async (folder:boolean, dropped?:string[])=>{
+    const {key,account,activeId,visible}=current.current;
+    const doc=frame.current?.contentDocument;
+    if(!visible || !doc || activeId!==chatSessionId(doc.location))return;
+    if(!account || account.kind==="api"){
+      void confirmHub("Choose a local CLI account before attaching PC paths.","OK",doc,true);
+      return;
+    }
+    try{
+      const picked=await invoke<LocalReference[]>("agent_references",{paths:dropped,folder});
+      if(key!==current.current.key || !current.current.visible || activeId!==chatSessionId(doc.location))return;
+      const next=new Map(references(key).map(item=>[item.path,item]));
+      for(const item of picked)if(!next.has(item.path))next.set(item.path,item);
+      if(next.size>32)throw "Select up to 32 files and folders.";
+      updatePaths(key,[...next.values()]);
+    }catch(error){void confirmHub(typeof error==="string"?error:"Could not attach the selected paths.","OK",doc,true);}
+  },[updatePaths]);
+  useEffect(()=>{
+    const view=tray?.ownerDocument.defaultView;
+    const pick=()=>void attach(false);
+    view?.addEventListener("hub-pick-files",pick);
+    return ()=>view?.removeEventListener("hub-pick-files",pick);
+  },[tray,attach]);
+  useEffect(()=>{tray?.ownerDocument.defaultView?.dispatchEvent(new Event("hub-references"));},[tray,paths.length]);
   const switching = chat && chat.providerInstanceId !== account?.id;
   const context = useSyncExternalStore(store.subscribe, () => {
     return findSession(store.getSnapshot().state, activeId)?.context ?? null;
@@ -261,28 +299,26 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
         return;
       }
       const iframe = frame.current;
-      if (!iframe) return;
+      if (!iframe || !current.current.visible || !iframe.getClientRects().length) {highlight();return;}
       const x = payload.position.x / window.devicePixelRatio;
       const y = payload.position.y / window.devicePixelRatio;
       const rect = iframe.getBoundingClientRect();
       const hit = document.elementFromPoint(x, y) === iframe
-        ? iframe.contentDocument?.elementFromPoint(x - rect.left, y - rect.top)
+        ? iframe.contentDocument?.elementFromPoint((x - rect.left)*iframe.clientWidth/rect.width, (y - rect.top)*iframe.clientHeight/rect.height)
         : undefined;
       const zone = hit?.closest<HTMLElement>("[data-vault-drop]") ?? undefined;
+      const surface=hit?.closest<HTMLElement>("[data-hub-drop]");
+      const chatTarget=surface && !hit?.closest('[role=dialog],dialog,aside,nav,[role=menu]') &&
+        !iframe.contentDocument?.querySelector('dialog[open],[role=dialog][aria-modal=true]') ?
+        iframe.contentDocument?.querySelector<HTMLElement>("[data-hub-tray]") : undefined;
       if (payload.type !== "drop") {
-        highlight(zone);
+        highlight(zone ?? chatTarget ?? undefined);
         return;
       }
       highlight();
       const projectId = zone?.dataset.vaultDrop;
-      if (!zone && hit?.closest("form")?.querySelector("[data-hub-permissions]") && payload.paths.length) {
-        const id = chatSessionId(iframe.contentWindow?.location);
-        const next = [...new Set([...references(id), ...payload.paths])];
-        if (next.length > 32 || next.some(path => !/^[a-z]:\\[^:\x00-\x1f]+$/i.test(path))) {
-          void confirmHub("Drop up to 32 files or folders from a local drive.","OK",document,true);
-          return;
-        }
-        updatePaths(id, next);
+      if (!zone && chatTarget && payload.paths.length) {
+        void attach(false,payload.paths);
         return;
       }
       if (!projectId || !payload.paths.length) return;
@@ -292,7 +328,7 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
     }).then((stop) => {
       if (closed) stop();
       else unlisten = stop;
-    }).catch((error) => console.warn("Folder drop unavailable:", error));
+    }).catch(()=>{if(!closed)void confirmHub("Explorer drop unavailable. Use Attach from PC.","OK",document,true);});
 
     const request = (incoming: Request) => {
       if (new URL(incoming.url).origin !== window.location.origin) {
@@ -301,12 +337,15 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       const location = frame.current?.contentWindow?.location;
       const route = location && { pathname: location.pathname, search: location.search, origin: location.origin };
       setActiveId(chatSessionId(route));
+      const {key,account,activeId}=current.current;
+      const refs=activeId===chatSessionId(route) ? references(key) : [];
       return bridge.request(incoming, {
         sessionId: chatSessionId(route),
-        localPaths: references(chatSessionId(route)),
-        pathsAccepted: used => {
-          const id = chatSessionId(route);
-          updatePaths(id, references(id).filter(path => !used.includes(path)));
+        referenceAccount:account?.id,
+        localReferences:refs,
+        localPaths:refs.map(ref=>ref.path),
+        pathsAccepted: () => {
+          updatePaths(key,references(key).filter(item=>!refs.some(ref=>ref.id===item.id)));
         },
         consumeDraftAccess: id => {
           const approved = draftAccess.current?.id === id && !chatSessionId(frame.current?.contentWindow?.location) ? draftAccess.current.policy : undefined;
@@ -366,7 +405,7 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
       void suggestions.then((stop) => stop?.());
       if (window.xim3kLibreChatRequest === request) delete window.xim3kLibreChatRequest;
     };
-  }, [bridge, store]);
+  }, [bridge, store,attach,updatePaths]);
 
   useEffect(() => {
     const doc = frame.current?.contentDocument;
@@ -379,21 +418,25 @@ export function LibreChatFrame({ store, bridge, onBack, visible, target }: {
   return (
     <section className="librechat-frame" inert={!visible} style={visible ? undefined : { display: "none" }} aria-label="Agent workspace">
       {ready && visible && slot && <HubCommands key={activeId+":"+slot.endpoint} node={slot.node} store={store} account={account?.id}/>}
-      {ready && slot && account && createPortal(
-        account.kind === "api" ? <span className="text-xs">Text only · no PC access</span> :
-        chat?.parentSessionId ? <span className="text-xs">Subagent · restricted</span> :
-        switching ? <span className="text-xs">Switching resets access to Ask</span> :
-        <AccessSelector key={activeId+":"+account.id} sessionId={activeId} providerId={account.id}
+      {ready && visible && slot && account && createPortal(<>
+        <style>{composerCss}</style>
+        {account.kind!=="api" && <button className="hub-shield" title="Reference a local folder" aria-label="Reference a local folder" type="button" onClick={()=>void attach(true)}><FolderPlus size={17}/></button>}
+        {account.kind==="api" || chat?.parentSessionId || switching ?
+          <button type="button" className="hub-shield" disabled title={account.kind==="api"?"Text only · no PC access":switching?"Switching resets access to Ask":"Subagent · restricted"}><Shield size={17}/></button> :
+          <AccessSelector key={referenceKey} account={account.label || account.kind} sessionId={activeId} providerId={account.id}
           kind={account.kind} running={chat?.status==="running"}
-          project={accessProject} onDraft={policy => { draftAccess.current = {id:account.id,policy}; }}/>, slot.node)}
-      {ready && paths.length > 0 && <div className="agent-access" aria-label="Local path references">
-        {paths.map(path => <button key={path} type="button" title={path}
-          aria-label={"Remove reference " + path} onClick={() => updatePaths(activeId,paths.filter(p=>p!==path))}>
-          ↗ {path.split(String.fromCharCode(92)).at(-1)} ×</button>)}
-        <span>{account?.kind === "api" ? "Remove local paths to use a text-only endpoint." :
-          "The agent may read these paths under its current permissions."}</span>
-      </div>}
-      {ready && activeId && <AgentRequests key={activeId} sessionId={activeId} target={target?.id === activeId ? target : undefined}/>}
+          project={accessProject} onDraft={policy => { draftAccess.current = {id:account.id,policy}; }}/>}
+      </>, slot.node)}
+      {ready && visible && tray && createPortal(<>
+        {paths.length>0 && <div className="hub-paths" aria-label="Local path references">
+          {paths.map(ref=><button type="button" key={ref.id} title={ref.path} data-hub-reference=""
+            aria-label={"Remove "+ref.name} onClick={()=>updatePaths(referenceKey,paths.filter(p=>p.id!==ref.id))}>
+            {ref.kind==="folder"?<Folder size={14}/>:<File size={14}/>}<bdi>{ref.name}</bdi><small>Local</small><X size={13}/></button>)}
+          <small>Shares paths under current permissions · Without text, send “Use the attached local path references.”</small>
+        </div>}
+        {activeId && <AgentRequests key={activeId} sessionId={activeId} target={target?.id === activeId ? target : undefined}/>}
+      </>,tray)}
+      {radar && createPortal(<style>{composerCss}</style>,radar)}
       {ready && repair && <div className="agent-banner">
         <button type="button" onClick={async () => {
           const session = findSession(store.getSnapshot().state, activeId);
